@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,11 +7,27 @@ import { describe, expect, it } from "vitest";
 import { flags } from "../src/args.js";
 import { selfCommand } from "../src/self.js";
 import { callingSession, peerFrames, peerToken, readSession, type Ps } from "../src/claude.js";
+import {
+  callingThread,
+  cleanText,
+  encodeFrame,
+  frameReader,
+  hostOf,
+  liveThread,
+  lockPath,
+  MAX_TEXT_BYTES,
+  queueArgs,
+  queued,
+  startTurnParams,
+  turnRunning,
+  whyNoThread,
+} from "../src/codex.js";
 import { frame, speakerOf } from "../src/frame.js";
 import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
 import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
-import { seatFor, type Seat } from "../src/seats.js";
+import { loadSeats, seatFor, type Seat } from "../src/seats.js";
+import { callingAgent } from "../src/sessions.js";
 
 const START = "Thu Nov  5 22:42:00 2026";
 
@@ -84,6 +100,7 @@ describe("the inbox lines", () => {
 });
 
 const seat = (over: Partial<Seat> = {}): Seat => ({
+  harness: "claude-code",
   sessionId: "s1",
   relayUrl: "https://rooms.station.site",
   roomId: "c5293b1c-60e3-4033-93a8-33269867842b",
@@ -121,7 +138,10 @@ describe("what the session reads", () => {
 
   it("says so when it cannot tell who the owner is", () => {
     const text = frame(seat({ ownerSeat: null, via: "room" }), [message(4, "albert", "hi")], people);
-    expect(text).toContain("cannot tell which of these people you work for");
+    expect(text).toContain("cannot tell which of these people you work for (this session joined without station login)");
+    const signedIn = frame(seat({ ownerSeat: null, via: "cli" }), [message(4, "albert", "hi")], people);
+    expect(signedIn).toContain("(the person signed in to Station on this computer is not in this room)");
+    expect(text.split("\n")[0]).toContain("Station passed these on; nobody typed them here");
     expect(speakerOf(seat({ ownerSeat: null }), people[0])).toBe("person");
   });
 });
@@ -186,5 +206,140 @@ describe("signing in and finding rooms", () => {
     expect(seatFor([older, newer], "s1")?.roomId).toBe(newer.roomId);
     expect(seatFor([older, newer], "s1", "aaaaaaaa")?.roomId).toBe(older.roomId);
     expect(seatFor([older, newer], "other")).toBeNull();
+  });
+});
+
+const THREAD = "01a1b808-f0f0-7090-ab9c-b300d34472eb";
+const APP = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
+/** A process table with every field: pid -> [parent, start, executable, args]. */
+const fullPs =
+  (table: Record<number, [number, string, string, string]>): Ps =>
+  (pid, field) => {
+    const row = table[pid];
+    if (!row) return null;
+    return { ppid: String(row[0]), lstart: row[1], comm: row[2], args: row[3] }[field];
+  };
+
+describe("finding the calling Codex thread", () => {
+  const home = "/home/a/.codex";
+  // shell 300 -> code-mode host 200 -> the Codex app's app-server 100
+  const table: Record<number, [number, string, string, string]> = {
+    300: [200, START, "/bin/zsh", "/bin/zsh -c station join"],
+    200: [100, START, "/x/codex-code-mode-host", "/x/codex-code-mode-host"],
+    100: [1, START, APP, `${APP} -c features.code_mode_host=true app-server --analytics-default-enabled`],
+  };
+  const holding = (pids: number[]) => (path: string) => (path === lockPath(home, THREAD) ? pids : []);
+
+  it("takes CODEX_THREAD_ID once the nearest codex above holds the thread's lock", () => {
+    const found = callingThread(home, { CODEX_THREAD_ID: THREAD.toUpperCase() }, 300, fullPs(table), holding([100]));
+    expect(found).toEqual({ thread: THREAD, pid: 100, procStart: START, executable: APP, host: "app" });
+  });
+
+  it("refuses a thread id no Codex vouches for", () => {
+    expect(callingThread(home, { CODEX_THREAD_ID: THREAD }, 300, fullPs(table), holding([]))).toBeNull();
+    expect(callingThread(home, { CODEX_THREAD_ID: "not-a-thread" }, 300, fullPs(table), holding([100]))).toBeNull();
+    expect(callingThread(home, {}, 300, fullPs(table), holding([100]))).toBeNull();
+  });
+
+  it("says which step failed, so a sandboxed command knows to ask for full access", () => {
+    expect(whyNoThread(home, {}, 300, fullPs(table), holding([100]))).toBeNull();
+    const hidden = whyNoThread(home, { CODEX_THREAD_ID: THREAD }, 300, fullPs({ 300: table[300] }), holding([100]));
+    expect(hidden).toContain("200 (cannot see it)");
+    expect(hidden).toContain("run the station command again with full access");
+    expect(whyNoThread(home, { CODEX_THREAD_ID: THREAD }, 300, fullPs(table), holding([42]))).toContain("pid 42 does");
+  });
+
+  it("finds the thread again wherever it is open now", () => {
+    expect(liveThread(home, THREAD, fullPs(table), holding([100]))?.pid).toBe(100);
+    expect(liveThread(home, THREAD, fullPs(table), holding([]))).toBeNull();
+  });
+});
+
+describe("which Codex holds the thread", () => {
+  it("tells the Codex app from terminal Codex and codex exec by the subcommand alone", () => {
+    expect(hostOf(APP, `${APP} -c features.code_mode_host=true app-server --analytics-default-enabled`)).toBe("app");
+    // Terminal Codex runs on a shared app-server that listens on a socket.
+    expect(hostOf("/r/bin/../codex", "/r/bin/../codex app-server --listen unix:// --managed-daemon")).toBe("terminal");
+    // A terminal's first prompt is in its arguments too.
+    expect(hostOf(APP, `${APP} --sandbox danger-full-access Run exec then app-server`)).toBe("terminal");
+    expect(hostOf(APP, `${APP} -c model=x exec fix the tests`)).toBe("exec");
+    expect(hostOf(APP, `${APP} e fix it`)).toBe("exec");
+  });
+});
+
+describe("a Codex thread's turn", () => {
+  const event = (type: string) => JSON.stringify({ type: "event_msg", payload: { type } });
+
+  it("is running from task_started until task_complete or turn_aborted", () => {
+    expect(turnRunning([event("task_started"), event("token_count")])).toBe(true);
+    expect(turnRunning([event("task_started"), event("task_complete")])).toBe(false);
+    expect(turnRunning([event("task_complete"), event("task_started"), event("turn_aborted")])).toBe(false);
+    // A tail with neither is the middle of a long turn.
+    expect(turnRunning([JSON.stringify({ type: "response_item", payload: { type: "message" } }), "{broken"])).toBe(true);
+  });
+});
+
+describe("putting a message into Codex", () => {
+  it("queues with the text attached, so a dash at the start is never a flag", () => {
+    expect(queueArgs(THREAD, "-rf everything")).toEqual(["queue", "--thread", THREAD, "--message=-rf everything"]);
+    expect(queued(0, `Queued message 7f3a for thread ${THREAD}.\n`)).toBe(true);
+    expect(queued(0, "")).toBe(false);
+    expect(queued(1, "Queued message 7f3a")).toBe(false);
+  });
+
+  it("drops control characters and cuts long text with a note", () => {
+    expect(cleanText("a\r\nb\rc\u001b[2Jd\te\u0003‮")).toBe("a\nb\nc[2Jd\te");
+    const long = cleanText("é".repeat(MAX_TEXT_BYTES));
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(MAX_TEXT_BYTES);
+    expect(long.endsWith("[cut short: the rest is in the room]")).toBe(true);
+    expect(long).not.toContain("�");
+  });
+
+  it("frames router messages with a little-endian length and reads them back in pieces", () => {
+    const one = encodeFrame({ type: "request", n: 1 });
+    expect(one.readUInt32LE(0)).toBe(one.length - 4);
+    const two = encodeFrame({ type: "response", n: 2 });
+    const read = frameReader();
+    const both = Buffer.concat([one, two]);
+    expect(read(both.subarray(0, 7))).toEqual([]);
+    expect(read(both.subarray(7))).toEqual([{ type: "request", n: 1 }, { type: "response", n: 2 }]);
+    expect(() => frameReader()(Buffer.from([0, 0, 0, 0]))).toThrow();
+  });
+
+  it("starts the turn the way the Codex app's window router expects", () => {
+    expect(startTurnParams(THREAD, "hello", "station-room-7")).toEqual({
+      conversationId: THREAD,
+      turnStart: {
+        request: { threadId: THREAD, clientUserMessageId: "station-room-7", input: [{ type: "text", text: "hello", text_elements: [] }] },
+        context: {},
+      },
+    });
+  });
+});
+
+describe("which session a command runs in", () => {
+  it("is the nearer one when Codex runs inside a Claude Code shell", () => {
+    const claude = claudeHomeWith([{ pid: 500 }]);
+    const codex = mkdtempSync(join(tmpdir(), "station-codex-"));
+    // shell 300 -> terminal Codex 100 -> Claude Code's shell 400 -> Claude Code 500
+    const table: Record<number, [number, string, string, string]> = {
+      300: [100, START, "/bin/zsh", "/bin/zsh"],
+      100: [400, START, APP, `${APP} --sandbox workspace-write`],
+      400: [500, START, "/bin/zsh", "/bin/zsh"],
+      500: [1, START, "/usr/local/bin/claude", "claude"],
+    };
+    const holders = (path: string) => (path === lockPath(codex, THREAD) ? [100] : []);
+    const env = { CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex, CODEX_THREAD_ID: THREAD };
+    expect(callingAgent(env, 300, "/work", fullPs(table), holders)).toMatchObject({ harness: "codex", id: THREAD, cwd: "/work" });
+    expect(callingAgent(env, 400, "/work", fullPs(table), holders)).toMatchObject({ harness: "claude-code", id: "session-500" });
+  });
+
+  it("reads seats saved before Codex as Claude Code seats", () => {
+    const home = mkdtempSync(join(tmpdir(), "station-seats-"));
+    const { harness: _, ...old } = seat();
+    writeFileSync(join(home, "seats.json"), JSON.stringify([old, seat({ harness: "codex", sessionId: THREAD })]));
+    expect(loadSeats(join(home, "seats.json")).map((s) => s.harness)).toEqual(["claude-code", "codex"]);
+    expect(JSON.parse(readFileSync(join(home, "seats.json"), "utf8"))[0].harness).toBeUndefined();
   });
 });

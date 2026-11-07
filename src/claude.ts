@@ -44,7 +44,7 @@ export type Outcome =
   | { kind: "in-doubt"; reason: string };
 
 /** Runs `ps` for one field of one process; null when the process is gone. */
-export type Ps = (pid: number, field: "ppid" | "lstart") => string | null;
+export type Ps = (pid: number, field: "ppid" | "lstart" | "comm" | "args") => string | null;
 
 /** Start times in UTC: Claude Code records `procStart` that way, and `ps`
  * prints local time unless told otherwise. */

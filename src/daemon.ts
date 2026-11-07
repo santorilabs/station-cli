@@ -3,8 +3,8 @@
 // For each seat it holds a live connection to the room, which is also what
 // keeps the seat present while the agent works. When the room says its
 // messages changed (and every 30 s in case a notice was missed) it reads the
-// messages after the seat's position and puts the new chat into the Claude
-// Code session as one message. The position moves only once the message was
+// messages after the seat's position and puts the new chat into the agent's
+// session (Claude Code or Codex) as one message. The position moves only once the message was
 // handed to the session, or might have been: a delivery that may have
 // landed is never sent again.
 //
@@ -15,13 +15,13 @@ import { createServer, connect, type Server } from "node:net";
 
 import { Centrifuge } from "centrifuge";
 
-import { claudeHome, deliver, sessionById } from "./claude.js";
 import { frame } from "./frame.js";
 import { selfCommand } from "./self.js";
 import { admit, freshGuard, type GuardState } from "./guard.js";
-import { ensureHome, files, readCredentials, readJson, remove, writeJson } from "./home.js";
+import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
-import { authFor, roomLabel, type Seat } from "./seats.js";
+import { authFor, loadSeats, roomLabel, type Seat } from "./seats.js";
+import { deliverTo, isRunning } from "./sessions.js";
 
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
@@ -38,7 +38,6 @@ const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:$
 export async function runDaemon(home: string): Promise<void> {
   ensureHome(home);
   const paths = files(home);
-  const claude = claudeHome();
   const log = (line: string) => {
     const text = `${new Date().toISOString()} ${line}\n`;
     try {
@@ -54,7 +53,7 @@ export async function runDaemon(home: string): Promise<void> {
   }
   remove(paths.socket);
 
-  let seats = readJson<Seat[]>(paths.seats, []);
+  let seats = loadSeats(paths.seats);
   const guards = new Map<string, GuardState>();
   const closers = new Map<string, () => void>();
   const pumping = new Set<string>();
@@ -109,9 +108,8 @@ export async function runDaemon(home: string): Promise<void> {
           guard = { ...guard, told: true };
         }
         if (text) {
-          const session = sessionById(claude, seat.sessionId);
-          if (!session) break; // the session is not running; the tick decides whether it ended
-          const outcome = await deliver(claude, session, `station-${seat.roomId}-${answer.next_after}`, text);
+          if (!isRunning(seat.harness, seat.sessionId)) break; // the tick decides whether it ended
+          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}`, text);
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
             setTimeout(() => void pump(key), RETRY_MS).unref();
@@ -232,7 +230,7 @@ export async function runDaemon(home: string): Promise<void> {
   const tick = setInterval(() => {
     for (const seat of [...seats]) {
       const key = keyOf(seat);
-      if (sessionById(claude, seat.sessionId)) {
+      if (isRunning(seat.harness, seat.sessionId)) {
         missingSince.delete(seat.sessionId);
         void pump(key);
       } else {

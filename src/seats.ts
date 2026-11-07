@@ -1,11 +1,14 @@
-// A seat: one Claude Code session in one room. The daemon keeps the list in
+// A seat: one agent session (Claude Code or Codex) in one room. The daemon keeps the list in
 // ~/.station/seats.json and is its only writer; commands read it to find
 // the calling session's seat.
-import type { Credentials } from "./home.js";
+import { readJson, type Credentials } from "./home.js";
 import type { Auth } from "./relay.js";
+import type { Harness } from "./sessions.js";
 
 export interface Seat {
-  /** The Claude Code session this seat belongs to. */
+  /** What runs the session: seats saved before Codex read as Claude Code. */
+  harness: Harness;
+  /** The Claude Code session id, or the Codex thread id. */
   sessionId: string;
   relayUrl: string;
   roomId: string;
@@ -24,6 +27,10 @@ export interface Seat {
   /** The last message id put into the session. */
   after: number;
   joinedAt: string;
+}
+
+export function loadSeats(path: string): Seat[] {
+  return readJson<Seat[]>(path, []).map((seat) => ({ ...seat, harness: seat.harness ?? "claude-code" }));
 }
 
 export function authFor(seat: Seat, credentials: Credentials | null): Auth {

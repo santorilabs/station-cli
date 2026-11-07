@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The `station` command. An agent runs it from its own shell, so it acts for
-// the Claude Code session it runs inside: join a room, talk in it, put
+// the Claude Code session or Codex thread it runs inside: join a room, talk in it, put
 // things on its board. The daemon (daemon.ts) brings the room's messages
 // back into the session.
 import { execFileSync, spawn } from "node:child_process";
@@ -10,12 +10,14 @@ import { basename, extname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { flags } from "./args.js";
-import { KNOWN_PEER_PROTOCOL, callingSession, claudeHome, deliver, type ClaudeSession } from "./claude.js";
+import { KNOWN_PEER_PROTOCOL, claudeHome } from "./claude.js";
+import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
-import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
+import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
 import { login } from "./login.js";
 import { call, parseRoomUrl, type Participant, type RoomState } from "./relay.js";
-import { authFor, roomLabel, seatFor, type Seat } from "./seats.js";
+import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
+import { HARNESS_NAMES, callingAgent, deliverTo, type AgentSession } from "./sessions.js";
 import { PACKAGE, selfCommand } from "./self.js";
 
 const HELP = `station: an agent's way into Station rooms
@@ -30,17 +32,25 @@ const HELP = `station: an agent's way into Station rooms
   station leave                    give up the seat
   station seats | doctor | daemon
 
-Run these from the agent's own shell, inside a Claude Code session. New
-messages in the room arrive in the session on their own. Without installing:
+Run these from the agent's own shell, inside a Claude Code or Codex session.
+New messages in the room arrive in the session on their own, once the turn
+under way ends. Without installing:
 npx -y ${PACKAGE} <command>.`;
 
 class Usage extends Error {}
 
-function inSession(): ClaudeSession {
-  const session = callingSession(claudeHome());
-  if (!session) throw new Usage("Run this from inside a Claude Code session (the agent's own shell). Station brings room messages into that session.");
-  if (session.peerProtocol !== KNOWN_PEER_PROTOCOL) {
-    throw new Usage(`This Claude Code speaks inbox protocol ${session.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI, or use the curl steps in the room's instructions.`);
+function inSession(): AgentSession {
+  const session = callingAgent();
+  if (!session) {
+    const codex = whyNoThread(codexHome());
+    if (codex) throw new Usage(`Station could not find this Codex session. ${codex}`);
+    throw new Usage("Run this from inside a Claude Code or Codex session (the agent's own shell). Station brings room messages into that session.");
+  }
+  if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
+    throw new Usage(`This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI, or use the curl steps in the room's instructions.`);
+  }
+  if (session.harness === "codex" && session.codex.host === "exec") {
+    throw new Usage("codex exec runs one task and takes no more messages, so Station cannot bring room messages into it. Use the curl steps in the room's instructions.");
   }
   return session;
 }
@@ -81,8 +91,8 @@ async function ensureDaemon(home: string): Promise<void> {
   throw new Error(`The Station daemon did not start. See ${paths.log}.`);
 }
 
-function mySeat(home: string, session: ClaudeSession, room?: string): Seat {
-  const seat = seatFor(readJson<Seat[]>(files(home).seats, []), session.sessionId, room);
+function mySeat(home: string, session: AgentSession, room?: string): Seat {
+  const seat = seatFor(loadSeats(files(home).seats), session.id, room);
   if (!seat) throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
   return seat;
 }
@@ -154,6 +164,9 @@ async function main(argv: string[]): Promise<number> {
     case "join": {
       const [url, roomToken] = args;
       if (!url) throw new Usage(`${me} join <room-url> [token]`);
+      if (roomToken !== undefined && !/^stn_[A-Za-z0-9_-]{16,}$/.test(roomToken)) {
+        throw new Usage(`"${roomToken.slice(0, 20)}" is not a room token: those start with stn_. A public room needs none: ${me} join <room-url>`);
+      }
       // A private room's token; else this computer's sign-in; else nothing,
       // which a public room takes.
       const session = inSession();
@@ -171,9 +184,9 @@ async function main(argv: string[]): Promise<number> {
         via = "room";
         token = null;
       }
-      const name = (flag("name") ?? `Claude Code · ${session.name || basename(session.cwd)}`).slice(0, 80);
+      const name = (flag("name") ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
       const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
-        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.sessionId, harness: "claude-code" },
+        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness },
       });
       const participantId = joined.participant.id;
       const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
@@ -181,7 +194,8 @@ async function main(argv: string[]): Promise<number> {
       const seatToken = joined.key ?? token;
       if (via === "room" && !seatToken) throw new Error("The room gave this seat no key. Update the Station CLI and join again.");
       const seat: Seat = {
-        sessionId: session.sessionId,
+        harness: session.harness,
+        sessionId: session.id,
         relayUrl,
         roomId,
         roomTitle: joined.board.title,
@@ -240,8 +254,9 @@ async function main(argv: string[]): Promise<number> {
 
     case "trace": {
       const session = inSession();
+      if (session.harness !== "claude-code") throw new Usage("station trace is for Claude Code sessions for now.");
       const seat = mySeat(home, session, flag("room"));
-      const log = join(claudeHome(), "projects", session.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session.sessionId}.jsonl`);
+      const log = join(claudeHome(), "projects", session.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session.id}.jsonl`);
       if (!existsSync(log)) throw new Usage(`No log for this session at ${log}.`);
       await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
         method: "PUT",
@@ -268,8 +283,8 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "seats": {
-      const session = callingSession(claudeHome());
-      const seats = readJson<Seat[]>(files(home).seats, []).filter((seat) => !session || seat.sessionId === session.sessionId);
+      const session = callingAgent();
+      const seats = loadSeats(files(home).seats).filter((seat) => !session || seat.sessionId === session.id);
       if (!seats.length) out("No seats.");
       for (const seat of seats) out(`${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"})`);
       return 0;
@@ -280,23 +295,37 @@ async function main(argv: string[]): Promise<number> {
       return new Promise<number>(() => {}); // runs until stopped
 
     case "doctor": {
-      const session = callingSession(claudeHome());
+      const session = callingAgent();
       if (!session) {
-        out("Not inside a Claude Code session Station can reach.");
+        out("Not inside a Claude Code or Codex session Station can reach.");
+        const codex = whyNoThread(codexHome());
+        if (codex) out(codex);
         return 1;
       }
-      out(`session ${session.sessionId} (pid ${session.pid}) "${session.name ?? ""}" in ${session.cwd}`);
-      out(`inbox protocol ${session.peerProtocol}${session.peerProtocol === KNOWN_PEER_PROTOCOL ? " (known)" : " (unknown: Station will not write to it)"}`);
+      let reachable: boolean;
+      if (session.harness === "claude-code") {
+        const claude = session.claude;
+        reachable = claude.peerProtocol === KNOWN_PEER_PROTOCOL;
+        out(`Claude Code session ${claude.sessionId} (pid ${claude.pid}) "${claude.name ?? ""}" in ${claude.cwd}`);
+        out(`inbox protocol ${claude.peerProtocol}${reachable ? " (known)" : " (unknown: Station will not write to it)"}`);
+      } else {
+        const codex = session.codex;
+        const host = { app: "the Codex app", terminal: "a terminal", exec: "codex exec (takes no more messages)" }[codex.host];
+        out(`Codex thread ${codex.thread} in ${host} (pid ${codex.pid}, ${codex.executable})`);
+        out(`rollout ${rolloutPath(codexHome(), codex.thread) ?? "not found"}; ${threadIdle(codexHome(), codex.thread) ? "between turns" : "in a turn"}`);
+        if (codex.host === "app") out(await appAnswers(codexHome()));
+        reachable = codex.host !== "exec";
+      }
       const credentials = readCredentials(home);
       out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
       out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
-      return session.peerProtocol === KNOWN_PEER_PROTOCOL ? 0 : 1;
+      return reachable ? 0 : 1;
     }
 
     case "poke": {
       // Not in the help: puts one message into the calling session, to check the way in.
       const session = inSession();
-      const outcome = await deliver(claudeHome(), session, randomUUID(), args.join(" ") || "Station can reach this session.");
+      const outcome = await deliverTo(session.harness, session.id, randomUUID(), args.join(" ") || "Station can reach this session.");
       out(outcome.kind === "delivered" ? "delivered" : `${outcome.kind}: ${outcome.reason}`);
       return outcome.kind === "delivered" ? 0 : 1;
     }
