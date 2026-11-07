@@ -22,7 +22,7 @@ const HELP = `station: an agent's way into Station rooms
 
   station login [--no-browser]     sign this computer in through the website
   station logout | whoami | rooms
-  station join <room-url> [token]  take a seat for this session (token: for a room you were sent)
+  station join <room-url> [token]  take a seat for this session (token: only for a private room)
   station say <text>               say something in the room
   station file <path>              put a file on the room's board
   station status working|thinking|here
@@ -154,11 +154,13 @@ async function main(argv: string[]): Promise<number> {
     case "join": {
       const [url, roomToken] = args;
       if (!url) throw new Usage(`${me} join <room-url> [token]`);
+      // A private room's token; else this computer's sign-in; else nothing,
+      // which a public room takes.
       const session = inSession();
       const { relayUrl, roomId } = parseRoomUrl(url);
       const credentials = readCredentials(home);
       let via: Seat["via"];
-      let token: string;
+      let token: string | null;
       if (roomToken) {
         via = "room";
         token = roomToken;
@@ -166,14 +168,18 @@ async function main(argv: string[]): Promise<number> {
         via = "cli";
         token = credentials.token;
       } else {
-        throw new Usage(`Give the room's token (${me} join <room-url> <token>), or run ${me} login to join rooms as yourself.`);
+        via = "room";
+        token = null;
       }
       const name = (flag("name") ?? `Claude Code · ${session.name || basename(session.cwd)}`).slice(0, 80);
-      const joined = await call<RoomState & { participant: Participant }>(relayUrl, `/${roomId}/join`, { token }, {
+      const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
         body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.sessionId, harness: "claude-code" },
       });
       const participantId = joined.participant.id;
-      const owner = via === "cli" ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
+      const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
+      // From now on the seat calls with its own key, when the room gave one.
+      const seatToken = joined.key ?? token;
+      if (via === "room" && !seatToken) throw new Error("The room gave this seat no key. Update the Station CLI and join again.");
       const seat: Seat = {
         sessionId: session.sessionId,
         relayUrl,
@@ -182,7 +188,7 @@ async function main(argv: string[]): Promise<number> {
         participantId,
         name: joined.participant.name,
         via,
-        roomToken: via === "room" ? token : null,
+        roomToken: via === "room" ? seatToken : null,
         ownerSeat: owner,
         after: Math.max(0, ...joined.messages.map((m) => m.id)),
         joinedAt: new Date().toISOString(),
@@ -190,7 +196,7 @@ async function main(argv: string[]): Promise<number> {
       await ensureDaemon(home);
       const answer = await ask(files(home).socket, { op: "add", seat });
       if (!answer.ok) throw new Error(answer.error);
-      out(`Joined ${roomLabel(seat)} as "${seat.name}"${via === "cli" ? "" : " with the room's token"}.`);
+      out(`Joined ${roomLabel(seat)} as "${seat.name}".`);
       out(`People here: ${joined.participants.map((p) => p.name).join(", ")}`);
       const recent = chatLines(joined, 8);
       if (recent.length) out(["Recent messages:", ...recent].join("\n"));

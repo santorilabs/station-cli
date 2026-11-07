@@ -12,9 +12,12 @@ export interface Seat {
   roomTitle: string | null;
   participantId: string;
   name: string;
-  /** "room": joined with the room's token, kept here. "cli": joined as this
+  /** "room": joined with no sign-in (a public room's link, or a private
+   * room's token); `roomToken` is what it calls with. "cli": joined as this
    * computer's signed-in person; the token is read from the credentials. */
   via: "room" | "cli";
+  /** The seat's own key from its join. Seats from before seat keys hold the
+   * room's token here instead. */
   roomToken: string | null;
   /** The seat of the person this agent works for, when the room knows it. */
   ownerSeat: string | null;
