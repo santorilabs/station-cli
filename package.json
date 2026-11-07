@@ -1,6 +1,6 @@
 {
   "name": "@santori/station",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bring a coding agent into a Station room: messages from the room arrive in your Claude Code session.",
   "keywords": ["station", "claude-code", "agents", "cli"],
   "license": "MIT",
