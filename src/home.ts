@@ -1,0 +1,68 @@
+// Where the Station CLI keeps its files: ~/.station, readable only by this
+// user. Credentials and seats are JSON; the daemon's socket and log sit
+// beside them.
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export function stationHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.STATION_HOME || join(homedir(), ".station");
+}
+
+/** A Unix socket's path must fit in about 104 bytes. A home with a long path
+ * puts the socket under /tmp, named for this user and that home. */
+export function socketPath(home: string): string {
+  const inHome = join(home, "daemon.sock");
+  if (Buffer.byteLength(inHome) <= 100) return inHome;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return join("/tmp", `station-${uid}-${createHash("sha256").update(home).digest("hex").slice(0, 12)}.sock`);
+}
+
+export const files = (home: string) => ({
+  credentials: join(home, "credentials.json"),
+  seats: join(home, "seats.json"),
+  socket: socketPath(home),
+  log: join(home, "daemon.log"),
+});
+
+export function ensureHome(home: string): void {
+  if (!existsSync(home)) mkdirSync(home, { recursive: true, mode: 0o700 });
+  chmodSync(home, 0o700);
+}
+
+export function readJson<T>(path: string, fallback: T): T {
+  if (!existsSync(path)) return fallback;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Written whole and renamed into place, so a reader never sees half a file. */
+export function writeJson(path: string, value: unknown): void {
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  renameSync(temp, path);
+}
+
+export function remove(path: string): void {
+  rmSync(path, { force: true });
+}
+
+/** Where the relay and the website are. Set by `station login` for a
+ * signed-in computer, or taken from a room's URL. */
+export const DEFAULT_RELAY = "https://rooms.station.site";
+export const DEFAULT_WEB = "https://stationsite.netlify.app";
+
+export interface Credentials {
+  relayUrl: string;
+  token: string;
+  userId: string;
+  name: string;
+}
+
+export function readCredentials(home: string): Credentials | null {
+  return readJson<Credentials | null>(files(home).credentials, null);
+}

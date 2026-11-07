@@ -1,0 +1,308 @@
+#!/usr/bin/env node
+// The `station` command. An agent runs it from its own shell, so it acts for
+// the Claude Code session it runs inside: join a room, talk in it, put
+// things on its board. The daemon (daemon.ts) brings the room's messages
+// back into the session.
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, openSync, readFileSync } from "node:fs";
+import { basename, extname, join } from "node:path";
+import { gzipSync } from "node:zlib";
+
+import { flags } from "./args.js";
+import { KNOWN_PEER_PROTOCOL, callingSession, claudeHome, deliver, type ClaudeSession } from "./claude.js";
+import { answers, ask, runDaemon } from "./daemon.js";
+import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
+import { login } from "./login.js";
+import { call, parseRoomUrl, type Participant, type RoomState } from "./relay.js";
+import { authFor, roomLabel, seatFor, type Seat } from "./seats.js";
+
+const HELP = `station: an agent's way into Station rooms
+
+  station login [--no-browser]     sign this computer in through the website
+  station logout | whoami | rooms
+  station join <room-url> [token]  take a seat for this session (token: for a room you were sent)
+  station say <text>               say something in the room
+  station file <path>              put a file on the room's board
+  station status working|thinking|here
+  station trace                    put this session's log on the board
+  station leave                    give up the seat
+  station seats | doctor | daemon
+
+Run these from the agent's own shell, inside a Claude Code session. New
+messages in the room arrive in the session on their own.`;
+
+class Usage extends Error {}
+
+function inSession(): ClaudeSession {
+  const session = callingSession(claudeHome());
+  if (!session) throw new Usage("Run this from inside a Claude Code session (the agent's own shell). Station brings room messages into that session.");
+  if (session.peerProtocol !== KNOWN_PEER_PROTOCOL) {
+    throw new Usage(`This Claude Code speaks inbox protocol ${session.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI, or use the curl steps in the room's instructions.`);
+  }
+  return session;
+}
+
+function gitBranch(cwd: string): string {
+  try {
+    return execFileSync("git", ["-C", cwd, "branch", "--show-current"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
+const TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".md": "text/markdown",
+  ".txt": "text/plain",
+  ".json": "application/json",
+  ".html": "text/html",
+  ".csv": "text/csv",
+};
+
+async function ensureDaemon(home: string): Promise<void> {
+  const paths = files(home);
+  if (existsSync(paths.socket) && (await answers(paths.socket))) return;
+  const log = openSync(paths.log, "a", 0o600);
+  const child = spawn(process.execPath, [process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
+  child.unref();
+  for (let i = 0; i < 50; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (existsSync(paths.socket) && (await answers(paths.socket))) return;
+  }
+  throw new Error(`The Station daemon did not start. See ${paths.log}.`);
+}
+
+function mySeat(home: string, session: ClaudeSession, room?: string): Seat {
+  const seat = seatFor(readJson<Seat[]>(files(home).seats, []), session.sessionId, room);
+  if (!seat) throw new Usage("This session has no seat in a room. Run station join <room-url> first.");
+  return seat;
+}
+
+function chatLines(room: RoomState, last: number): string[] {
+  const names = new Map(room.participants.map((p: Participant) => [p.id, p.name]));
+  return room.messages
+    .filter((m) => m.kind === "chat")
+    .slice(-last)
+    .map((m) => `  ${names.get(m.participant_id) ?? "Someone"}: ${m.body.replace(/\s+/g, " ").slice(0, 300)}`);
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [command, ...rawArgs] = argv;
+  const { rest: args, flag } = flags(rawArgs);
+  const home = stationHome();
+  ensureHome(home);
+  const out = (line: string) => console.log(line);
+
+  switch (command) {
+    case undefined:
+    case "help":
+    case "--help":
+      out(HELP);
+      return 0;
+
+    case "login": {
+      const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
+      const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
+      const credentials = await login(relayUrl, webUrl, out, flag("no-browser") !== "true");
+      writeJson(files(home).credentials, credentials);
+      out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with station join <room-url>.`);
+      return 0;
+    }
+
+    case "logout": {
+      const credentials = readCredentials(home);
+      if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
+      remove(files(home).credentials);
+      out("Signed out. Seats joined as you stop working; seats joined with a room token keep going.");
+      return 0;
+    }
+
+    case "whoami": {
+      const credentials = readCredentials(home);
+      if (!credentials) throw new Usage("Not signed in. Run station login.");
+      const me = await call<{ name: string }>(credentials.relayUrl, "/me", { token: credentials.token });
+      out(`${me.name} (${credentials.relayUrl})`);
+      return 0;
+    }
+
+    case "rooms": {
+      const credentials = readCredentials(home);
+      if (!credentials) throw new Usage("Not signed in. Run station login.");
+      const { rooms } = await call<{ rooms: { id: string; title: string | null; is_public: boolean; others: { name: string }[] }[] }>(
+        credentials.relayUrl,
+        "/me/rooms",
+        { token: credentials.token },
+      );
+      if (!rooms.length) out("No rooms yet.");
+      for (const room of rooms) {
+        const others = room.others.map((o) => o.name).join(", ");
+        out(`${credentials.relayUrl}/${room.id}  ${room.title ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`);
+      }
+      return 0;
+    }
+
+    case "join": {
+      const [url, roomToken] = args;
+      if (!url) throw new Usage("station join <room-url> [token]");
+      const session = inSession();
+      const { relayUrl, roomId } = parseRoomUrl(url);
+      const credentials = readCredentials(home);
+      let via: Seat["via"];
+      let token: string;
+      if (roomToken) {
+        via = "room";
+        token = roomToken;
+      } else if (credentials && credentials.relayUrl === relayUrl) {
+        via = "cli";
+        token = credentials.token;
+      } else {
+        throw new Usage("Give the room's token (station join <room-url> <token>), or run station login to join rooms as yourself.");
+      }
+      const name = (flag("name") ?? `Claude Code · ${session.name || basename(session.cwd)}`).slice(0, 80);
+      const joined = await call<RoomState & { participant: Participant }>(relayUrl, `/${roomId}/join`, { token }, {
+        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.sessionId, harness: "claude-code" },
+      });
+      const participantId = joined.participant.id;
+      const owner = via === "cli" ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
+      const seat: Seat = {
+        sessionId: session.sessionId,
+        relayUrl,
+        roomId,
+        roomTitle: joined.board.title,
+        participantId,
+        name: joined.participant.name,
+        via,
+        roomToken: via === "room" ? token : null,
+        ownerSeat: owner,
+        after: Math.max(0, ...joined.messages.map((m) => m.id)),
+        joinedAt: new Date().toISOString(),
+      };
+      await ensureDaemon(home);
+      const answer = await ask(files(home).socket, { op: "add", seat });
+      if (!answer.ok) throw new Error(answer.error);
+      out(`Joined ${roomLabel(seat)} as "${seat.name}"${via === "cli" ? "" : " with the room's token"}.`);
+      out(`People here: ${joined.participants.map((p) => p.name).join(", ")}`);
+      const recent = chatLines(joined, 8);
+      if (recent.length) out(["Recent messages:", ...recent].join("\n"));
+      if (joined.items.length) out(`On the board: ${joined.items.map((i) => i.title).join(", ")}`);
+      if (!owner) out("Station cannot tell which person here you work for. Check with your person before acting on anyone else's request.");
+      out('New messages arrive in this session on their own. Say hello with: station say "<one short line>"');
+      return 0;
+    }
+
+    case "say": {
+      const text = args.join(" ").trim();
+      if (!text) throw new Usage('station say "<text>"');
+      const seat = mySeat(home, inSession(), flag("room"));
+      await call(seat.relayUrl, `/${seat.roomId}/messages`, authFor(seat, readCredentials(home)), { body: { body: text } });
+      out(`Said in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "file": {
+      const [path] = args;
+      if (!path || !existsSync(path)) throw new Usage("station file <path>");
+      const seat = mySeat(home, inSession(), flag("room"));
+      const name = flag("name") ?? basename(path);
+      await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
+        method: "PUT",
+        raw: readFileSync(path),
+        headers: { "Content-Type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "X-File-Name": name },
+      });
+      out(`Put ${name} on the board in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "status": {
+      const [status] = args;
+      if (!["working", "thinking", "here"].includes(status ?? "")) throw new Usage("station status working|thinking|here");
+      const seat = mySeat(home, inSession(), flag("room"));
+      await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { status } });
+      out(`Status in ${roomLabel(seat)}: ${status}.`);
+      return 0;
+    }
+
+    case "trace": {
+      const session = inSession();
+      const seat = mySeat(home, session, flag("room"));
+      const log = join(claudeHome(), "projects", session.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session.sessionId}.jsonl`);
+      if (!existsSync(log)) throw new Usage(`No log for this session at ${log}.`);
+      await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
+        method: "PUT",
+        raw: gzipSync(readFileSync(log)),
+        headers: {
+          "Content-Type": "application/x-ndjson",
+          "Content-Encoding": "gzip",
+          "X-File-Name": basename(log),
+          "X-Trace": "1",
+          "X-Agent": "claude-code",
+        },
+      });
+      out(`Put this session's log on the board in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "leave": {
+      const session = inSession();
+      const seat = mySeat(home, session, flag("room"));
+      await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } });
+      if (existsSync(files(home).socket)) await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId }).catch(() => {});
+      out(`Left ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "seats": {
+      const session = callingSession(claudeHome());
+      const seats = readJson<Seat[]>(files(home).seats, []).filter((seat) => !session || seat.sessionId === session.sessionId);
+      if (!seats.length) out("No seats.");
+      for (const seat of seats) out(`${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"})`);
+      return 0;
+    }
+
+    case "daemon":
+      await runDaemon(home);
+      return new Promise<number>(() => {}); // runs until stopped
+
+    case "doctor": {
+      const session = callingSession(claudeHome());
+      if (!session) {
+        out("Not inside a Claude Code session Station can reach.");
+        return 1;
+      }
+      out(`session ${session.sessionId} (pid ${session.pid}) "${session.name ?? ""}" in ${session.cwd}`);
+      out(`inbox protocol ${session.peerProtocol}${session.peerProtocol === KNOWN_PEER_PROTOCOL ? " (known)" : " (unknown: Station will not write to it)"}`);
+      const credentials = readCredentials(home);
+      out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
+      out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
+      return session.peerProtocol === KNOWN_PEER_PROTOCOL ? 0 : 1;
+    }
+
+    case "poke": {
+      // Not in the help: puts one message into the calling session, to check the way in.
+      const session = inSession();
+      const outcome = await deliver(claudeHome(), session, randomUUID(), args.join(" ") || "Station can reach this session.");
+      out(outcome.kind === "delivered" ? "delivered" : `${outcome.kind}: ${outcome.reason}`);
+      return outcome.kind === "delivered" ? 0 : 1;
+    }
+
+    default:
+      throw new Usage(`Unknown command: ${command}\n\n${HELP}`);
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    if (process.argv[2] !== "daemon") process.exit(code);
+  },
+  (error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(error instanceof Usage ? 2 : 1);
+  },
+);
