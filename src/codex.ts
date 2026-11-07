@@ -443,7 +443,8 @@ async function appTurn(home: string, thread: string, text: string, messageId: st
     if ("error" in me) return { kind: "retry", reason: me.error };
     const owner = await link.request("thread-owner-discovery", { hostId: "local", conversationId: thread }, me.client, 12_000);
     if (owner?.resultType !== "success" || !owner.handledByClientId) {
-      return { kind: "retry", reason: `No Codex window has this chat open: ${errorText(owner)}` };
+      const detail = owner?.error === "no-client-found" ? "" : ` (${errorText(owner)})`;
+      return { kind: "retry", reason: `No Codex window has this chat open.${detail}` };
     }
     const started = await link.request(
       "thread-follower-start-turn",

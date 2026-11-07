@@ -6,7 +6,8 @@
 // messages after the seat's position and puts the new chat into the agent's
 // session (Claude Code or Codex) as one message. The position moves only once the message was
 // handed to the session, or might have been: a delivery that may have
-// landed is never sent again.
+// landed is never sent again. Each outcome goes to the relay too
+// (`/delivery`), and the board shows it under the newest message.
 //
 // Commands talk to it over ~/.station/daemon.sock, one JSON line each way.
 // It is the only writer of seats.json.
@@ -21,7 +22,7 @@ import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, type Seat } from "./seats.js";
-import { deliverTo, isRunning } from "./sessions.js";
+import { HARNESS_NAMES, deliverTo, isRunning } from "./sessions.js";
 
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
@@ -60,6 +61,19 @@ export async function runDaemon(home: string): Promise<void> {
   const again = new Set<string>();
   const missingSince = new Map<string, number>();
   const people = new Map<string, Participant[]>();
+  const waitingSent = new Map<string, string | null>();
+
+  /** Tells the room what happened to its messages, for the board. Best
+   * effort: a relay without the route must not cost the seat. A wait is
+   * sent once per reason, not on every retry. */
+  const report = (seat: Seat, receipt: { through?: number; state?: "delivered" | "in_doubt"; waiting: string | null }) => {
+    const key = keyOf(seat);
+    if (receipt.through === undefined && waitingSent.get(key) === receipt.waiting) return;
+    waitingSent.set(key, receipt.waiting);
+    void call(seat.relayUrl, `/${seat.roomId}/delivery`, authFor(seat, readCredentials(home)), { body: receipt }).catch((error: unknown) =>
+      log(`${key} receipt not sent: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  };
   let emptySince = seats.length ? null : Date.now();
 
   const save = () => writeJson(paths.seats, seats);
@@ -108,15 +122,22 @@ export async function runDaemon(home: string): Promise<void> {
           guard = { ...guard, told: true };
         }
         if (text) {
-          if (!isRunning(seat.harness, seat.sessionId)) break; // the tick decides whether it ended
+          if (!isRunning(seat.harness, seat.sessionId)) {
+            // The tick decides whether it ended.
+            if (admitted.length) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
+            break;
+          }
           const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}`, text);
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
+            if (admitted.length) report(seat, { waiting: outcome.reason });
             setTimeout(() => void pump(key), RETRY_MS).unref();
             break;
           }
           if (outcome.kind === "in-doubt") log(`${key} may not have arrived, not resending: ${outcome.reason}`);
           else log(`${key} delivered ${admitted.length} message(s)${held ? `, held ${held}` : ""}`);
+          // Only messages that went in count; ones the loop guard held did not.
+          if (admitted.length) report(seat, { through: answer.next_after, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: null });
         }
         guards.set(key, guard);
         seat = { ...seat, after: answer.next_after };
@@ -183,6 +204,7 @@ export async function runDaemon(home: string): Promise<void> {
     closers.get(key)?.();
     closers.delete(key);
     guards.delete(key);
+    waitingSent.delete(key);
     people.delete(key);
     seats = seats.filter((s) => keyOf(s) !== key);
     save();
@@ -237,6 +259,8 @@ export async function runDaemon(home: string): Promise<void> {
         const since = missingSince.get(seat.sessionId) ?? Date.now();
         missingSince.set(seat.sessionId, since);
         if (Date.now() - since > GONE_MS) drop(key, true);
+        // Reads on, so the room hears that new messages wait for the session.
+        else void pump(key);
       }
     }
     if (emptySince && Date.now() - emptySince > IDLE_EXIT_MS) stop("no seats for a while");
