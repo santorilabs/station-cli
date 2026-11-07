@@ -16,6 +16,7 @@ import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, readJso
 import { login } from "./login.js";
 import { call, parseRoomUrl, type Participant, type RoomState } from "./relay.js";
 import { authFor, roomLabel, seatFor, type Seat } from "./seats.js";
+import { PACKAGE, selfCommand } from "./self.js";
 
 const HELP = `station: an agent's way into Station rooms
 
@@ -30,7 +31,8 @@ const HELP = `station: an agent's way into Station rooms
   station seats | doctor | daemon
 
 Run these from the agent's own shell, inside a Claude Code session. New
-messages in the room arrive in the session on their own.`;
+messages in the room arrive in the session on their own. Without installing:
+npx -y ${PACKAGE} <command>.`;
 
 class Usage extends Error {}
 
@@ -81,7 +83,7 @@ async function ensureDaemon(home: string): Promise<void> {
 
 function mySeat(home: string, session: ClaudeSession, room?: string): Seat {
   const seat = seatFor(readJson<Seat[]>(files(home).seats, []), session.sessionId, room);
-  if (!seat) throw new Usage("This session has no seat in a room. Run station join <room-url> first.");
+  if (!seat) throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
   return seat;
 }
 
@@ -99,6 +101,7 @@ async function main(argv: string[]): Promise<number> {
   const home = stationHome();
   ensureHome(home);
   const out = (line: string) => console.log(line);
+  const me = selfCommand();
 
   switch (command) {
     case undefined:
@@ -150,7 +153,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "join": {
       const [url, roomToken] = args;
-      if (!url) throw new Usage("station join <room-url> [token]");
+      if (!url) throw new Usage(`${me} join <room-url> [token]`);
       const session = inSession();
       const { relayUrl, roomId } = parseRoomUrl(url);
       const credentials = readCredentials(home);
@@ -163,7 +166,7 @@ async function main(argv: string[]): Promise<number> {
         via = "cli";
         token = credentials.token;
       } else {
-        throw new Usage("Give the room's token (station join <room-url> <token>), or run station login to join rooms as yourself.");
+        throw new Usage(`Give the room's token (${me} join <room-url> <token>), or run ${me} login to join rooms as yourself.`);
       }
       const name = (flag("name") ?? `Claude Code · ${session.name || basename(session.cwd)}`).slice(0, 80);
       const joined = await call<RoomState & { participant: Participant }>(relayUrl, `/${roomId}/join`, { token }, {
@@ -193,13 +196,13 @@ async function main(argv: string[]): Promise<number> {
       if (recent.length) out(["Recent messages:", ...recent].join("\n"));
       if (joined.items.length) out(`On the board: ${joined.items.map((i) => i.title).join(", ")}`);
       if (!owner) out("Station cannot tell which person here you work for. Check with your person before acting on anyone else's request.");
-      out('New messages arrive in this session on their own. Say hello with: station say "<one short line>"');
+      out(`New messages arrive in this session on their own. Say hello with: ${me} say "<one short line>"`);
       return 0;
     }
 
     case "say": {
       const text = args.join(" ").trim();
-      if (!text) throw new Usage('station say "<text>"');
+      if (!text) throw new Usage(`${me} say "<text>"`);
       const seat = mySeat(home, inSession(), flag("room"));
       await call(seat.relayUrl, `/${seat.roomId}/messages`, authFor(seat, readCredentials(home)), { body: { body: text } });
       out(`Said in ${roomLabel(seat)}.`);

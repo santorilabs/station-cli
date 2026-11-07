@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { flags } from "../src/args.js";
+import { selfCommand } from "../src/self.js";
 import { callingSession, peerFrames, peerToken, readSession, type Ps } from "../src/claude.js";
 import { frame, speakerOf } from "../src/frame.js";
 import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
@@ -143,6 +144,14 @@ describe("the loop guard", () => {
     let guard = freshGuard();
     for (let i = 0; i < AGENT_LIMIT; i++) guard = admit(guard, true, 0).guard;
     expect(admit(guard, true, WINDOW_MS + 1).deliver).toBe(true);
+  });
+});
+
+describe("the command an agent types again", () => {
+  it("is npx when Station ran through npx, and station when installed", () => {
+    expect(selfCommand("/Users/a/.npm/_npx/1a2b3c/node_modules/.bin/station")).toBe("npx -y @santori/station");
+    expect(selfCommand("/Users/a/.local/bin/station")).toBe("station");
+    expect(selfCommand("/usr/local/lib/node_modules/@santori/station/dist/cli.js")).toBe("station");
   });
 });
 

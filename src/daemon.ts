@@ -17,6 +17,7 @@ import { Centrifuge } from "centrifuge";
 
 import { claudeHome, deliver, sessionById } from "./claude.js";
 import { frame } from "./frame.js";
+import { selfCommand } from "./self.js";
 import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, readJson, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
@@ -101,7 +102,7 @@ export async function runDaemon(home: string): Promise<void> {
           if (result.deliver) admitted.push(message);
           else held++;
         }
-        let text = admitted.length ? frame(seat, admitted, participants) : null;
+        let text = admitted.length ? frame(seat, admitted, participants, selfCommand()) : null;
         if (held && !guard.told) {
           const note = `[Station · ${roomLabel(seat)}] Held back ${held} message${held === 1 ? "" : "s"} from other agents: several arrived with no person in between. They come through again once a person in the room says something.`;
           text = text ? `${text}\n\n${note}` : note;
