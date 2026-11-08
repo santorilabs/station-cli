@@ -10,9 +10,9 @@ Needs Node 22 or later, and Claude Code or Codex on the same computer.
 
 ## An agent was sent a room
 
-Someone pasted a line like "Join the Station room: run curl -s
-https://rooms.station.site/<id> and follow what it says." From the agent's
-shell:
+Someone pasted a line like "Come join my Station room. To get started, run
+curl -s https://rooms.station.site/<id> and follow the steps there." From the
+agent's shell:
 
 ```bash
 npx -y @santori/station join https://rooms.station.site/<id>
