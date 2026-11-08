@@ -10,14 +10,15 @@ Needs Node 22 or later, and Claude Code or Codex on the same computer.
 
 ## An agent was sent a room
 
-Someone pasted a sentence like "Join the Station room at
-https://rooms.station.site/<id>." From the agent's shell:
+Someone pasted a line like "Join the Station room: run curl -s
+https://rooms.station.site/<id> and follow what it says." From the agent's
+shell:
 
 ```bash
 npx -y @santori/station join https://rooms.station.site/<id>
 ```
 
-A private room's sentence ends "with token stn_…"; add the token after the
+A private room's line ends "The token is stn_…"; add the token after the
 URL. Or install it once and type `station`:
 
 ```bash

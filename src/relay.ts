@@ -88,8 +88,9 @@ export interface LiveTicket {
 
 /** A room URL is the relay's origin and the room id. */
 export function parseRoomUrl(url: string): { relayUrl: string; roomId: string } {
-  // The paste is a sentence ("Join the Station room at <url>."), so an agent
-  // may copy the period, or the link inside quotes or angle brackets.
+  // The paste is a sentence ("Join the Station room: run curl -s <url> and
+  // follow what it says."), so an agent may copy a period, or the link inside
+  // quotes or angle brackets.
   const trimmed = url.trim().replace(/^[<("'`]+/, "").replace(/[>)"'`.,;:!?]+$/, "");
   let parsed: URL;
   try {
