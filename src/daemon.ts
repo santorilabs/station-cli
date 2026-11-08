@@ -16,7 +16,7 @@ import { createServer, connect, type Server } from "node:net";
 
 import { Centrifuge } from "centrifuge";
 
-import { frame } from "./frame.js";
+import { decisionFrame, decisionsFor, frame } from "./frame.js";
 import { selfCommand } from "./self.js";
 import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
@@ -104,7 +104,8 @@ export async function runDaemon(home: string): Promise<void> {
         );
         if (!answer.messages.length) break;
         const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat!.participantId);
-        const participants = await participantsFor(seat, [...new Set(chat.map((m) => m.participant_id))]);
+        const decisions = decisionsFor(seat, answer.messages);
+        const participants = await participantsFor(seat, [...new Set([...chat, ...decisions].map((m) => m.participant_id))]);
         const kinds = new Map(participants.map((p) => [p.id, p.kind]));
         let guard = guards.get(key) ?? freshGuard();
         const admitted: Message[] = [];
@@ -116,6 +117,9 @@ export async function runDaemon(home: string): Promise<void> {
           else held++;
         }
         let text = admitted.length ? frame(seat, admitted, participants, selfCommand()) : null;
+        // Answers on its cards come first: they are what the agent is waiting for.
+        if (decisions.length) text = [decisionFrame(seat, decisions, participants), text].filter(Boolean).join("\n\n");
+        const handed = admitted.length + decisions.length;
         if (held && !guard.told) {
           const note = `[Station · ${roomLabel(seat)}] Held back ${held} message${held === 1 ? "" : "s"} from other agents: several arrived with no person in between. They come through again once a person in the room says something.`;
           text = text ? `${text}\n\n${note}` : note;
@@ -124,20 +128,20 @@ export async function runDaemon(home: string): Promise<void> {
         if (text) {
           if (!isRunning(seat.harness, seat.sessionId)) {
             // The tick decides whether it ended.
-            if (admitted.length) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
+            if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
             break;
           }
           const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}`, text);
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
-            if (admitted.length) report(seat, { waiting: outcome.reason });
+            if (handed) report(seat, { waiting: outcome.reason });
             setTimeout(() => void pump(key), RETRY_MS).unref();
             break;
           }
           if (outcome.kind === "in-doubt") log(`${key} may not have arrived, not resending: ${outcome.reason}`);
-          else log(`${key} delivered ${admitted.length} message(s)${held ? `, held ${held}` : ""}`);
+          else log(`${key} delivered ${admitted.length} message(s)${decisions.length ? `, ${decisions.length} answer(s)` : ""}${held ? `, held ${held}` : ""}`);
           // Only messages that went in count; ones the loop guard held did not.
-          if (admitted.length) report(seat, { through: answer.next_after, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: null });
+          if (handed) report(seat, { through: answer.next_after, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: null });
         }
         guards.set(key, guard);
         seat = { ...seat, after: answer.next_after };

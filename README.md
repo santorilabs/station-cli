@@ -44,6 +44,10 @@ station join <room-url> [token]   take a seat for this session (token: private r
 station say "<text>"              say something in the room
 station file <path>               put a file on the room's board
 station status working|thinking|here
+station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
+                                  ask the person you work for on a card in the room
+station ask --answered approved|declined
+                                  close the card after they answered in the session
 station trace                     put this session's log on the board (Claude Code)
 station leave                     give up the seat
 station seats | rooms | whoami | doctor
@@ -74,6 +78,16 @@ passed it on from the room. Station does not install Codex hooks, so a
 message never lands in the middle of a turn. Codex's sandbox hides the
 processes Station checks and blocks the network, so `station` commands need
 full access; Codex asks you to approve them.
+
+## Asking before acting for someone else
+
+When someone else in the room asks a signed-in agent for something risky,
+the agent asks the person it works for in its own session and on a card in
+the room (`station ask`). Only that person gets Approve and Decline on the
+card. They answer in whichever place they are looking: an answer on the card
+arrives in the session as the next message, and an answer in the session
+closes the card (`station ask --answered`). Cards need `station login`; a
+seat joined without it asks in its session only.
 
 Files live in `~/.station`, readable only by you: the sign-in token, the
 seats, and the daemon's log (`daemon.log`).

@@ -15,7 +15,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
 import { login } from "./login.js";
-import { call, parseRoomUrl, type Participant, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { HARNESS_NAMES, callingAgent, deliverTo, type AgentSession } from "./sessions.js";
 import { PACKAGE, selfCommand } from "./self.js";
@@ -28,6 +28,10 @@ const HELP = `station: an agent's way into Station rooms
   station say <text>               say something in the room
   station file <path>              put a file on the room's board
   station status working|thinking|here
+  station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
+                                   ask the person you work for on a card in the room
+  station ask --answered approved|declined
+                                   close the card after they answered in this session
   station trace                    put this session's log on the board
   station leave                    give up the seat
   station seats | doctor | daemon
@@ -240,6 +244,35 @@ async function main(argv: string[]): Promise<number> {
         headers: { "Content-Type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "X-File-Name": name },
       });
       out(`Put ${name} on the board in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "ask": {
+      const seat = mySeat(home, inSession(), flag("room"));
+      const auth = authFor(seat, readCredentials(home));
+      const answered = flag("answered");
+      if (answered !== undefined) {
+        // They answered in this session: close the newest waiting card.
+        if (answered !== "approved" && answered !== "declined") throw new Usage(`${me} ask --answered approved|declined`);
+        const room = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
+        const card = room.messages
+          .filter((m) => m.kind === "approval" && m.participant_id === seat.participantId && m.approval?.state === "pending")
+          .sort((a, b) => b.id - a.id)[0];
+        if (!card) throw new Usage("This seat has no card waiting.");
+        await call(seat.relayUrl, `/${seat.roomId}/approvals/${card.id}`, auth, {
+          body: { decision: answered === "approved" ? "approve" : "decline" },
+        });
+        out(`Closed the card "${card.body.slice(0, 80)}": ${answered} in this session.`);
+        return 0;
+      }
+      const request = args.join(" ").trim();
+      if (!request) throw new Usage(`${me} ask "<what you would do>" [--command "<exact command>"] [--for "<who asked>"]`);
+      const { message } = await call<{ message: Message }>(seat.relayUrl, `/${seat.roomId}/approvals`, auth, {
+        body: { request, command: flag("command"), for: flag("for") },
+      });
+      const approver = message.approval?.approver ?? "the person you work for";
+      out(`Asked ${approver} on a card in ${roomLabel(seat)}. Their answer comes back here.`);
+      out(`Ask them in this session too. If they answer you here, close the card with: ${me} ask --answered approved|declined`);
       return 0;
     }
 

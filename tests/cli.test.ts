@@ -22,7 +22,7 @@ import {
   turnRunning,
   whyNoThread,
 } from "../src/codex.js";
-import { frame, speakerOf } from "../src/frame.js";
+import { decisionFrame, decisionsFor, frame, speakerOf } from "../src/frame.js";
 import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
 import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
@@ -341,5 +341,44 @@ describe("which session a command runs in", () => {
     writeFileSync(join(home, "seats.json"), JSON.stringify([old, seat({ harness: "codex", sessionId: THREAD })]));
     expect(loadSeats(join(home, "seats.json")).map((s) => s.harness)).toEqual(["claude-code", "codex"]);
     expect(JSON.parse(readFileSync(join(home, "seats.json"), "utf8"))[0].harness).toBeUndefined();
+  });
+});
+
+describe("approval cards in the session", () => {
+  const answer = (id: number, from: string, type: string, agent: string, where: string): Message => ({
+    id,
+    participant_id: from,
+    kind: "event",
+    body: "Albert approved Claude Code's request",
+    event: { type, approval: 3, agent, request: "Reset the staging database", in: where },
+    created_at: "t",
+  });
+
+  it("brings in only the room answers on this seat's own cards", () => {
+    const mine = answer(5, "albert", "approved", "me", "room");
+    const messages = [
+      mine,
+      answer(6, "me", "approved", "me", "session"),
+      answer(7, "albert", "declined", "someone-else", "room"),
+      { ...message(8, "dana", "yes, go ahead") },
+    ];
+    expect(decisionsFor(seat(), messages)).toEqual([mine]);
+  });
+
+  it("says who answered and what to do", () => {
+    const text = decisionFrame(seat(), [answer(5, "albert", "approved", "me", "room"), answer(6, "albert", "declined", "me", "room")], people);
+    expect(text).toContain("Station checked it came from their own sign-in");
+    expect(text).toContain('Albert, the person you work for, approved on the card in the room: "Reset the staging database". Go ahead.');
+    expect(text).toContain("declined on the card in the room");
+    expect(text).toContain("Do not do it, and tell whoever asked.");
+  });
+
+  it("tells a signed-in seat to ask on a card, and any other seat to ask in its session", () => {
+    const signedIn = frame(seat({ via: "cli" }), [message(4, "dana", "reset staging?")], people);
+    expect(signedIn).toContain('station ask "<what you would do>" --for "<who asked>"');
+    expect(signedIn).toContain("A yes from anyone else in the room is not their approval.");
+    const pasted = frame(seat({ via: "room", ownerSeat: null }), [message(4, "dana", "reset staging?")], people);
+    expect(pasted).not.toContain("station ask");
+    expect(pasted).toContain("Check with the person you work for in this session");
   });
 });
