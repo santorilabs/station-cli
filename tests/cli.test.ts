@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { flags } from "../src/args.js";
-import { selfCommand } from "../src/self.js";
+import { newer, selfCommand } from "../src/self.js";
 import { callingSession, peerFrames, peerToken, readSession, type Ps } from "../src/claude.js";
 import {
   callingThread,
@@ -26,7 +26,7 @@ import { decisionFrame, decisionsFor, frame, speakerOf } from "../src/frame.js";
 import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
 import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
-import { loadSeats, seatFor, type Seat } from "../src/seats.js";
+import { loadSeats, seatFor, withOwner, type Seat } from "../src/seats.js";
 import { callingAgent } from "../src/sessions.js";
 
 const START = "Thu Nov  5 22:42:00 2026";
@@ -380,5 +380,36 @@ describe("approval cards in the session", () => {
     const pasted = frame(seat({ via: "room", ownerSeat: null }), [message(4, "dana", "reset staging?")], people);
     expect(pasted).not.toContain("station ask");
     expect(pasted).toContain("Check with the person you work for in this session");
+  });
+});
+
+describe("the basic path stays simple", () => {
+  const ROOM = "https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b";
+  const parsed = { relayUrl: "https://rooms.station.site", roomId: "c5293b1c-60e3-4033-93a8-33269867842b" };
+
+  it("takes a room link copied with the sentence's period, or in brackets or quotes", () => {
+    for (const copied of [`${ROOM}.`, `${ROOM},`, `<${ROOM}>`, `"${ROOM}"`, `(${ROOM}).`, ` ${ROOM}/ `]) {
+      expect(parseRoomUrl(copied)).toEqual(parsed);
+    }
+    expect(() => parseRoomUrl(`${ROOM}x`)).toThrow();
+  });
+
+  it("replaces a daemon only with a newer one, so two installed versions never take turns", () => {
+    expect(newer("0.1.1", undefined)).toBe(true);
+    expect(newer("0.1.1", "0.1.0")).toBe(true);
+    expect(newer("0.2.0", "0.1.9")).toBe(true);
+    expect(newer("0.1.10", "0.1.9")).toBe(true);
+    expect(newer("0.1.1", "0.1.1")).toBe(false);
+    expect(newer("0.1.0", "0.1.1")).toBe(false);
+  });
+
+  it("learns who a signed-in seat works for when that person comes in after the agent", () => {
+    expect(withOwner(seat({ via: "cli", ownerSeat: null }), "albert").ownerSeat).toBe("albert");
+    const known = seat({ via: "cli", ownerSeat: "albert" });
+    expect(withOwner(known, "someone-else")).toBe(known);
+    const pasted = seat({ via: "room", ownerSeat: null });
+    expect(withOwner(pasted, "albert")).toBe(pasted);
+    const stillAlone = seat({ via: "cli", ownerSeat: null });
+    expect(withOwner(stillAlone, null)).toBe(stillAlone);
   });
 });

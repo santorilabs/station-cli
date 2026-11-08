@@ -17,11 +17,11 @@ import { createServer, connect, type Server } from "node:net";
 import { Centrifuge } from "centrifuge";
 
 import { decisionFrame, decisionsFor, frame } from "./frame.js";
-import { selfCommand } from "./self.js";
+import { VERSION, selfCommand } from "./self.js";
 import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel, type Seat } from "./seats.js";
+import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, deliverTo, isRunning } from "./sessions.js";
 
 const SAFETY_MS = 30_000;
@@ -31,8 +31,8 @@ const GONE_MS = 2 * 60_000;
 /** With no seats for this long the daemon exits; the next join starts it. */
 const IDLE_EXIT_MS = 30 * 60_000;
 
-export type Request = { op: "ping" } | { op: "list" } | { op: "add"; seat: Seat } | { op: "drop"; sessionId: string; roomId: string };
-export type Response = { ok: true; seats?: Seat[] } | { ok: false; error: string };
+export type Request = { op: "ping" } | { op: "list" } | { op: "add"; seat: Seat } | { op: "drop"; sessionId: string; roomId: string } | { op: "stop" };
+export type Response = { ok: true; seats?: Seat[]; version?: string } | { ok: false; error: string };
 
 const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:${seat.roomId}`;
 
@@ -85,6 +85,13 @@ export async function runDaemon(home: string): Promise<void> {
     if (authors.every((id) => known.some((p) => p.id === id))) return known;
     const room = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, authFor(seat, readCredentials(home)));
     people.set(key, room.participants);
+    // Someone new spoke: maybe the person this seat works for, come in late.
+    const learned = withOwner(seat, room.owner);
+    if (learned !== seat) {
+      seats = seats.map((s) => (keyOf(s) === key ? learned : s));
+      save();
+      log(`${key} now knows who it works for`);
+    }
     return room.participants;
   };
 
@@ -106,6 +113,7 @@ export async function runDaemon(home: string): Promise<void> {
         const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat!.participantId);
         const decisions = decisionsFor(seat, answer.messages);
         const participants = await participantsFor(seat, [...new Set([...chat, ...decisions].map((m) => m.participant_id))]);
+        seat = find(key) ?? seat; // it may have just learned its owner
         const kinds = new Map(participants.map((p) => [p.id, p.kind]));
         let guard = guards.get(key) ?? freshGuard();
         const admitted: Message[] = [];
@@ -228,7 +236,12 @@ export async function runDaemon(home: string): Promise<void> {
       let response: Response;
       try {
         const request = JSON.parse(buffer.slice(0, end)) as Request;
-        if (request.op === "ping" || request.op === "list") response = { ok: true, seats };
+        if (request.op === "ping" || request.op === "list") response = { ok: true, seats, version: VERSION };
+        else if (request.op === "stop") {
+          // A newer CLI takes over; the seats stay in seats.json for it.
+          response = { ok: true };
+          setTimeout(() => stop("a newer Station CLI is taking over"), 50);
+        }
         else if (request.op === "add") {
           add(request.seat);
           response = { ok: true };
@@ -250,7 +263,7 @@ export async function runDaemon(home: string): Promise<void> {
   // Only this user may talk to the daemon: it holds tokens and writes into
   // their sessions.
   chmodSync(paths.socket, 0o600);
-  log(`daemon ${process.pid} listening; ${seats.length} seat(s)`);
+  log(`daemon ${process.pid} (Station ${VERSION}) listening; ${seats.length} seat(s)`);
   for (const seat of seats) connectLive(seat);
 
   const tick = setInterval(() => {

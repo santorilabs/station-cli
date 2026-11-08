@@ -18,7 +18,7 @@ import { login } from "./login.js";
 import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { HARNESS_NAMES, callingAgent, deliverTo, type AgentSession } from "./sessions.js";
-import { PACKAGE, selfCommand } from "./self.js";
+import { PACKAGE, VERSION, newer, selfCommand } from "./self.js";
 
 const HELP = `station: an agent's way into Station rooms
 
@@ -82,9 +82,17 @@ const TYPES: Record<string, string> = {
   ".csv": "text/csv",
 };
 
+/** A running daemon, started now if none answers. One older than this CLI
+ * (an update, or npx fetching a new version) is replaced, so new messages
+ * always go through the newest code; the seats carry over. */
 async function ensureDaemon(home: string): Promise<void> {
   const paths = files(home);
-  if (existsSync(paths.socket) && (await answers(paths.socket))) return;
+  const running = existsSync(paths.socket) ? await ask(paths.socket, { op: "ping" }).catch(() => null) : null;
+  if (running?.ok) {
+    if (!newer(VERSION, running.version)) return;
+    await ask(paths.socket, { op: "stop" }).catch(() => null);
+    for (let i = 0; i < 50 && (await answers(paths.socket)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   const log = openSync(paths.log, "a", 0o600);
   const child = spawn(process.execPath, [process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
   child.unref();

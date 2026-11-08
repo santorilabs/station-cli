@@ -47,6 +47,13 @@ export function seatFor(seats: Seat[], sessionId: string, room?: string): Seat |
   return mine.sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0] ?? null;
 }
 
+/** The seat with its owner learned from the room, when it did not know
+ * them yet: the person entered the room after their agent. Only seats a
+ * signed-in CLI made have an owner. */
+export function withOwner(seat: Seat, owner: string | null): Seat {
+  return seat.via === "cli" && !seat.ownerSeat && owner ? { ...seat, ownerSeat: owner } : seat;
+}
+
 export function roomLabel(seat: Pick<Seat, "roomTitle" | "roomId">): string {
   return seat.roomTitle?.trim() || `room ${seat.roomId.slice(0, 8)}`;
 }
