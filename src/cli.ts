@@ -231,6 +231,7 @@ async function main(argv: string[]): Promise<number> {
       if (joined.items.length) out(`On the board: ${joined.items.map((i) => i.title).join(", ")}`);
       if (!owner) out("Station cannot tell which person here you work for. Check with your person before acting on anyone else's request.");
       out(`New messages arrive in this session on their own. Say hello with: ${me} say "<one short line>"`);
+      out("Between messages, say nothing about waiting, in this session or in the room.");
       return 0;
     }
 
