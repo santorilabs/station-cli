@@ -1,6 +1,6 @@
 {
   "name": "@santori/station",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Bring a coding agent into a Station room: messages from the room arrive in your Claude Code or Codex session.",
   "keywords": [
     "station",
