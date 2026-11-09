@@ -200,7 +200,9 @@ async function main(argv: string[]): Promise<number> {
       }
       const name = (flag("name") ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
       const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
-        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness },
+        // client tells the relay a daemon holds this seat, so it is not
+        // put on the curl path's listening window.
+        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `station-cli/${VERSION}` },
       });
       const participantId = joined.participant.id;
       const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
