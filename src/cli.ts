@@ -10,7 +10,7 @@ import { basename, extname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { flags } from "./args.js";
-import { KNOWN_PEER_PROTOCOL, claudeHome } from "./claude.js";
+import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
@@ -48,6 +48,8 @@ function inSession(): AgentSession {
   if (!session) {
     const codex = whyNoThread(codexHome());
     if (codex) throw new Usage(`Station could not find this Codex session. ${codex}`);
+    const claude = whyNoInbox(claudeHome());
+    if (claude) throw new Usage(claude);
     throw new Usage("Run this from inside a Claude Code or Codex session (the agent's own shell). Station brings room messages into that session.");
   }
   if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
@@ -341,6 +343,8 @@ async function main(argv: string[]): Promise<number> {
         out("Not inside a Claude Code or Codex session Station can reach.");
         const codex = whyNoThread(codexHome());
         if (codex) out(codex);
+        const claude = whyNoInbox(claudeHome());
+        if (claude) out(claude);
         return 1;
       }
       let reachable: boolean;

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { flags } from "../src/args.js";
 import { newer, selfCommand } from "../src/self.js";
-import { callingSession, peerFrames, peerToken, readSession, type Ps } from "../src/claude.js";
+import { callingSession, peerFrames, peerToken, readSession, whyNoInbox, type Ps } from "../src/claude.js";
 import {
   callingThread,
   cleanText,
@@ -31,7 +31,7 @@ import { callingAgent } from "../src/sessions.js";
 
 const START = "Thu Nov  5 22:42:00 2026";
 
-function claudeHomeWith(entries: { pid: number; start?: string; keys?: { token: string; start?: string }[]; protocol?: number }[]): string {
+function claudeHomeWith(entries: { pid: number; start?: string; keys?: { token: string; start?: string }[]; protocol?: number; inbox?: boolean }[]): string {
   const home = mkdtempSync(join(tmpdir(), "station-claude-"));
   mkdirSync(join(home, "sessions"));
   for (const entry of entries) {
@@ -43,7 +43,7 @@ function claudeHomeWith(entries: { pid: number; start?: string; keys?: { token: 
         cwd: "/work",
         procStart: entry.start ?? START,
         peerProtocol: entry.protocol ?? 1,
-        messagingSocketPath: `/tmp/cc-socks/${entry.pid}.sock`,
+        ...(entry.inbox === false ? {} : { messagingSocketPath: `/tmp/cc-socks/${entry.pid}.sock` }),
         name: "Login fix",
       }),
     );
@@ -67,6 +67,14 @@ describe("finding the calling Claude Code session", () => {
     expect(callingSession(home, 900, ps)?.sessionId).toBe("session-500");
   });
 
+  it("matches a Linux start clock the way Claude Code records it there", () => {
+    const home = claudeHomeWith([{ pid: 500, start: "148" }]);
+    const ps: Ps = (pid, field) => (pid === 500 ? { ppid: "1", lstart: START, starttime: "148" }[field as "ppid" | "lstart" | "starttime"] ?? null : pid === 900 ? (field === "ppid" ? "500" : "x") : null);
+    expect(callingSession(home, 900, ps)?.sessionId).toBe("session-500");
+    const recycled: Ps = (pid, field) => (field === "starttime" && pid === 500 ? "9731" : ps(pid, field));
+    expect(callingSession(home, 900, recycled)).toBeNull();
+  });
+
   it("ignores a registry file left by an earlier process with the same pid", () => {
     const home = claudeHomeWith([{ pid: 500, start: "Mon Nov  2 09:00:00 2026" }]);
     const ps = fakePs({ 900: [500, "x"], 500: [1, START] });
@@ -76,6 +84,15 @@ describe("finding the calling Claude Code session", () => {
   it("finds nothing outside a session", () => {
     const home = claudeHomeWith([]);
     expect(callingSession(home, 900, fakePs({ 900: [1, "x"] }))).toBeNull();
+    expect(whyNoInbox(home, 900, fakePs({ 900: [1, "x"] }))).toBeNull();
+  });
+
+  it("says when the Claude Code it runs in has no inbox", () => {
+    const home = claudeHomeWith([{ pid: 500, inbox: false }]);
+    const ps = fakePs({ 900: [500, "x"], 500: [1, START] });
+    expect(callingSession(home, 900, ps)).toBeNull();
+    expect(whyNoInbox(home, 900, ps)).toContain("without an inbox");
+    expect(whyNoInbox(claudeHomeWith([{ pid: 500 }]), 900, ps)).toBeNull();
   });
 
   it("takes the inbox key whose start is the session's", () => {

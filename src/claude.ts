@@ -29,7 +29,9 @@ export interface ClaudeSession {
   sessionId: string;
   socketPath: string;
   peerProtocol: number;
-  /** When the process started, as `ps -o lstart=` prints it. */
+  /** When the process started: on macOS the UTC `ctime` string `ps -o
+   * lstart=` prints, on Linux the clock ticks since boot in field 22 of
+   * `/proc/<pid>/stat`. */
   procStart: string | null;
   cwd: string;
   name: string | null;
@@ -43,12 +45,15 @@ export type Outcome =
   /** The message may have reached the session; never send it again. */
   | { kind: "in-doubt"; reason: string };
 
-/** Runs `ps` for one field of one process; null when the process is gone. */
-export type Ps = (pid: number, field: "ppid" | "lstart" | "comm" | "args") => string | null;
+/** One fact about one process; null when the process is gone. `starttime`
+ * is the Linux start clock (field 22 of `/proc/<pid>/stat`), null where
+ * there is no /proc. The rest are `ps` fields. */
+export type Ps = (pid: number, field: "ppid" | "lstart" | "starttime" | "comm" | "args") => string | null;
 
 /** Start times in UTC: Claude Code records `procStart` that way, and `ps`
  * prints local time unless told otherwise. */
 export const systemPs: Ps = (pid, field) => {
+  if (field === "starttime") return procStatStart(pid);
   try {
     const out = execFileSync("ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8", env: { ...process.env, TZ: "UTC" } }).trim();
     return out || null;
@@ -56,6 +61,22 @@ export const systemPs: Ps = (pid, field) => {
     return null;
   }
 };
+
+/** Field 22 of `/proc/<pid>/stat`: the process's start, in clock ticks
+ * since boot. The command name in field 2 may hold spaces, so the fields
+ * are counted from after its closing parenthesis. */
+function procStatStart(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const rest = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/);
+    return rest[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a recorded `procStart` is the Linux form. */
+const isTicks = (start: string | null) => start !== null && /^\d+$/.test(start.trim());
 
 export function claudeHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -100,7 +121,8 @@ export function readSession(home: string, pid: number): ClaudeSession | null {
 export function liveSession(home: string, pid: number, ps: Ps = systemPs): ClaudeSession | null {
   const session = readSession(home, pid);
   if (!session) return null;
-  return sameStart(session.procStart, ps(pid, "lstart")) ? session : null;
+  const running = ps(pid, isTicks(session.procStart) ? "starttime" : "lstart");
+  return sameStart(session.procStart, running) ? session : null;
 }
 
 /** The Claude Code session this process runs inside: the nearest ancestor
@@ -111,6 +133,32 @@ export function callingSession(home: string, from: number = process.ppid, ps: Ps
   for (let hops = 0; hops < 25 && pid > 1; hops++) {
     const session = liveSession(home, pid, ps);
     if (session) return session;
+    const parent = Number(ps(pid, "ppid"));
+    if (!Number.isInteger(parent) || parent <= 1 || parent === pid) return null;
+    pid = parent;
+  }
+  return null;
+}
+
+/** Why no calling session was found, when the reason is a Claude Code that
+ * runs without an inbox: it registered the process but no socket path. It
+ * says so at startup and in /status, most often because its socket
+ * directory was refused (a /tmp without the sticky bit). Null when no
+ * ancestor is a Claude Code at all. */
+export function whyNoInbox(home: string, from: number = process.ppid, ps: Ps = systemPs): string | null {
+  let pid = from;
+  for (let hops = 0; hops < 25 && pid > 1; hops++) {
+    const path = join(registry(home), `${pid}.json`);
+    if (existsSync(path)) {
+      try {
+        const record = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+        if (typeof record.sessionId === "string" && typeof record.messagingSocketPath !== "string") {
+          return "This Claude Code session runs without an inbox, so Station cannot bring room messages into it. Its startup notice (or /status) says why; often the socket directory was refused. Fix that and start Claude Code again, or use the curl steps in the room's instructions.";
+        }
+      } catch {
+        // not a registry file we can read
+      }
+    }
     const parent = Number(ps(pid, "ppid"));
     if (!Number.isInteger(parent) || parent <= 1 || parent === pid) return null;
     pid = parent;
