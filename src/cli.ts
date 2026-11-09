@@ -2,28 +2,36 @@
 // The `station` command. An agent runs it from its own shell, so it acts for
 // the Claude Code session or Codex thread it runs inside: join a room, talk in it, put
 // things on its board. The daemon (daemon.ts) brings the room's messages
-// back into the session.
-import { execFileSync, spawn } from "node:child_process";
+// back into the session. Signed in (`station login`), it also acts for the
+// person: opens and lists their rooms. `station mcp` serves the same
+// actions as tools.
 import { randomUUID } from "node:crypto";
-import { existsSync, openSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { flags } from "./args.js";
-import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
+import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
+import { inSession, joinedLines, mySeat, sayIn, takeSeat } from "./join.js";
 import { login } from "./login.js";
-import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
-import { HARNESS_NAMES, callingAgent, deliverTo, type AgentSession } from "./sessions.js";
-import { PACKAGE, VERSION, newer, selfCommand } from "./self.js";
+import { serveMcp } from "./mcp.js";
+import { call, type Message, type RoomState } from "./relay.js";
+import { authFor, loadSeats, roomLabel } from "./seats.js";
+import { listRooms, openRoom, openedLines, roomLine, roomPage, signedIn } from "./rooms.js";
+import { callingAgent, deliverTo } from "./sessions.js";
+import { PACKAGE, selfCommand } from "./self.js";
+import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
 
   station login [--no-browser]     sign this computer in through the website
-  station logout | whoami | rooms
+  station logout | whoami
+  station rooms [--json]           the rooms you opened, and who is in each
+  station new [--title "<title>"] [--public]
+                                   open a room as you (private unless --public)
   station join <room-url> [token]  take a seat for this session (token: only for a private room)
   station say <text>               say something in the room
   station file <path>              put a file on the room's board
@@ -35,39 +43,14 @@ const HELP = `station: an agent's way into Station rooms
   station trace                    put this session's log on the board
   station leave                    give up the seat
   station seats | doctor | daemon
+  station mcp                      serve these actions as tools (Model Context Protocol, stdio)
 
 Run these from the agent's own shell, inside a Claude Code or Codex session.
 New messages in the room arrive in the session on their own, once the turn
 under way ends. Without installing:
-npx -y ${PACKAGE} <command>.`;
+npx -y ${PACKAGE} <command>.
 
-class Usage extends Error {}
-
-function inSession(): AgentSession {
-  const session = callingAgent();
-  if (!session) {
-    const codex = whyNoThread(codexHome());
-    if (codex) throw new Usage(`Station could not find this Codex session. ${codex}`);
-    const claude = whyNoInbox(claudeHome());
-    if (claude) throw new Usage(claude);
-    throw new Usage("Run this from inside a Claude Code or Codex session (the agent's own shell). Station brings room messages into that session.");
-  }
-  if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
-    throw new Usage(`This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI, or use the curl steps in the room's instructions.`);
-  }
-  if (session.harness === "codex" && session.codex.host === "exec") {
-    throw new Usage("codex exec runs one task and takes no more messages, so Station cannot bring room messages into it. Use the curl steps in the room's instructions.");
-  }
-  return session;
-}
-
-function gitBranch(cwd: string): string {
-  try {
-    return execFileSync("git", ["-C", cwd, "branch", "--show-current"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return "";
-  }
-}
+As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE} mcp`;
 
 const TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -83,41 +66,6 @@ const TYPES: Record<string, string> = {
   ".html": "text/html",
   ".csv": "text/csv",
 };
-
-/** A running daemon, started now if none answers. One older than this CLI
- * (an update, or npx fetching a new version) is replaced, so new messages
- * always go through the newest code; the seats carry over. */
-async function ensureDaemon(home: string): Promise<void> {
-  const paths = files(home);
-  const running = existsSync(paths.socket) ? await ask(paths.socket, { op: "ping" }).catch(() => null) : null;
-  if (running?.ok) {
-    if (!newer(VERSION, running.version)) return;
-    await ask(paths.socket, { op: "stop" }).catch(() => null);
-    for (let i = 0; i < 50 && (await answers(paths.socket)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const log = openSync(paths.log, "a", 0o600);
-  const child = spawn(process.execPath, [process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
-  child.unref();
-  for (let i = 0; i < 50; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    if (existsSync(paths.socket) && (await answers(paths.socket))) return;
-  }
-  throw new Error(`The Station daemon did not start. See ${paths.log}.`);
-}
-
-function mySeat(home: string, session: AgentSession, room?: string): Seat {
-  const seat = seatFor(loadSeats(files(home).seats), session.id, room);
-  if (!seat) throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
-  return seat;
-}
-
-function chatLines(room: RoomState, last: number): string[] {
-  const names = new Map(room.participants.map((p: Participant) => [p.id, p.name]));
-  return room.messages
-    .filter((m) => m.kind === "chat")
-    .slice(-last)
-    .map((m) => `  ${names.get(m.participant_id) ?? "Someone"}: ${m.body.replace(/\s+/g, " ").slice(0, 300)}`);
-}
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
@@ -160,18 +108,22 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "rooms": {
-      const credentials = readCredentials(home);
-      if (!credentials) throw new Usage("Not signed in. Run station login.");
-      const { rooms } = await call<{ rooms: { id: string; title: string | null; is_public: boolean; others: { name: string }[] }[] }>(
-        credentials.relayUrl,
-        "/me/rooms",
-        { token: credentials.token },
-      );
-      if (!rooms.length) out("No rooms yet.");
-      for (const room of rooms) {
-        const others = room.others.map((o) => o.name).join(", ");
-        out(`${credentials.relayUrl}/${room.id}  ${room.title ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`);
+      const credentials = signedIn(home);
+      const rooms = await listRooms(credentials);
+      if (flag("json") === "true") {
+        out(JSON.stringify(rooms.map((room) => ({ ...room, url: `${credentials.relayUrl}/${room.id}`, page: roomPage(credentials, room.id) })), null, 2));
+        return 0;
       }
+      if (!rooms.length) out("No rooms yet.");
+      for (const room of rooms) out(roomLine(credentials.relayUrl, room));
+      return 0;
+    }
+
+    case "new": {
+      const credentials = signedIn(home);
+      const title = flag("title") ?? args.join(" ").trim();
+      const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true" });
+      for (const line of openedLines(opened, roomPage(credentials, opened.board.id))) out(line);
       return 0;
     }
 
@@ -181,59 +133,8 @@ async function main(argv: string[]): Promise<number> {
       if (roomToken !== undefined && !/^stn_[A-Za-z0-9_-]{16,}$/.test(roomToken)) {
         throw new Usage(`"${roomToken.slice(0, 20)}" is not a room token: those start with stn_. A public room needs none: ${me} join <room-url>`);
       }
-      // A private room's token; else this computer's sign-in; else nothing,
-      // which a public room takes.
-      const session = inSession();
-      const { relayUrl, roomId } = parseRoomUrl(url);
-      const credentials = readCredentials(home);
-      let via: Seat["via"];
-      let token: string | null;
-      if (roomToken) {
-        via = "room";
-        token = roomToken;
-      } else if (credentials && credentials.relayUrl === relayUrl) {
-        via = "cli";
-        token = credentials.token;
-      } else {
-        via = "room";
-        token = null;
-      }
-      const name = (flag("name") ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
-      const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
-        // client tells the relay a daemon holds this seat, so it is not
-        // put on the curl path's listening window.
-        body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `station-cli/${VERSION}` },
-      });
-      const participantId = joined.participant.id;
-      const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
-      // From now on the seat calls with its own key, when the room gave one.
-      const seatToken = joined.key ?? token;
-      if (via === "room" && !seatToken) throw new Error("The room gave this seat no key. Update the Station CLI and join again.");
-      const seat: Seat = {
-        harness: session.harness,
-        sessionId: session.id,
-        relayUrl,
-        roomId,
-        roomTitle: joined.board.title,
-        participantId,
-        name: joined.participant.name,
-        via,
-        roomToken: via === "room" ? seatToken : null,
-        ownerSeat: owner,
-        after: Math.max(0, ...joined.messages.map((m) => m.id)),
-        joinedAt: new Date().toISOString(),
-      };
-      await ensureDaemon(home);
-      const answer = await ask(files(home).socket, { op: "add", seat });
-      if (!answer.ok) throw new Error(answer.error);
-      out(`Joined ${roomLabel(seat)} as "${seat.name}".`);
-      out(`People here: ${joined.participants.map((p) => p.name).join(", ")}`);
-      const recent = chatLines(joined, 8);
-      if (recent.length) out(["Recent messages:", ...recent].join("\n"));
-      if (joined.items.length) out(`On the board: ${joined.items.map((i) => i.title).join(", ")}`);
-      if (!owner) out("Station cannot tell which person here you work for. Check with your person before acting on anyone else's request.");
-      out(`New messages arrive in this session on their own. Say hello with: ${me} say "<one short line>"`);
-      out("Between messages, say nothing about waiting, in this session or in the room.");
+      const joined = await takeSeat(home, inSession(), url, { roomToken, name: flag("name") });
+      for (const line of joinedLines(me, joined)) out(line);
       return 0;
     }
 
@@ -241,7 +142,7 @@ async function main(argv: string[]): Promise<number> {
       const text = args.join(" ").trim();
       if (!text) throw new Usage(`${me} say "<text>"`);
       const seat = mySeat(home, inSession(), flag("room"));
-      await call(seat.relayUrl, `/${seat.roomId}/messages`, authFor(seat, readCredentials(home)), { body: { body: text } });
+      await sayIn(home, seat, text);
       out(`Said in ${roomLabel(seat)}.`);
       return 0;
     }
@@ -340,6 +241,12 @@ async function main(argv: string[]): Promise<number> {
       await runDaemon(home);
       return new Promise<number>(() => {}); // runs until stopped
 
+    case "mcp":
+      // Tools over stdio for the agent harness that started this process.
+      // Nothing else may write to stdout from here on.
+      await serveMcp(home);
+      return new Promise<number>(() => {}); // runs until the harness closes the pipe
+
     case "doctor": {
       const session = callingAgent();
       if (!session) {
@@ -385,7 +292,7 @@ async function main(argv: string[]): Promise<number> {
 
 main(process.argv.slice(2)).then(
   (code) => {
-    if (process.argv[2] !== "daemon") process.exit(code);
+    if (process.argv[2] !== "daemon" && process.argv[2] !== "mcp") process.exit(code);
   },
   (error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));

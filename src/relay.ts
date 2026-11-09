@@ -55,6 +55,8 @@ export interface Participant {
   kind: "person" | "agent";
   name: string;
   status: string | null;
+  /** Here now, by the room's rule. */
+  present?: boolean;
 }
 
 export interface Message {

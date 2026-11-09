@@ -92,5 +92,5 @@ export async function login(relayUrl: string, webUrl: string, say: (line: string
   const answer = await call<{ token: string; user_id: string; name: string }>(relayUrl, "/cli/token", null, {
     body: { code: granted, verifier },
   });
-  return { relayUrl, token: answer.token, userId: answer.user_id, name: answer.name };
+  return { relayUrl, webUrl, token: answer.token, userId: answer.user_id, name: answer.name };
 }

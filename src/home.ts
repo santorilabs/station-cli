@@ -58,6 +58,9 @@ export const DEFAULT_WEB = "https://stationsite.netlify.app";
 
 export interface Credentials {
   relayUrl: string;
+  /** The website the sign-in went through. Absent from sign-ins before it
+   * was kept; those read as Station's. */
+  webUrl?: string;
   token: string;
   userId: string;
   name: string;
