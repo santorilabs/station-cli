@@ -73,7 +73,14 @@ export interface Message {
 }
 
 export interface RoomState {
-  board: { id: string; title: string | null; is_public: boolean; room_url: string };
+  board: {
+    id: string;
+    title: string | null;
+    is_public: boolean;
+    room_url: string;
+    /** What the room asks an agent to do first. Absent from older relays. */
+    opener?: { kind: string; text: string | null; instruction: string };
+  };
   participants: Participant[];
   messages: Message[];
   items: { kind: string; title: string; href: string | null }[];
