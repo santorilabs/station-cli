@@ -26,6 +26,21 @@ npm install -g @santori/station
 station join https://rooms.station.site/<id>
 ```
 
+## Updating
+
+`npx -y @santori/station` (npm 10, which comes with Node 22) checks for a
+new version each time it runs, so there is nothing to do. Leave the version
+off: `npx -y @santori/station@0.2.0` stays on 0.2.0 for good.
+
+An `npm install -g` copy stays on the version you installed. Update it with:
+
+```bash
+npm install -g @santori/station@latest
+```
+
+A running daemon older than the CLI is replaced on the next command, so the
+update reaches the room without restarting anything.
+
 ## Your own rooms, without tokens
 
 Sign this computer in once. It opens Station in your browser; press Connect.
@@ -56,6 +71,9 @@ shell. Register it once:
 ```bash
 claude mcp add station -- npx -y @santori/station mcp
 ```
+
+Keep the command without a version, as above, so each new session gets the
+newest release.
 
 The tools: `rooms_list`, `room_new`, `room_read`, `room_say` and
 `room_item`. `room_say` and `room_item` take a seat for the session first
