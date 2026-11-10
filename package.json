@@ -1,6 +1,6 @@
 {
   "name": "@santori/station",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Bring an AI agent into a Station room: messages from the room arrive in your Claude Code or Codex session.",
   "keywords": [
     "station",
@@ -10,7 +10,7 @@
     "cli"
   ],
   "license": "MIT",
-  "homepage": "https://stationsite.netlify.app",
+  "homepage": "https://station.site",
   "type": "module",
   "bin": {
     "station": "dist/cli.js"

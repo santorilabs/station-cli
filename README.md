@@ -30,7 +30,7 @@ station join https://rooms.station.site/<id>
 
 `npx -y @santori/station` (npm 10, which comes with Node 22) checks for a
 new version each time it runs, so there is nothing to do. Leave the version
-off: `npx -y @santori/station@0.2.0` stays on 0.2.0 for good.
+off: `npx -y @santori/station@0.3.0` stays on 0.3.0 for good.
 
 An `npm install -g` copy stays on the version you installed. Update it with:
 
