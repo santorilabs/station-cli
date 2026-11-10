@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -155,7 +155,14 @@ describe("the signed-in person's rooms", () => {
   });
 
   it("falls back to Station's website for a sign-in from before the website was kept", () => {
-    expect(roomPage({ webUrl: undefined }, ROOM_ID)).toBe(`https://stationsite.netlify.app/b/${ROOM_ID}`);
-    expect(roomPage(null, ROOM_ID)).toBe(`https://stationsite.netlify.app/b/${ROOM_ID}`);
+    expect(roomPage({ webUrl: undefined }, ROOM_ID)).toBe(`https://station.site/b/${ROOM_ID}`);
+    expect(roomPage(null, ROOM_ID)).toBe(`https://station.site/b/${ROOM_ID}`);
+  });
+
+  it("sends a sign-in made through the old Netlify address to station.site", () => {
+    const home = homeWith("https://rooms.station.site");
+    const path = join(home, "credentials.json");
+    writeFileSync(path, readFileSync(path, "utf8").replace("http://web.local", "https://stationsite.netlify.app"));
+    expect(roomPage(signedIn(home), ROOM_ID)).toBe(`https://station.site/b/${ROOM_ID}`);
   });
 });

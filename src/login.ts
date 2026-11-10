@@ -10,7 +10,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { hostname } from "node:os";
 
-import type { Credentials } from "./home.js";
+import { DEFAULT_WEB, type Credentials } from "./home.js";
 import { call } from "./relay.js";
 
 const WAIT_MS = 5 * 60_000;
@@ -92,5 +92,7 @@ export async function login(relayUrl: string, webUrl: string, say: (line: string
   const answer = await call<{ token: string; user_id: string; name: string }>(relayUrl, "/cli/token", null, {
     body: { code: granted, verifier },
   });
-  return { relayUrl, webUrl, token: answer.token, userId: answer.user_id, name: answer.name };
+  // Station's own site is not saved, so a sign-in follows DEFAULT_WEB when the domain moves.
+  const site = webUrl === DEFAULT_WEB ? {} : { webUrl };
+  return { relayUrl, ...site, token: answer.token, userId: answer.user_id, name: answer.name };
 }

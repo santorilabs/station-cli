@@ -54,18 +54,23 @@ export function remove(path: string): void {
 /** Where the relay and the website are. Set by `station login` for a
  * signed-in computer, or taken from a room's URL. */
 export const DEFAULT_RELAY = "https://rooms.station.site";
-export const DEFAULT_WEB = "https://stationsite.netlify.app";
+export const DEFAULT_WEB = "https://station.site";
 
 export interface Credentials {
   relayUrl: string;
-  /** The website the sign-in went through. Absent from sign-ins before it
-   * was kept; those read as Station's. */
+  /** The website the sign-in went through, kept only when it is not
+   * Station's (`--web`, STATION_WEB_URL). Absent, or the old Netlify
+   * address, reads as DEFAULT_WEB. */
   webUrl?: string;
   token: string;
   userId: string;
   name: string;
 }
 
+const OLD_WEB = "https://stationsite.netlify.app";
+
 export function readCredentials(home: string): Credentials | null {
-  return readJson<Credentials | null>(files(home).credentials, null);
+  const credentials = readJson<Credentials | null>(files(home).credentials, null);
+  if (credentials?.webUrl === OLD_WEB) delete credentials.webUrl;
+  return credentials;
 }
