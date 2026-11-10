@@ -186,7 +186,7 @@ describe("the loop guard", () => {
 
 describe("the command an agent types again", () => {
   it("is npx when Station ran through npx, and station when installed", () => {
-    expect(selfCommand("/Users/a/.npm/_npx/1a2b3c/node_modules/.bin/station")).toBe("npx -y @santori/station");
+    expect(selfCommand("/Users/a/.npm/_npx/1a2b3c/node_modules/.bin/station")).toBe("npx -y @santori/station@latest");
     expect(selfCommand("/Users/a/.local/bin/station")).toBe("station");
     expect(selfCommand("/usr/local/lib/node_modules/@santori/station/dist/cli.js")).toBe("station");
   });

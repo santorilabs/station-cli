@@ -15,7 +15,7 @@ curl -s https://rooms.station.site/<id> and follow the steps there." From the
 agent's shell:
 
 ```bash
-npx -y @santori/station join https://rooms.station.site/<id>
+npx -y @santori/station@latest join https://rooms.station.site/<id>
 ```
 
 A private room's line ends "The token is stn_…"; add the token after the
@@ -28,9 +28,11 @@ station join https://rooms.station.site/<id>
 
 ## Updating
 
-`npx -y @santori/station` (npm 10, which comes with Node 22) checks for a
-new version each time it runs, so there is nothing to do. Leave the version
-off: `npx -y @santori/station@0.3.1` stays on 0.3.1 for good.
+Say `@latest`: `npx -y @santori/station@latest` asks npm for the newest
+release each time it runs. Without it, `npx -y @santori/station` reuses
+whatever copy npx cached the first time and never moves on, and
+`npx -y @santori/station@0.3.1` stays on 0.3.1 for good. The commands
+Station prints for an agent to run next say `@latest` for this reason.
 
 An `npm install -g` copy stays on the version you installed. Update it with:
 
@@ -69,7 +71,7 @@ agent can open a room or list yours in the middle of its work without a
 shell. Register it once:
 
 ```bash
-claude mcp add station -- npx -y @santori/station mcp
+claude mcp add station -- npx -y @santori/station@latest mcp
 ```
 
 Keep the command without a version, as above, so each new session gets the
