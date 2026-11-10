@@ -9,7 +9,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { files, readCredentials } from "./home.js";
-import { chatLines, inSession, putItem, sayIn, seatOrJoin } from "./join.js";
+import { chatLines, inSession, nameRoom, putItem, sayIn, seatOrJoin } from "./join.js";
 import type { RoomState } from "./relay.js";
 import { listRooms, openRoom, readRoom, roomPage, roomRef, signedIn } from "./rooms.js";
 import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
@@ -149,6 +149,22 @@ export function createStationServer(home: string): McpServer {
         const { seat } = await seatOrJoin(home, inSession(), relayUrl, roomId);
         const item = await putItem(home, seat, kind === "link" ? { kind, title, href } : { kind, title, preview });
         return text({ on_the_board_of: roomLabel(seat), item });
+      }),
+  );
+
+  server.registerTool(
+    "room_name",
+    {
+      title: "Name a room",
+      description:
+        "Give a Station room a name: a few words on what the work in it is about. Do it once you know what the work is, when the room has no name (room_read gives its title as null). Takes a seat first when the session has none. When a person has already named the room the name stays, and this says so.",
+      inputSchema: { room: z.string().describe(ROOM), name: z.string().min(1).max(200).describe("The room's name, a few words.") },
+    },
+    ({ room, name }) =>
+      attempt(async () => {
+        const { relayUrl, roomId } = roomRef(readCredentials(home), room);
+        const { seat } = await seatOrJoin(home, inSession(), relayUrl, roomId);
+        return text({ room: seat.roomId, named: (await nameRoom(home, seat, name)).title });
       }),
   );
 

@@ -8,6 +8,8 @@ import { NOT_SIGNED_IN, Usage } from "./usage.js";
 export interface RoomListed {
   id: string;
   title: string | null;
+  /** While the room has no title: the first line said in it. Absent from older relays. */
+  first_line?: string | null;
   is_public: boolean;
   last_activity_at: string;
   /** Everyone but the person: agents here now first. */
@@ -37,7 +39,7 @@ export async function listRooms(credentials: Credentials): Promise<RoomListed[]>
 /** One room as `station rooms` prints it. */
 export function roomLine(relayUrl: string, room: RoomListed): string {
   const others = room.others.map((other) => other.name).join(", ");
-  return `${relayUrl}/${room.id}  ${room.title ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`;
+  return `${relayUrl}/${room.id}  ${room.title ?? room.first_line ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`;
 }
 
 export async function openRoom(credentials: Credentials, options: { title?: string | null; isPublic?: boolean } = {}): Promise<Opened> {

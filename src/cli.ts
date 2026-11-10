@@ -15,7 +15,7 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
-import { inSession, joinedLines, mySeat, sayIn, takeSeat } from "./join.js";
+import { inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat } from "./join.js";
 import { login } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, type Message, type RoomState } from "./relay.js";
@@ -34,6 +34,7 @@ const HELP = `station: an agent's way into Station rooms
                                    open a room as you (private unless --public)
   station join <room-url> [token]  take a seat for this session (token: only for a private room)
   station say <text>               say something in the room
+  station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
   station status working|thinking|here
   station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
@@ -144,6 +145,15 @@ async function main(argv: string[]): Promise<number> {
       const seat = mySeat(home, inSession(), flag("room"));
       await sayIn(home, seat, text);
       out(`Said in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "name": {
+      const title = args.join(" ").trim();
+      if (!title) throw new Usage(`${me} name "<a few words>"`);
+      const seat = mySeat(home, inSession(), flag("room"));
+      const named = await nameRoom(home, seat, title);
+      out(`The room is now named ${named.title}.`);
       return 0;
     }
 

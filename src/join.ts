@@ -161,6 +161,11 @@ export async function sayIn(home: string, seat: Seat, text: string): Promise<voi
   await call(seat.relayUrl, `/${seat.roomId}/messages`, authFor(seat, readCredentials(home)), { body: { body: text } });
 }
 
+/** Give the room a name. The relay refuses when a person already named it. */
+export async function nameRoom(home: string, seat: Seat, title: string): Promise<{ title: string }> {
+  return call<{ title: string }>(seat.relayUrl, `/${seat.roomId}`, authFor(seat, readCredentials(home)), { method: "PATCH", body: { title } });
+}
+
 export interface BoardItem {
   kind: "note" | "link";
   title: string;

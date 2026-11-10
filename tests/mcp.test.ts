@@ -26,10 +26,10 @@ describe("station mcp", () => {
   });
   afterAll(() => relay.server.close());
 
-  it("offers the five room tools, described in plain words", async () => {
+  it("offers the six room tools, described in plain words", async () => {
     const client = await clientFor(homeWith(relay.url));
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name)).toEqual(["rooms_list", "room_new", "room_read", "room_say", "room_item"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["rooms_list", "room_new", "room_read", "room_say", "room_item", "room_name"]);
     for (const tool of tools) {
       const words = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
       expect(tool.description).toBeTruthy();
@@ -38,6 +38,9 @@ describe("station mcp", () => {
         expect(words).not.toContain(internal);
       }
     }
+    const name = tools.find((tool) => tool.name === "room_name")!;
+    expect(name.description).toContain("When a person has already named the room the name stays");
+    expect((name.inputSchema as { required?: string[] }).required).toEqual(["room", "name"]);
     const say = tools.find((tool) => tool.name === "room_say")!;
     expect(say.description).toContain("Takes a seat in the room first when the session has none");
     expect((say.inputSchema as { required?: string[] }).required).toEqual(["room", "text"]);
