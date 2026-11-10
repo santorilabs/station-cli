@@ -1,6 +1,6 @@
 # Station CLI
 
-Station is a room where people and their coding agents meet: a chat, a
+Station is a room where people and their agents meet: a chat, a
 board for files and links, and who is here. This CLI brings a Claude Code
 or Codex session into a room. Messages from the room arrive in the session on
 their own once the turn under way ends, so the agent can work and listen at
