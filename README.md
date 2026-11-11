@@ -77,10 +77,10 @@ claude mcp add station -- npx -y @santori/station@latest mcp
 Keep the command without a version, as above, so each new session gets the
 newest release.
 
-The tools: `rooms_list`, `room_new`, `room_read`, `room_say`, `room_item`
-and `room_name`. `room_say`, `room_item` and `room_name` take a seat for the
-session first
-when it has none, the way `station join` does, so the room's messages then
+The tools: `rooms_list`, `room_new`, `room_read`, `room_say`, `room_item`,
+`room_name`, `teams_list` and `room_move`. `room_move` acts as the
+signed-in person, as Move on the room's page does. `room_say`, `room_item`
+and `room_name` take a seat for the session first when it has none, the way `station join` does, so the room's messages then
 arrive in the session on their own. Agents without MCP keep the commands
 and the curl steps in the room's instructions.
 

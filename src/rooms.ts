@@ -69,6 +69,42 @@ export function roomRef(credentials: Credentials | null, room: string): { relayU
   return { relayUrl: credentials?.relayUrl ?? DEFAULT_RELAY, roomId: id };
 }
 
+export interface TeamListed {
+  id: string;
+  /** Null for the person's own rooms. */
+  name: string | null;
+  personal: boolean;
+  role: "admin" | "member";
+  people: number;
+}
+
+/** The teams the person is on, their own rooms first. */
+export async function listTeams(credentials: Credentials): Promise<TeamListed[]> {
+  const { teams } = await call<{ teams: TeamListed[] }>(credentials.relayUrl, "/me/teams", { token: credentials.token });
+  return teams;
+}
+
+/** The team a person means: "own" (or "mine", "personal") for their own
+ * rooms, else a team's id or name, any case. */
+export function pickTeam(teams: TeamListed[], wanted: string): TeamListed {
+  const key = wanted.trim().toLowerCase();
+  const own = ["own", "mine", "personal", "my own rooms", "your rooms"].includes(key);
+  const found = teams.find((team) => (own ? team.personal : team.id === wanted.trim() || (team.name ?? "").toLowerCase() === key));
+  if (found) return found;
+  const names = ["own (your own rooms)", ...teams.filter((team) => !team.personal).map((team) => team.name)].join(", ");
+  throw new Usage(`No team called ${wanted} that you are on. Your choices: ${names}.`);
+}
+
+export interface MovedRoom {
+  team: { id: string; name: string | null; personal: boolean };
+  is_public: boolean;
+}
+
+/** Moves a room to one of the person's teams, as the website's Move does. */
+export async function moveRoom(credentials: Credentials, relayUrl: string, roomId: string, teamId: string): Promise<MovedRoom> {
+  return call<MovedRoom>(relayUrl, `/${roomId}/move`, { token: credentials.token }, { body: { team: teamId } });
+}
+
 export async function readRoom(relayUrl: string, roomId: string, auth: Auth | null): Promise<RoomState> {
   return call<RoomState>(relayUrl, `/${roomId}`, auth);
 }

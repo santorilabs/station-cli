@@ -29,10 +29,10 @@ describe("station mcp", () => {
   });
   afterAll(() => relay.server.close());
 
-  it("offers the six room tools, described in plain words", async () => {
+  it("offers the room and team tools, described in plain words", async () => {
     const client = await clientFor(homeWith(relay.url));
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name)).toEqual(["rooms_list", "room_new", "room_read", "room_say", "room_item", "room_name"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["rooms_list", "room_new", "room_read", "room_say", "room_item", "room_name", "teams_list", "room_move"]);
     for (const tool of tools) {
       const words = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
       expect(tool.description).toBeTruthy();
@@ -61,6 +61,8 @@ describe("station mcp", () => {
       room_say: [false, false],
       room_item: [false, false],
       room_name: [false, true],
+      teams_list: [true, false],
+      room_move: [false, true],
     });
     for (const tool of tools) {
       expect(tool.title ?? tool.annotations?.title).toBeTruthy();
@@ -115,6 +117,28 @@ describe("station mcp", () => {
       board: [{ kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" }],
     });
     expect(seen.at(-1)).toMatchObject({ path: `/${ROOM_ID}`, authorization: "Bearer stc_test-token-0123456789abcdef" });
+  });
+
+  it("lists the person's teams, their own rooms first", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    const result = (await client.callTool({ name: "teams_list", arguments: {} })) as Text;
+    expect(JSON.parse(result.content[0].text)).toEqual([
+      { id: "t-own", name: "Your own rooms", personal: true, role: "admin", people: 1 },
+      { id: "t-santori", name: "Santori", personal: false, role: "member", people: 3 },
+    ]);
+  });
+
+  it("moves a room to a team named in any case, or to the person's own rooms", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    const into = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "santori" } })) as Text;
+    expect(into.isError).toBeFalsy();
+    expect(JSON.parse(into.content[0].text)).toEqual({ room: ROOM_ID, moved_to: "Santori", is_public: false });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: `/${ROOM_ID}/move`, body: { team: "t-santori" }, authorization: "Bearer stc_test-token-0123456789abcdef" });
+    const out = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "own" } })) as Text;
+    expect(JSON.parse(out.content[0].text)).toMatchObject({ moved_to: "Your own rooms" });
+    const nowhere = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "Elsewhere" } })) as Text;
+    expect(nowhere.isError).toBe(true);
+    expect(nowhere.content[0].text).toBe("No team called Elsewhere that you are on. Your choices: own (your own rooms), Santori.");
   });
 
   it("answers a signed-out computer with the command's own words, as a tool error", async () => {
