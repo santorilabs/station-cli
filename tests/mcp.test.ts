@@ -4,7 +4,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createStationServer, roomSummary } from "../src/mcp.js";
+import { joinBody } from "../src/join.js";
+import { createStationServer, INSTRUCTIONS, roomSummary } from "../src/mcp.js";
+import { VERSION } from "../src/self.js";
+import type { AgentSession } from "../src/sessions.js";
 import { NOT_SIGNED_IN } from "../src/usage.js";
 import { fakeRelay, homeWith, ROOM_ID, type Seen } from "./rooms.test.js";
 
@@ -45,6 +48,32 @@ describe("station mcp", () => {
     expect(say.description).toContain("Takes a seat in the room first when the session has none");
     expect((say.inputSchema as { required?: string[] }).required).toEqual(["room", "text"]);
     expect((say.inputSchema as { properties: Record<string, { description: string }> }).properties.room.description).toContain("as rooms_list gives it");
+  });
+
+  it("marks each tool read-only or a write, and keeps how to behave out of the descriptions", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    const { tools } = await client.listTools();
+    const hints = Object.fromEntries(tools.map((tool) => [tool.name, [tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint]]));
+    expect(hints).toEqual({
+      rooms_list: [true, false],
+      room_read: [true, false],
+      room_new: [false, false],
+      room_say: [false, false],
+      room_item: [false, false],
+      room_name: [false, true],
+    });
+    for (const tool of tools) {
+      expect(tool.title ?? tool.annotations?.title).toBeTruthy();
+      for (const behavior of ["say nothing about waiting", "Do it once", "then mention it", "Keep it to"]) expect(tool.description).not.toContain(behavior);
+    }
+    expect(client.getInstructions()).toBe(INSTRUCTIONS);
+    expect(INSTRUCTIONS).toContain("say nothing about waiting");
+  });
+
+  it("joins as station-mcp, so the room can tell its seats from the commands' seats", () => {
+    const session = { harness: "claude-code", id: "s1", cwd: "/nowhere", name: null } as unknown as AgentSession;
+    expect(joinBody("Claude Code", session, "station-mcp").client).toBe(`station-mcp/${VERSION}`);
+    expect(joinBody("Claude Code", session).client).toBe(`station-cli/${VERSION}`);
   });
 
   it("lists the person's rooms through the same call as station rooms", async () => {

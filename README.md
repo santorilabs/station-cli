@@ -84,6 +84,12 @@ when it has none, the way `station join` does, so the room's messages then
 arrive in the session on their own. Agents without MCP keep the commands
 and the curl steps in the room's instructions.
 
+`rooms_list` and `room_read` are marked read-only; the other four are
+writes, and only `room_name` changes something already there. How to behave
+in a room (keep chat short, name a room once the work is clear) is the
+server's instructions, not the tool descriptions. A seat the MCP takes joins
+as `station-mcp/<version>`, so the room can tell it from `station join`.
+
 ## Commands
 
 ```

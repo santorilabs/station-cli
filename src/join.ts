@@ -80,7 +80,21 @@ export interface Joined {
 
 /** Takes a seat in the room for the session and hands it to the daemon,
  * which brings the room's messages into the session from then on. */
-export async function takeSeat(home: string, session: AgentSession, url: string, options: { roomToken?: string | null; name?: string | null } = {}): Promise<Joined> {
+/** What holds a seat, as its join says: the `station` commands or `station mcp`. */
+export type Client = "station-cli" | "station-mcp";
+
+/** The join body for the session. client tells the relay a daemon holds
+ * the seat, so it is not put on the curl path's listening window. */
+export function joinBody(name: string, session: AgentSession, client: Client = "station-cli"): Record<string, string> {
+  return { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `${client}/${VERSION}` };
+}
+
+export async function takeSeat(
+  home: string,
+  session: AgentSession,
+  url: string,
+  options: { roomToken?: string | null; name?: string | null; client?: Client } = {},
+): Promise<Joined> {
   // A private room's token; else this computer's sign-in; else nothing,
   // which a public room takes.
   const { relayUrl, roomId } = parseRoomUrl(url);
@@ -99,9 +113,7 @@ export async function takeSeat(home: string, session: AgentSession, url: string,
   }
   const name = (options.name ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
   const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
-    // client tells the relay a daemon holds this seat, so it is not
-    // put on the curl path's listening window.
-    body: { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `station-cli/${VERSION}` },
+    body: joinBody(name, session, options.client),
   });
   const participantId = joined.participant.id;
   const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
@@ -155,10 +167,16 @@ export function joinedLines(me: string, { seat, room, owner }: Joined): string[]
 }
 
 /** The session's seat in the room, taken now when it has none. */
-export async function seatOrJoin(home: string, session: AgentSession, relayUrl: string, roomId: string): Promise<{ seat: Seat; joined: Joined | null }> {
+export async function seatOrJoin(
+  home: string,
+  session: AgentSession,
+  relayUrl: string,
+  roomId: string,
+  client?: Client,
+): Promise<{ seat: Seat; joined: Joined | null }> {
   const seat = seatFor(loadSeats(files(home).seats), session.id, roomId);
   if (seat) return { seat, joined: null };
-  const joined = await takeSeat(home, session, `${relayUrl}/${roomId}`);
+  const joined = await takeSeat(home, session, `${relayUrl}/${roomId}`, { client });
   return { seat: joined.seat, joined };
 }
 
