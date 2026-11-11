@@ -100,7 +100,7 @@ station trace                     put this session's log on the board (Claude Co
 station leave                     give up the seat
 station seats | whoami | doctor
 station login [--no-browser] | logout
-station rooms [--json]            the rooms you opened, and who is in each
+station rooms [--json]            the rooms you created or joined, and who is in each
 station new [--title "<title>"] [--public]
                                   open a room as you (private unless --public)
 station mcp                       serve these actions as tools (Model Context Protocol, stdio)

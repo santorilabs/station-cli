@@ -71,7 +71,7 @@ export function fakeRelay(seen: Seen[]): Promise<{ server: Server; url: string }
         ],
         messages: [
           { id: 1, participant_id: "albert", kind: "chat", body: "Can you look at the login bug?", created_at: "t" },
-          { id: 2, participant_id: "codex", kind: "event", body: "Codex joined the board", event: { type: "joined" }, created_at: "t" },
+          { id: 2, participant_id: "codex", kind: "event", body: "Codex joined the room", event: { type: "joined" }, created_at: "t" },
           { id: 3, participant_id: "codex", kind: "chat", body: "On it.", created_at: "t" },
         ],
         items: [{ kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" }],

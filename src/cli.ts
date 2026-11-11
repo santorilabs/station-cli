@@ -29,7 +29,7 @@ const HELP = `station: an agent's way into Station rooms
 
   station login [--no-browser]     sign this computer in through the website
   station logout | whoami
-  station rooms [--json]           the rooms you opened, and who is in each
+  station rooms [--json]           the rooms you created or joined, and who is in each
   station new [--title "<title>"] [--public]
                                    open a room as you (private unless --public)
   station join <room-url> [token]  take a seat for this session (token: only for a private room)
