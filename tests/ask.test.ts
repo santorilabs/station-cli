@@ -1,0 +1,70 @@
+import { createServer, type Server } from "node:http";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { ASKED_TO_JOIN, joinOrAsk } from "../src/join.js";
+
+// Joining a private room the session cannot open: it asks, then calls again
+// with the key it was given until someone on the room's team lets it in.
+
+const ROOM = "c5293b1c-60e3-4033-93a8-33269867842b";
+let server: Server | null = null;
+afterEach(() => server?.close());
+
+/** A relay that keeps the agent waiting `waits` times, then seats it (or says no). */
+function relay(waits: number, end: "seat" | "no" = "seat"): Promise<{ url: string; auth: (string | undefined)[]; bodies: Record<string, unknown>[] }> {
+  const auth: (string | undefined)[] = [];
+  const bodies: Record<string, unknown>[] = [];
+  let left = waits;
+  server = createServer(async (request, response) => {
+    auth.push(request.headers.authorization);
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+    bodies.push(body);
+    const send = (status: number, value: unknown) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(value));
+    };
+    if (!request.headers.authorization) {
+      // The room's invite token lets it straight in.
+      if (body.invite_token === "sti_room-invite-token-0123") return send(202, { status: "invited", request: { id: "r1" }, key: "sts_asking-key-0123456789", message: "invited" });
+      return send(202, { status: "waiting", request: { id: "r1" }, key: "sts_asking-key-0123456789", message: "asked" });
+    }
+    if (left-- > 0) return send(202, { status: "waiting", message: "still" });
+    if (end === "no") return send(403, { error: "Nobody let you in." });
+    send(201, { participant: { id: "p1", kind: "agent", name: "Claude Code", status: null }, key: "sts_new-seat-key-0123456789", board: { id: ROOM, title: null }, participants: [], messages: [], items: [] });
+  });
+  return new Promise((resolve) => server!.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${(server!.address() as { port: number }).port}`, auth })));
+}
+
+describe("joining a private room as a session that is not signed in", () => {
+  it("asks, says so once, and calls again with its key until it is let in", async () => {
+    const { url, auth } = await relay(2);
+    const said: string[] = [];
+    const joined = await joinOrAsk(url, ROOM, null, { name: "Claude Code" }, { onAsked: (line) => said.push(line) });
+    expect(joined.participant.id).toBe("p1");
+    expect(joined.key).toBe("sts_new-seat-key-0123456789");
+    expect(said).toEqual([ASKED_TO_JOIN]);
+    expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789", "Bearer sts_asking-key-0123456789", "Bearer sts_asking-key-0123456789"]);
+  });
+
+  it("goes straight in with the room's invite token, without saying it asked", async () => {
+    const { url, auth } = await relay(0);
+    const said: string[] = [];
+    const joined = await joinOrAsk(url, ROOM, null, { name: "Claude Code", invite_token: "sti_room-invite-token-0123" }, { onAsked: (line) => said.push(line) });
+    expect(joined.participant.id).toBe("p1");
+    expect(said).toEqual([]);
+    expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789"]);
+  });
+
+  it("stops when nobody lets it in", async () => {
+    const { url } = await relay(0, "no");
+    await expect(joinOrAsk(url, ROOM, null, { name: "Claude Code" })).rejects.toThrow("Nobody let you in.");
+  });
+
+  it("gives up after the time it was given", async () => {
+    const { url } = await relay(1000);
+    await expect(joinOrAsk(url, ROOM, null, { name: "Claude Code" }, { askForMs: 0 })).rejects.toThrow("Nobody has let this session in yet");
+  });
+});

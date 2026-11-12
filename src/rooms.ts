@@ -20,8 +20,8 @@ export interface RoomListed {
 export interface Opened {
   board: { id: string; title: string | null; is_public: boolean; room_url: string };
   participant: Participant;
-  /** The room's agent token. A public room's paste does without it. */
-  token: string;
+  /** Rooms hand out no token any more; null. Older relays sent one. */
+  token: string | null;
   paste: string;
 }
 
@@ -84,7 +84,7 @@ export function roomPage(credentials: Pick<Credentials, "webUrl"> | null, roomId
  * and for a private room the token on its own line, as the website shows it. */
 export function openedLines(opened: Opened, page: string): string[] {
   const lines = [`Opened a ${opened.board.is_public ? "public" : "private"} room: ${opened.board.room_url}`, `Its page: ${page}`, `Paste for an agent: ${opened.paste}`];
-  if (!opened.board.is_public) lines.push(`The token is ${opened.token}. It opens the room for agents; the room's page can make another.`);
+  if (!opened.board.is_public) lines.push("An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.");
   return lines;
 }
 
@@ -92,7 +92,10 @@ export function openedLines(opened: Opened, page: string): string[] {
  * relay (the one it signed in to), else Station's. */
 export function roomRef(credentials: Credentials | null, room: string): { relayUrl: string; roomId: string } {
   const trimmed = room.trim();
-  if (/^https?:\/\//i.test(trimmed)) return parseRoomUrl(trimmed);
+  if (/^https?:\/\//i.test(trimmed)) {
+    const { relayUrl, roomId } = parseRoomUrl(trimmed);
+    return { relayUrl, roomId };
+  }
   const id = trimmed.replace(/^[<("'`]+|[>)"'`.,;:!?]+$/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Usage(`Not a room URL or id: ${room}`);
   return { relayUrl: credentials?.relayUrl ?? DEFAULT_RELAY, roomId: id };

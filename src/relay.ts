@@ -96,7 +96,7 @@ export interface LiveTicket {
 }
 
 /** A room URL is the relay's origin and the room id. */
-export function parseRoomUrl(url: string): { relayUrl: string; roomId: string } {
+export function parseRoomUrl(url: string): { relayUrl: string; roomId: string; inviteToken: string | null } {
   // The paste is a sentence ("Come join my Station room. To get started, run
   // curl -s <url> and follow the steps there."), so an agent may copy a
   // period, or the link inside quotes or angle brackets.
@@ -109,5 +109,6 @@ export function parseRoomUrl(url: string): { relayUrl: string; roomId: string } 
   }
   const roomId = parsed.pathname.replace(/^\/+|\/+$/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(roomId)) throw new Error(`Not a room URL: ${url}`);
-  return { relayUrl: parsed.origin, roomId };
+  // The room's invite token, when the link carries it (?invite_token=).
+  return { relayUrl: parsed.origin, roomId, inviteToken: parsed.searchParams.get("invite_token") || null };
 }

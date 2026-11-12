@@ -32,7 +32,8 @@ const HELP = `station: an agent's way into Station rooms
   station rooms [--json]           your rooms, then the ones shared with you, and who is in each
   station new [--title "<title>"] [--public]
                                    open a room as you (private unless --public)
-  station join <room-url> [token]  take a seat for this session (token: only for a private room)
+  station join <room-url>        take a seat for this session (a private room: ask to join and wait,
+                                 or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
@@ -128,12 +129,11 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "join": {
-      const [url, roomToken] = args;
-      if (!url) throw new Usage(`${me} join <room-url> [token]`);
-      if (roomToken !== undefined && !/^stn_[A-Za-z0-9_-]{16,}$/.test(roomToken)) {
-        throw new Usage(`"${roomToken.slice(0, 20)}" is not a room token: those start with stn_. A public room needs none: ${me} join <room-url>`);
-      }
-      const joined = await takeSeat(home, inSession(), url, { roomToken, name: flag("name") });
+      const [url, extra] = args;
+      if (!url) throw new Usage(`${me} join <room-url>`);
+      // Prompts from before carried a token. Rooms take none now.
+      if (extra !== undefined && /^stn_/.test(extra)) out("Room tokens are gone; joining with the room's address.");
+      const joined = await takeSeat(home, inSession(), url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
       for (const line of joinedLines(me, joined)) out(line);
       return 0;
     }

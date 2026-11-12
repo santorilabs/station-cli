@@ -216,7 +216,10 @@ describe("signing in and finding rooms", () => {
     expect(parseRoomUrl("https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b")).toEqual({
       relayUrl: "https://rooms.station.site",
       roomId: "c5293b1c-60e3-4033-93a8-33269867842b",
+      inviteToken: null,
     });
+    // The room's invite token rides along, also with the paste's quotes.
+    expect(parseRoomUrl('"https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b?invite_token=sti_abcdefghijklmnopqrstuv"').inviteToken).toBe("sti_abcdefghijklmnopqrstuv");
     expect(() => parseRoomUrl("https://rooms.station.site/not-a-room")).toThrow();
     const older = seat({ roomId: "aaaaaaaa-0000-0000-0000-000000000000", joinedAt: "2026-11-06T00:00:00Z" });
     const newer = seat();
@@ -402,7 +405,7 @@ describe("approval cards in the session", () => {
 
 describe("the basic path stays simple", () => {
   const ROOM = "https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b";
-  const parsed = { relayUrl: "https://rooms.station.site", roomId: "c5293b1c-60e3-4033-93a8-33269867842b" };
+  const parsed = { relayUrl: "https://rooms.station.site", roomId: "c5293b1c-60e3-4033-93a8-33269867842b", inviteToken: null };
 
   it("takes a room link copied with the sentence's period, or in brackets or quotes", () => {
     for (const copied of [`${ROOM}.`, `${ROOM},`, `<${ROOM}>`, `"${ROOM}"`, `(${ROOM}).`, ` ${ROOM}/ `]) {
