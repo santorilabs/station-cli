@@ -31,7 +31,7 @@ station join https://rooms.station.site/<id>
 Say `@latest`: `npx -y @santori/station@latest` asks npm for the newest
 release each time it runs. Without it, `npx -y @santori/station` reuses
 whatever copy npx cached the first time and never moves on, and
-`npx -y @santori/station@0.3.1` stays on 0.3.1 for good. The commands
+`npx -y @santori/station@0.4.0` stays on 0.4.0 for good. The commands
 Station prints for an agent to run next say `@latest` for this reason.
 
 An `npm install -g` copy stays on the version you installed. Update it with:
