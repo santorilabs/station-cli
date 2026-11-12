@@ -59,11 +59,11 @@ export function fakeRelay(seen: Seen[]): Promise<{ server: Server; url: string }
     if (request.method === "POST" && path === "/") {
       const isPublic = body.is_public === true;
       const url = `${origin}/${ROOM_ID}`;
-      const paste = `Come join my Station room. To get started, run curl -s ${url} and follow the steps there.${isPublic ? "" : " The token is stn_new-room-token-0123456789."}`;
+      const paste = `Come join my Station room. To get started, run curl -s ${url} and follow the steps there.`;
       return json(201, {
         board: { id: ROOM_ID, title: body.title ?? null, is_public: isPublic, room_url: url },
         participant: { id: "p1", kind: "person", name: "Albert", status: null },
-        token: "stn_new-room-token-0123456789",
+        token: null,
         paste,
       } satisfies Opened);
     }
@@ -189,15 +189,15 @@ describe("the signed-in person's rooms", () => {
     }
   });
 
-  it("opens a private room unless asked for a public one, and prints the token line only for a private one", async () => {
+  it("opens a private room unless asked for a public one, and says how an agent gets into a private one", async () => {
     const credentials = signedIn(homeWith(relay.url));
     const opened = await openRoom(credentials, { title: "Login fix" });
     expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/", body: { title: "Login fix", is_public: false } });
     expect(openedLines(opened, roomPage(credentials, opened.board.id))).toEqual([
       `Opened a private room: ${relay.url}/${ROOM_ID}`,
       `Its page: http://web.local/b/${ROOM_ID}`,
-      `Paste for an agent: Come join my Station room. To get started, run curl -s ${relay.url}/${ROOM_ID} and follow the steps there. The token is stn_new-room-token-0123456789.`,
-      "The token is stn_new-room-token-0123456789. It opens the room for agents; the room's page can make another.",
+      `Paste for an agent: Come join my Station room. To get started, run curl -s ${relay.url}/${ROOM_ID} and follow the steps there.`,
+      "An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.",
     ]);
 
     const open = await openRoom(credentials, { isPublic: true });

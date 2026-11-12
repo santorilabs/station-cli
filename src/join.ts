@@ -89,22 +89,65 @@ export function joinBody(name: string, session: AgentSession, client: Client = "
   return { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `${client}/${VERSION}` };
 }
 
+/** What the CLI says when a private room has it ask to join. */
+export const ASKED_TO_JOIN =
+  "This room is private, so this session asked to join. Someone on the room's team has to let it in from the room; waiting here until they do.";
+const STILL_ASKING = "Nobody has let this session in yet. Ask someone on the room's team to let it in from the room, then join again.";
+/** Ten minutes. */
+const ASK_FOR_MS = 600_000;
+
+type JoinAnswer = RoomState & { participant: Participant; key?: string | null; status?: string; message?: string };
+
+/** The join call. A private room the caller cannot open has it ask to join
+ * (202, with the key its seat will have); it then calls again with that key
+ * until someone on the room's team lets it in, each call held a while by
+ * the relay. */
+export async function joinOrAsk(
+  relayUrl: string,
+  roomId: string,
+  token: string | null,
+  body: Record<string, string>,
+  options: { onAsked?: (message: string) => void; askForMs?: number } = {},
+): Promise<JoinAnswer> {
+  let joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, token ? { token } : null, { body });
+  // The room's invite token let it in: the next join takes the seat.
+  if (joined.status === "invited" && joined.key) return call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: joined.key }, { body });
+  if (joined.status !== "waiting" || !joined.key) return joined;
+  const key = joined.key;
+  options.onAsked?.(ASKED_TO_JOIN);
+  const until = Date.now() + (options.askForMs ?? ASK_FOR_MS);
+  while (joined.status === "waiting") {
+    if (Date.now() > until) throw new Error(STILL_ASKING);
+    joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: key }, { body });
+  }
+  return joined;
+}
+
 export async function takeSeat(
   home: string,
   session: AgentSession,
   url: string,
-  options: { roomToken?: string | null; name?: string | null; client?: Client } = {},
+  options: {
+    name?: string | null;
+    client?: Client;
+    /** Said once when a private room makes this agent ask to join. */
+    onAsked?: (message: string) => void;
+    /** How long to wait for someone to let it in, ms. */
+    askForMs?: number;
+    /** The room's invite token, which lets it straight in; else the one
+     * in the URL, if any. */
+    invite?: string | null;
+  } = {},
 ): Promise<Joined> {
-  // A private room's token; else this computer's sign-in; else nothing,
-  // which a public room takes.
-  const { relayUrl, roomId } = parseRoomUrl(url);
+  // This computer's sign-in; else nothing. A public room takes nothing; a
+  // private one then has the agent ask to join, and it waits here until
+  // someone on the room's team lets it in.
+  const { relayUrl, roomId, inviteToken } = parseRoomUrl(url);
+  const invite = options.invite || inviteToken;
   const credentials = readCredentials(home);
   let via: Seat["via"];
   let token: string | null;
-  if (options.roomToken) {
-    via = "room";
-    token = options.roomToken;
-  } else if (credentials && credentials.relayUrl === relayUrl) {
+  if (credentials && credentials.relayUrl === relayUrl) {
     via = "cli";
     token = credentials.token;
   } else {
@@ -112,9 +155,9 @@ export async function takeSeat(
     token = null;
   }
   const name = (options.name ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
-  const joined = await call<RoomState & { participant: Participant; key?: string | null }>(relayUrl, `/${roomId}/join`, token ? { token } : null, {
-    body: joinBody(name, session, options.client),
-  });
+  const body = joinBody(name, session, options.client);
+  if (invite && !token) body.invite_token = invite;
+  const joined = await joinOrAsk(relayUrl, roomId, token, body, options);
   const participantId = joined.participant.id;
   const owner = via === "cli" && token ? (await call<RoomState>(relayUrl, `/${roomId}`, { token, participant: participantId })).owner : null;
   // From now on the seat calls with its own key, when the room gave one.
