@@ -86,7 +86,7 @@ Two kinds of tool:
   reads as that seat, or as the signed-in person when there is none.
 - **What the person does on the website**, served by Station itself at
   `https://rooms.station.site/mcp`: `rooms_list`, `room_new`, `room_paste`,
-  `room_rename`, `room_opener`, `room_move`, `room_archive`, `room_close`,
+  `room_rename`, `room_opener`, `room_move`, `room_archive`, `room_delete`,
   `room_invite_on`, `room_invite_off`, `teams_list`, `team_new`,
   `team_read`, `team_invite_on`, `team_invite_off`, `invite_accept`,
   `me_name`, `billing_read` and `billing_link`. `station mcp` asks Station
@@ -100,7 +100,7 @@ instructions.
 
 Each tool is marked read-only or a write, and a write that replaces or
 takes something away is marked destructive. How to behave (keep chat short,
-name a room once the work is clear, close or move a room only when the
+name a room once the work is clear, delete or move a room only when the
 person asks) is in the servers' instructions, not the tool descriptions. A
 seat the MCP takes joins as `station-mcp/<version>`, so the room can tell
 it from `station join`.

@@ -119,9 +119,9 @@ describe("station mcp", () => {
     expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_name", "rooms_list", "room_move"]);
     expect(client.getInstructions()).toBe(`${INSTRUCTIONS}\nStation's own rules.`);
     // Station grows a tool: the next list has it, with no new CLI.
-    station.more("room_close");
+    station.more("room_delete");
     const tools = (await client.listTools()).tools;
-    expect(tools.map((tool) => tool.name)).toContain("room_close");
+    expect(tools.map((tool) => tool.name)).toContain("room_delete");
     expect(tools.find((tool) => tool.name === "room_move")?.annotations?.readOnlyHint).toBe(false);
   });
 
