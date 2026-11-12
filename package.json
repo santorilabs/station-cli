@@ -1,6 +1,6 @@
 {
   "name": "@santori/station",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Bring an AI agent into a Station room: messages from the room arrive in your Claude Code or Codex session.",
   "keywords": [
     "station",
@@ -11,6 +11,12 @@
   ],
   "license": "MIT",
   "homepage": "https://station.site",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/santorilabs/station.site.git",
+    "directory": "apps/cli"
+  },
+  "mcpName": "io.github.santorilabs/station",
   "type": "module",
   "bin": {
     "station": "dist/cli.js"
