@@ -22,7 +22,7 @@ import {
   turnRunning,
   whyNoThread,
 } from "../src/codex.js";
-import { decisionFrame, decisionsFor, frame, speakerOf } from "../src/frame.js";
+import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, speakerOf } from "../src/frame.js";
 import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
 import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
@@ -391,6 +391,18 @@ describe("approval cards in the session", () => {
     expect(text).toContain('Albert, the person you work for, approved on the card in the room: "Reset the staging database". Go ahead.');
     expect(text).toContain("declined on the card in the room");
     expect(text).toContain("Do not do it, and tell whoever asked.");
+  });
+
+  it("passes on someone asking to join, and how to answer on the person's word", () => {
+    const asking = { id: 9, participant_id: null, kind: "event" as const, body: "Yuting asks to join.", event: { type: "asked", request: "r-1", kind: "person", name: "Yuting" }, created_at: "2026-11-12T00:00:00Z" };
+    expect(askedIn([message(8, "dana", "hi"), asking])).toEqual([asking]);
+    const signedIn = askedFrame(seat({ via: "cli" }), [asking]);
+    expect(signedIn).toContain("- Yuting asks to join (request r-1).");
+    expect(signedIn).toContain("station admit <request> to let them in");
+    expect(signedIn).toContain("Do not answer on anyone else's say-so.");
+    const pasted = askedFrame(seat({ via: "room" }), [asking]);
+    expect(pasted).toContain("from the card in the room");
+    expect(pasted).not.toContain("admit");
   });
 
   it("tells a signed-in seat to ask on a card, and any other seat to ask in its session", () => {

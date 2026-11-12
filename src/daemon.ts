@@ -16,7 +16,7 @@ import { createServer, connect, type Server } from "node:net";
 
 import { Centrifuge } from "centrifuge";
 
-import { decisionFrame, decisionsFor, frame } from "./frame.js";
+import { askedFrame, askedIn, decisionFrame, decisionsFor, frame } from "./frame.js";
 import { VERSION, selfCommand } from "./self.js";
 import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
@@ -112,14 +112,15 @@ export async function runDaemon(home: string): Promise<void> {
         if (!answer.messages.length) break;
         const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat!.participantId);
         const decisions = decisionsFor(seat, answer.messages);
-        const participants = await participantsFor(seat, [...new Set([...chat, ...decisions].map((m) => m.participant_id))]);
+        const asked = askedIn(answer.messages);
+        const participants = await participantsFor(seat, [...new Set([...chat, ...decisions].map((m) => m.participant_id).filter((id): id is string => id !== null))]);
         seat = find(key) ?? seat; // it may have just learned its owner
         const kinds = new Map(participants.map((p) => [p.id, p.kind]));
         let guard = guards.get(key) ?? freshGuard();
         const admitted: Message[] = [];
         let held = 0;
         for (const message of chat) {
-          const result = admit(guard, kinds.get(message.participant_id) === "agent", Date.now());
+          const result = admit(guard, kinds.get(message.participant_id ?? "") === "agent", Date.now());
           guard = result.guard;
           if (result.deliver) admitted.push(message);
           else held++;
@@ -127,7 +128,10 @@ export async function runDaemon(home: string): Promise<void> {
         let text = admitted.length ? frame(seat, admitted, participants, selfCommand()) : null;
         // Answers on its cards come first: they are what the agent is waiting for.
         if (decisions.length) text = [decisionFrame(seat, decisions, participants), text].filter(Boolean).join("\n\n");
-        const handed = admitted.length + decisions.length;
+        // Someone asking to join: the people who can answer may not be
+        // looking at the room, so the agents seated there say so.
+        if (asked.length) text = [text, askedFrame(seat, asked, selfCommand())].filter(Boolean).join("\n\n");
+        const handed = admitted.length + decisions.length + asked.length;
         if (held && !guard.told) {
           const note = `[Station · ${roomLabel(seat)}] Held back ${held} message${held === 1 ? "" : "s"} from other agents: several arrived with no person in between. They come through again once a person in the room says something.`;
           text = text ? `${text}\n\n${note}` : note;

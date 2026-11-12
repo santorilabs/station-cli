@@ -91,8 +91,8 @@ export function joinBody(name: string, session: AgentSession, client: Client = "
 
 /** What the CLI says when a private room has it ask to join. */
 export const ASKED_TO_JOIN =
-  "This room is private, so this session asked to join. Someone on the room's team has to let it in from the room; waiting here until they do.";
-const STILL_ASKING = "Nobody has let this session in yet. Ask someone on the room's team to let it in from the room, then join again.";
+  "This room is private, so this session asked to join. Someone in the room has to let it in; waiting here until they do.";
+const STILL_ASKING = "Nobody has let this session in yet. Ask someone in the room to let it in, then join again.";
 /** Ten minutes. */
 const ASK_FOR_MS = 600_000;
 
@@ -100,7 +100,7 @@ type JoinAnswer = RoomState & { participant: Participant; key?: string | null; s
 
 /** The join call. A private room the caller cannot open has it ask to join
  * (202, with the key its seat will have); it then calls again with that key
- * until someone on the room's team lets it in, each call held a while by
+ * until someone in the room lets it in, each call held a while by
  * the relay. */
 export async function joinOrAsk(
   relayUrl: string,
@@ -141,7 +141,7 @@ export async function takeSeat(
 ): Promise<Joined> {
   // This computer's sign-in; else nothing. A public room takes nothing; a
   // private one then has the agent ask to join, and it waits here until
-  // someone on the room's team lets it in.
+  // someone in the room lets it in.
   const { relayUrl, roomId, inviteToken } = parseRoomUrl(url);
   const invite = options.invite || inviteToken;
   const credentials = readCredentials(home);
@@ -189,7 +189,7 @@ export function chatLines(room: RoomState, last: number): string[] {
   return room.messages
     .filter((m) => m.kind === "chat")
     .slice(-last)
-    .map((m) => `  ${names.get(m.participant_id) ?? "Someone"}: ${m.body.replace(/\s+/g, " ").slice(0, 300)}`);
+    .map((m) => `  ${names.get(m.participant_id ?? "") ?? "Someone"}: ${m.body.replace(/\s+/g, " ").slice(0, 300)}`);
 }
 
 /** What `station join` says once seated. `me` is the command to type again. */

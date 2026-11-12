@@ -42,6 +42,7 @@ const HELP = `station: an agent's way into Station rooms
                                    ask the person you work for on a card in the room
   station ask --answered approved|declined
                                    close the card after they answered in this session
+  station admit <request> [--no]   let in someone asking to join, or say no (on your person's word)
   station trace                    put this session's log on the board
   station leave                    give up the seat
   station seats | doctor | daemon
@@ -196,6 +197,24 @@ async function main(argv: string[]): Promise<number> {
       const approver = message.approval?.approver ?? "the person you work for";
       out(`Asked ${approver} on a card in ${roomLabel(seat)}. Their answer comes back here.`);
       out(`Ask them in this session too. If they answer you here, close the card with: ${me} ask --answered approved|declined`);
+      return 0;
+    }
+
+    case "admit": {
+      // Someone asked to join; the room told this session (frame.ts,
+      // askedFrame). Only on the word of the person the agent works for.
+      const [request] = args;
+      if (!request) throw new Usage(`${me} admit <request> [--no]`);
+      const seat = mySeat(home, inSession(), flag("room"));
+      if (seat.via !== "cli") throw new Usage("This seat joined with a room token, so it cannot let anyone in. The person you work for can, from the card in the room.");
+      const approve = flag("no") === undefined;
+      const { request: answered } = await call<{ request: { name: string; kind: string; status: string } }>(
+        seat.relayUrl,
+        `/${seat.roomId}/requests/${encodeURIComponent(request)}`,
+        authFor(seat, readCredentials(home)),
+        { body: { approve } },
+      );
+      out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
       return 0;
     }
 
