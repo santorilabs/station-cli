@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { listRooms, openRoom, openedLines, roomLine, roomPage, roomRef, signedIn, type Opened, type RoomListed } from "../src/rooms.js";
+import { listRooms, openRoom, openedLines, roomLine, roomLines, roomPage, roomRef, roomsData, signedIn, type Opened, type RoomListed } from "../src/rooms.js";
 import { NOT_SIGNED_IN } from "../src/usage.js";
 
 // A stand-in relay: answers the two routes the person's actions call, and
@@ -31,6 +31,11 @@ export const ROOMS: RoomListed[] = [
   },
   { id: "aaaaaaaa-0000-0000-0000-000000000000", title: null, is_public: true, last_activity_at: "2026-11-08T12:00:00Z", others: [] },
 ];
+/** A room Dana opened and shared with the person. */
+export const SHARED_ID = "bbbbbbbb-0000-0000-0000-000000000000";
+export const SHARED: RoomListed[] = [
+  { id: SHARED_ID, title: "Design review", is_public: false, last_activity_at: "2026-11-07T12:00:00Z", others: [{ name: "Dana", kind: "person", here: false }] },
+];
 
 function read(request: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve) => {
@@ -50,7 +55,7 @@ export function fakeRelay(seen: Seen[]): Promise<{ server: Server; url: string }
       response.end(JSON.stringify(value));
     };
     if (request.headers.authorization !== "Bearer stc_test-token-0123456789abcdef") return json(401, { error: "That Station CLI sign-in is not valid. Run station login again." });
-    if (request.method === "GET" && path === "/me/rooms") return json(200, { rooms: ROOMS });
+    if (request.method === "GET" && path === "/me/rooms") return json(200, { rooms: ROOMS, shared: SHARED });
     if (request.method === "POST" && path === "/") {
       const isPublic = body.is_public === true;
       const url = `${origin}/${ROOM_ID}`;
@@ -118,12 +123,70 @@ describe("the signed-in person's rooms", () => {
 
   it("lists them with the sign-in, one line each with who is there", async () => {
     const credentials = signedIn(homeWith(relay.url));
-    const rooms = await listRooms(credentials);
+    const { rooms } = await listRooms(credentials);
     expect(seen.at(-1)).toMatchObject({ method: "GET", path: "/me/rooms", authorization: "Bearer stc_test-token-0123456789abcdef" });
     expect(rooms.map((room) => roomLine(relay.url, room))).toEqual([
       `${relay.url}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
       `${relay.url}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
     ]);
+  });
+
+  it("prints the person's own rooms, then the ones shared with them under the website's heading", async () => {
+    const listed = await listRooms(signedIn(homeWith(relay.url)));
+    expect(listed.shared).toEqual(SHARED);
+    expect(roomLines(relay.url, listed)).toEqual([
+      `${relay.url}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
+      `${relay.url}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
+      "",
+      "Shared with you",
+      `${relay.url}/${SHARED_ID}  Design review (private)  with Dana`,
+    ]);
+  });
+
+  it("prints only the person's own rooms when none is shared, with no heading", () => {
+    expect(roomLines(relay.url, { rooms: ROOMS, shared: [] })).toEqual([
+      `${relay.url}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
+      `${relay.url}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
+    ]);
+  });
+
+  it("prints the shared rooms for a person who opened none, and says so", () => {
+    expect(roomLines(relay.url, { rooms: [], shared: SHARED })).toEqual([
+      "No rooms of your own yet.",
+      "",
+      "Shared with you",
+      `${relay.url}/${SHARED_ID}  Design review (private)  with Dana`,
+    ]);
+  });
+
+  it("says there are no rooms when the person has neither", () => {
+    expect(roomLines(relay.url, { rooms: [], shared: [] })).toEqual(["No rooms yet."]);
+  });
+
+  it("lists the same rooms as data, own first, the shared ones marked", async () => {
+    const credentials = signedIn(homeWith(relay.url));
+    const data = roomsData(credentials, await listRooms(credentials));
+    expect(data.map((room) => [room.title, room.shared])).toEqual([
+      ["Login fix", undefined],
+      [null, undefined],
+      ["Design review", true],
+    ]);
+    expect(data[0]).toMatchObject({ url: `${relay.url}/${ROOM_ID}`, page: `http://web.local/b/${ROOM_ID}` });
+    expect(data[2]).toMatchObject({ url: `${relay.url}/${SHARED_ID}`, page: `http://web.local/b/${SHARED_ID}` });
+  });
+
+  it("reads a relay that sends no shared list as none shared", async () => {
+    const old = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ rooms: ROOMS }));
+    });
+    await new Promise<void>((resolve) => old.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(old.address() as { port: number }).port}`;
+    try {
+      expect(await listRooms(signedIn(homeWith(url)))).toEqual({ rooms: ROOMS, shared: [] });
+    } finally {
+      old.close();
+    }
   });
 
   it("opens a private room unless asked for a public one, and prints the token line only for a private one", async () => {

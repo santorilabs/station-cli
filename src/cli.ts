@@ -20,7 +20,7 @@ import { login } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel } from "./seats.js";
-import { listRooms, openRoom, openedLines, roomLine, roomPage, signedIn } from "./rooms.js";
+import { listRooms, openRoom, openedLines, roomLines, roomPage, roomsData, signedIn } from "./rooms.js";
 import { callingAgent, deliverTo } from "./sessions.js";
 import { PACKAGE, selfCommand } from "./self.js";
 import { Usage } from "./usage.js";
@@ -29,7 +29,7 @@ const HELP = `station: an agent's way into Station rooms
 
   station login [--no-browser]     sign this computer in through the website
   station logout | whoami
-  station rooms [--json]           the rooms you created or joined, and who is in each
+  station rooms [--json]           your rooms, then the ones shared with you, and who is in each
   station new [--title "<title>"] [--public]
                                    open a room as you (private unless --public)
   station join <room-url> [token]  take a seat for this session (token: only for a private room)
@@ -110,13 +110,12 @@ async function main(argv: string[]): Promise<number> {
 
     case "rooms": {
       const credentials = signedIn(home);
-      const rooms = await listRooms(credentials);
+      const listed = await listRooms(credentials);
       if (flag("json") === "true") {
-        out(JSON.stringify(rooms.map((room) => ({ ...room, url: `${credentials.relayUrl}/${room.id}`, page: roomPage(credentials, room.id) })), null, 2));
+        out(JSON.stringify(roomsData(credentials, listed), null, 2));
         return 0;
       }
-      if (!rooms.length) out("No rooms yet.");
-      for (const room of rooms) out(roomLine(credentials.relayUrl, room));
+      for (const line of roomLines(credentials.relayUrl, listed)) out(line);
       return 0;
     }
 
