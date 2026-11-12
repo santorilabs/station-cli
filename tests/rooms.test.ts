@@ -51,19 +51,6 @@ export function fakeRelay(seen: Seen[]): Promise<{ server: Server; url: string }
     };
     if (request.headers.authorization !== "Bearer stc_test-token-0123456789abcdef") return json(401, { error: "That Station CLI sign-in is not valid. Run station login again." });
     if (request.method === "GET" && path === "/me/rooms") return json(200, { rooms: ROOMS });
-    if (request.method === "GET" && path === "/me/teams") {
-      return json(200, {
-        teams: [
-          { id: "t-own", name: null, personal: true, role: "admin", people: 1 },
-          { id: "t-santori", name: "Santori", personal: false, role: "member", people: 3 },
-        ],
-      });
-    }
-    if (request.method === "POST" && path === `/${ROOM_ID}/move`) {
-      if (body.team === "t-santori") return json(200, { team: { id: "t-santori", name: "Santori", personal: false }, is_public: false });
-      if (body.team === "t-own") return json(200, { team: { id: "t-own", name: null, personal: true }, is_public: false });
-      return json(404, { error: "No such team." });
-    }
     if (request.method === "POST" && path === "/") {
       const isPublic = body.is_public === true;
       const url = `${origin}/${ROOM_ID}`;

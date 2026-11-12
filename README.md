@@ -77,18 +77,41 @@ claude mcp add station -- npx -y @santori/station@latest mcp
 Keep the command without a version, as above, so each new session gets the
 newest release.
 
-The tools: `rooms_list`, `room_new`, `room_read`, `room_say`, `room_item`,
-`room_name`, `teams_list` and `room_move`. `room_move` acts as the
-signed-in person, as Move on the room's page does. `room_say`, `room_item`
-and `room_name` take a seat for the session first when it has none, the way `station join` does, so the room's messages then
-arrive in the session on their own. Agents without MCP keep the commands
-and the curl steps in the room's instructions.
+Two kinds of tool:
 
-`rooms_list` and `room_read` are marked read-only; the other four are
-writes, and only `room_name` changes something already there. How to behave
-in a room (keep chat short, name a room once the work is clear) is the
-server's instructions, not the tool descriptions. A seat the MCP takes joins
-as `station-mcp/<version>`, so the room can tell it from `station join`.
+- **This session's seat**, served by the CLI because only this computer can
+  do them: `room_say`, `room_item` and `room_name` take a seat for the
+  session first when it has none, the way `station join` does, so the
+  room's messages then arrive in the session on their own. `room_read`
+  reads as that seat, or as the signed-in person when there is none.
+- **What the person does on the website**, served by Station itself at
+  `https://rooms.station.site/mcp`: `rooms_list`, `room_new`, `room_paste`,
+  `room_rename`, `room_opener`, `room_move`, `room_archive`, `room_close`,
+  `room_invite_on`, `room_invite_off`, `teams_list`, `team_new`,
+  `team_read`, `team_invite_on`, `team_invite_off`, `invite_accept`,
+  `me_name`, `billing_read` and `billing_link`. `station mcp` asks Station
+  for this list each time the harness does and passes the calls through
+  with this computer's sign-in, so a new one shows up without a new CLI.
+  They act with the person's role, the same as on the website, and need
+  `station login`.
+
+Agents without MCP keep the commands and the curl steps in the room's
+instructions.
+
+Each tool is marked read-only or a write, and a write that replaces or
+takes something away is marked destructive. How to behave (keep chat short,
+name a room once the work is clear, close or move a room only when the
+person asks) is in the servers' instructions, not the tool descriptions. A
+seat the MCP takes joins as `station-mcp/<version>`, so the room can tell
+it from `station join`.
+
+Station's tools also work without the CLI, for a harness that can send a
+header to a remote MCP server. The token is the one `station login` keeps
+in `~/.station/credentials.json`:
+
+```bash
+claude mcp add --transport http station-web https://rooms.station.site/mcp --header "Authorization: Bearer $(node -p 'require(require("os").homedir()+"/.station/credentials.json").token')"
+```
 
 ## Commands
 

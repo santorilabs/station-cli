@@ -1,11 +1,15 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
+import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { joinBody } from "../src/join.js";
-import { createStationServer, INSTRUCTIONS, roomSummary } from "../src/mcp.js";
+import { createStationServer, INSTRUCTIONS, remoteFor, roomSummary, type Remote } from "../src/mcp.js";
 import { VERSION } from "../src/self.js";
 import type { AgentSession } from "../src/sessions.js";
 import { NOT_SIGNED_IN } from "../src/usage.js";
@@ -13,9 +17,49 @@ import { fakeRelay, homeWith, ROOM_ID, type Seen } from "./rooms.test.js";
 
 type Text = { content: { type: string; text: string }[]; isError?: boolean };
 
-async function clientFor(home: string): Promise<Client> {
+/** A stand-in for Station's own MCP server: a few of its tools, and the
+ * calls they were given. `more` adds a tool, as a relay deploy would. */
+function fakeStation(calls: { name: string; args: unknown }[]) {
+  const make = (extra: string[]) => {
+    const server = new McpServer({ name: "station", version: "1" }, { instructions: "Station's own rules." });
+    const tool = (name: string, readOnly: boolean) =>
+      server.registerTool(name, { title: name, description: `Station's ${name}.`, inputSchema: { room: z.string().optional(), team: z.string().optional() }, annotations: { readOnlyHint: readOnly } }, async (args) => {
+        calls.push({ name, args });
+        return { content: [{ type: "text" as const, text: JSON.stringify({ from: "station", name, args }) }] };
+      });
+    tool("rooms_list", true);
+    tool("room_read", true);
+    tool("room_move", false);
+    for (const name of extra) tool(name, false);
+    return server;
+  };
+  const extra: string[] = [];
+  let current: Client | null = null;
+  const remote: Remote & { more(name: string): void } = {
+    async client() {
+      if (current) return current;
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      // A stateless server answers each request afresh, so a new tool shows at once.
+      const station = make(extra);
+      await station.connect(serverSide);
+      const client = new Client({ name: "station-cli", version: VERSION });
+      await client.connect(clientSide);
+      current = client;
+      return client;
+    },
+    more(name: string) {
+      extra.push(name);
+      current = null;
+    },
+  };
+  return remote;
+}
+
+const offline: Remote = { client: async () => null };
+
+async function clientFor(home: string, remote: Remote = offline, instructions: string | null = null): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createStationServer(home).connect(serverSide);
+  await createStationServer(home, remote, instructions).connect(serverSide);
   const client = new Client({ name: "test", version: "0" });
   await client.connect(clientSide);
   return client;
@@ -29,10 +73,10 @@ describe("station mcp", () => {
   });
   afterAll(() => relay.server.close());
 
-  it("offers the room and team tools, described in plain words", async () => {
+  it("offers its own room tools, described in plain words", async () => {
     const client = await clientFor(homeWith(relay.url));
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name)).toEqual(["rooms_list", "room_new", "room_read", "room_say", "room_item", "room_name", "teams_list", "room_move"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_name"]);
     for (const tool of tools) {
       const words = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
       expect(tool.description).toBeTruthy();
@@ -55,14 +99,10 @@ describe("station mcp", () => {
     const { tools } = await client.listTools();
     const hints = Object.fromEntries(tools.map((tool) => [tool.name, [tool.annotations?.readOnlyHint, tool.annotations?.destructiveHint]]));
     expect(hints).toEqual({
-      rooms_list: [true, false],
       room_read: [true, false],
-      room_new: [false, false],
       room_say: [false, false],
       room_item: [false, false],
       room_name: [false, true],
-      teams_list: [true, false],
-      room_move: [false, true],
     });
     for (const tool of tools) {
       expect(tool.title ?? tool.annotations?.title).toBeTruthy();
@@ -72,38 +112,42 @@ describe("station mcp", () => {
     expect(INSTRUCTIONS).toContain("say nothing about waiting");
   });
 
+  it("lists Station's own tools after its own, asking Station each time, and its own room_read wins", async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const station = fakeStation(calls);
+    const client = await clientFor(homeWith(relay.url), station, "Station's own rules.");
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_name", "rooms_list", "room_move"]);
+    expect(client.getInstructions()).toBe(`${INSTRUCTIONS}\nStation's own rules.`);
+    // Station grows a tool: the next list has it, with no new CLI.
+    station.more("room_close");
+    const tools = (await client.listTools()).tools;
+    expect(tools.map((tool) => tool.name)).toContain("room_close");
+    expect(tools.find((tool) => tool.name === "room_move")?.annotations?.readOnlyHint).toBe(false);
+  });
+
+  it("passes a call to Station's tool through, arguments and answer unchanged", async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const client = await clientFor(homeWith(relay.url), fakeStation(calls));
+    const result = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "Santori" } })) as Text;
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(result.content[0].text)).toEqual({ from: "station", name: "room_move", args: { room: ROOM_ID, team: "Santori" } });
+    expect(calls).toEqual([{ name: "room_move", args: { room: ROOM_ID, team: "Santori" } }]);
+  });
+
+  it("reads a room without a seat the way Station reads it for the person", async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const client = await clientFor(homeWith(relay.url), fakeStation(calls));
+    const result = (await client.callTool({ name: "room_read", arguments: { room: `${relay.url}/${ROOM_ID}` } })) as Text;
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ from: "station", name: "room_read", args: { room: ROOM_ID } });
+  });
+
   it("joins as station-mcp, so the room can tell its seats from the commands' seats", () => {
     const session = { harness: "claude-code", id: "s1", cwd: "/nowhere", name: null } as unknown as AgentSession;
     expect(joinBody("Claude Code", session, "station-mcp").client).toBe(`station-mcp/${VERSION}`);
     expect(joinBody("Claude Code", session).client).toBe(`station-cli/${VERSION}`);
   });
 
-  it("lists the person's rooms through the same call as station rooms", async () => {
-    const client = await clientFor(homeWith(relay.url));
-    const result = (await client.callTool({ name: "rooms_list", arguments: {} })) as Text;
-    expect(result.isError).toBeFalsy();
-    const rooms = JSON.parse(result.content[0].text) as { url: string; page: string; title: string | null; others: { name: string }[] }[];
-    expect(rooms[0]).toMatchObject({ title: "Login fix", url: `${relay.url}/${ROOM_ID}`, page: `http://web.local/b/${ROOM_ID}` });
-    expect(rooms[0].others.map((other) => other.name)).toEqual(["Claude Code · login", "Dana"]);
-    expect(seen.at(-1)).toMatchObject({ path: "/me/rooms", authorization: "Bearer stc_test-token-0123456789abcdef" });
-  });
-
-  it("opens a room, private unless asked, and hands back the paste and the token", async () => {
-    const client = await clientFor(homeWith(relay.url));
-    const result = (await client.callTool({ name: "room_new", arguments: { title: "Login fix" } })) as Text;
-    expect(JSON.parse(result.content[0].text)).toEqual({
-      url: `${relay.url}/${ROOM_ID}`,
-      page: `http://web.local/b/${ROOM_ID}`,
-      is_public: false,
-      paste: `Come join my Station room. To get started, run curl -s ${relay.url}/${ROOM_ID} and follow the steps there. The token is stn_new-room-token-0123456789.`,
-      token: "stn_new-room-token-0123456789",
-    });
-    expect(seen.at(-1)?.body).toEqual({ title: "Login fix", is_public: false });
-    const open = (await client.callTool({ name: "room_new", arguments: { public: true } })) as Text;
-    expect(JSON.parse(open.content[0].text)).toMatchObject({ is_public: true, token: null });
-  });
-
-  it("reads a room as the signed-in person when this session has no seat", async () => {
+  it("reads a room as the signed-in person itself when Station's tools cannot be reached", async () => {
     const client = await clientFor(homeWith(relay.url));
     const result = (await client.callTool({ name: "room_read", arguments: { room: ROOM_ID } })) as Text;
     expect(result.isError).toBeFalsy();
@@ -119,28 +163,6 @@ describe("station mcp", () => {
     expect(seen.at(-1)).toMatchObject({ path: `/${ROOM_ID}`, authorization: "Bearer stc_test-token-0123456789abcdef" });
   });
 
-  it("lists the person's teams, their own rooms first", async () => {
-    const client = await clientFor(homeWith(relay.url));
-    const result = (await client.callTool({ name: "teams_list", arguments: {} })) as Text;
-    expect(JSON.parse(result.content[0].text)).toEqual([
-      { id: "t-own", name: "Your own rooms", personal: true, role: "admin", people: 1 },
-      { id: "t-santori", name: "Santori", personal: false, role: "member", people: 3 },
-    ]);
-  });
-
-  it("moves a room to a team named in any case, or to the person's own rooms", async () => {
-    const client = await clientFor(homeWith(relay.url));
-    const into = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "santori" } })) as Text;
-    expect(into.isError).toBeFalsy();
-    expect(JSON.parse(into.content[0].text)).toEqual({ room: ROOM_ID, moved_to: "Santori", is_public: false });
-    expect(seen.at(-1)).toMatchObject({ method: "POST", path: `/${ROOM_ID}/move`, body: { team: "t-santori" }, authorization: "Bearer stc_test-token-0123456789abcdef" });
-    const out = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "own" } })) as Text;
-    expect(JSON.parse(out.content[0].text)).toMatchObject({ moved_to: "Your own rooms" });
-    const nowhere = (await client.callTool({ name: "room_move", arguments: { room: ROOM_ID, team: "Elsewhere" } })) as Text;
-    expect(nowhere.isError).toBe(true);
-    expect(nowhere.content[0].text).toBe("No team called Elsewhere that you are on. Your choices: own (your own rooms), Santori.");
-  });
-
   it("answers a signed-out computer with the command's own words, as a tool error", async () => {
     const client = await clientFor(homeWith(null));
     const result = (await client.callTool({ name: "rooms_list", arguments: {} })) as Text;
@@ -149,6 +171,49 @@ describe("station mcp", () => {
     const bad = (await client.callTool({ name: "room_read", arguments: { room: "login-fix" } })) as Text;
     expect(bad.isError).toBe(true);
     expect(bad.content[0].text).toContain("Not a room URL or id");
+    const empty = (await client.callTool({ name: "room_say", arguments: { room: ROOM_ID } })) as Text;
+    expect(empty.isError).toBe(true);
+    expect(empty.content[0].text).toContain("Invalid arguments for room_say");
+  });
+
+  it("says so when Station cannot be reached for one of its tools", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    const result = (await client.callTool({ name: "rooms_list", arguments: {} })) as Text;
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe("Station could not be reached for rooms_list. Try again in a moment.");
+  });
+
+  it("asks for Station's tools at the relay it signed in to, with its sign-in", async () => {
+    // The stand-in relay has no /mcp: no Station tools, and no failure.
+    expect(await remoteFor(homeWith(relay.url)).client()).toBeNull();
+    expect(seen.at(-1)).toMatchObject({ method: "POST", path: "/mcp", authorization: "Bearer stc_test-token-0123456789abcdef" });
+    expect(await remoteFor(homeWith(null)).client()).toBeNull();
+  });
+
+  it("asks with the sign-in as it is now, after station login or logout", async () => {
+    const home = homeWith(relay.url);
+    const made: { token: string; closed: boolean }[] = [];
+    const remote = remoteFor(home, 1000, async (credentials) => {
+      const one = { token: credentials.token, closed: false };
+      made.push(one);
+      return { close: async () => void (one.closed = true) } as unknown as Client;
+    });
+    const first = await remote.client();
+    expect(await remote.client()).toBe(first);
+    expect(made).toEqual([{ token: "stc_test-token-0123456789abcdef", closed: false }]);
+    // station login as someone else: a new connection, and the old one closed.
+    const path = join(home, "credentials.json");
+    writeFileSync(path, readFileSync(path, "utf8").replace("stc_test-token-0123456789abcdef", "stc_another-person-0123456789abcdef"));
+    expect(await remote.client()).not.toBe(first);
+    expect(made.map((one) => [one.token, one.closed])).toEqual([
+      ["stc_test-token-0123456789abcdef", true],
+      ["stc_another-person-0123456789abcdef", false],
+    ]);
+    // station logout: nothing to call Station with.
+    rmSync(path);
+    expect(await remote.client()).toBeNull();
+    await Promise.resolve();
+    expect(made[1].closed).toBe(true);
   });
 
   it("summarises a room without ids the agent cannot use", () => {
