@@ -32,15 +32,43 @@ export function signedIn(home: string): Credentials {
   return credentials;
 }
 
-export async function listRooms(credentials: Credentials): Promise<RoomListed[]> {
-  const { rooms } = await call<{ rooms: RoomListed[] }>(credentials.relayUrl, "/me/rooms", { token: credentials.token });
-  return rooms;
+/** The person's rooms as the relay lists them: the ones they opened, and
+ * the ones other people opened that are shared with them. */
+export interface RoomsListed {
+  rooms: RoomListed[];
+  shared: RoomListed[];
+}
+
+export async function listRooms(credentials: Credentials): Promise<RoomsListed> {
+  // A relay from before rooms were shared sends no `shared`.
+  const { rooms, shared } = await call<{ rooms: RoomListed[]; shared?: RoomListed[] }>(credentials.relayUrl, "/me/rooms", { token: credentials.token });
+  return { rooms, shared: shared ?? [] };
 }
 
 /** One room as `station rooms` prints it. */
 export function roomLine(relayUrl: string, room: RoomListed): string {
   const others = room.others.map((other) => other.name).join(", ");
   return `${relayUrl}/${room.id}  ${room.title ?? room.first_line ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`;
+}
+
+/** The heading over the rooms other people opened, in the website's words. */
+export const SHARED_WITH_YOU = "Shared with you";
+
+/** What `station rooms` prints: the person's own rooms, then the ones
+ * shared with them under a heading. */
+export function roomLines(relayUrl: string, { rooms, shared }: RoomsListed): string[] {
+  if (!rooms.length && !shared.length) return ["No rooms yet."];
+  const own = rooms.length ? rooms.map((room) => roomLine(relayUrl, room)) : ["No rooms of your own yet."];
+  if (!shared.length) return own;
+  return [...own, "", SHARED_WITH_YOU, ...shared.map((room) => roomLine(relayUrl, room))];
+}
+
+/** The same list as data, for `station rooms --json`: own rooms first,
+ * each with its URL and its page, and `shared: true` on a room someone
+ * else opened and shared, as Station's rooms_list tool marks it. */
+export function roomsData(credentials: Credentials, { rooms, shared }: RoomsListed): (RoomListed & { shared?: true; url: string; page: string })[] {
+  const where = (room: RoomListed) => ({ url: `${credentials.relayUrl}/${room.id}`, page: roomPage(credentials, room.id) });
+  return [...rooms.map((room) => ({ ...room, ...where(room) })), ...shared.map((room) => ({ ...room, shared: true as const, ...where(room) }))];
 }
 
 export async function openRoom(credentials: Credentials, options: { title?: string | null; isPublic?: boolean } = {}): Promise<Opened> {
