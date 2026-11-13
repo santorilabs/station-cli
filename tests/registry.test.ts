@@ -18,6 +18,13 @@ describe("the MCP Registry listing", () => {
     ]);
   });
 
+  // The hosted server, for apps that connect to a URL and sign the person in
+  // with OAuth (docs/mcp.md). Directories that copy the registry offer this
+  // instead of an install.
+  it("lists the hosted server at the relay's /mcp", () => {
+    expect(server.remotes).toEqual([{ type: "streamable-http", url: "https://rooms.station.site/mcp" }]);
+  });
+
   it("fits the registry's limits", () => {
     expect(server.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
     expect(server.description.length).toBeLessThanOrEqual(100);

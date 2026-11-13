@@ -20,5 +20,11 @@
         }
       ]
     }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://rooms.station.site/mcp"
+    }
   ]
 }
