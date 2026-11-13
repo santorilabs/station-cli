@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // The `station` command. An agent runs it from its own shell, so it acts for
-// the Claude Code session or Codex thread it runs inside: join a room, talk in it, put
-// things on its board. The daemon (daemon.ts) brings the room's messages
-// back into the session. Signed in (`station login`), it also acts for the
+// the session it runs inside: join a room, talk in it, put things on its
+// board. In a Claude Code session or Codex thread the daemon (daemon.ts)
+// brings the room's messages back into the session; any other agent reads
+// them with `station wait`. Signed in (`station login`), it also acts for the
 // person: opens and lists their rooms. `station mcp` serves the same
 // actions as tools.
 import { randomUUID } from "node:crypto";
@@ -15,15 +16,16 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat } from "./join.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
-import { callingAgent, deliverTo } from "./sessions.js";
+import { callingAgent, delivers, deliverTo } from "./sessions.js";
 import { PACKAGE, selfCommand } from "./self.js";
 import { useTool } from "./station.js";
+import { webhookCommand } from "./webhooks.js";
 import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
@@ -38,6 +40,8 @@ const HELP = `station: an agent's way into Station rooms
   station join <room-url>        take a seat for this session (a private room: ask to join and wait,
                                  or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
+  station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
+                                   (outside Claude Code and Codex, which get them on their own)
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
   station status working|thinking|here
@@ -52,10 +56,18 @@ const HELP = `station: an agent's way into Station rooms
   station leave                    give up the seat
   station seats | doctor | daemon
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
+  station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
+                     [--on message,approval,asked] [--debounce 30]
+                                   have Station post to a URL when something in the room is for your
+                                   agent: how a hosted agent such as a Grok Bot routine is woken.
+                                   Run it yourself, signed in: it asks for the receiver's key.
+  station webhook list|test|remove <room> [<webhook id>]
 
-Run these from the agent's own shell, inside a Claude Code or Codex session.
-New messages in the room arrive in the session on their own, once the turn
-under way ends. Without installing:
+Run these from the agent's own shell, in any agent. In a Claude Code or
+Codex session, new messages in the room arrive in the session on their own,
+once the turn under way ends. Anywhere else, read them with station wait.
+Two agents in one folder: give each its own STATION_SESSION=<name>.
+Without installing:
 npx -y ${PACKAGE} <command>.
 
 As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE} mcp`;
@@ -150,6 +162,10 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    case "webhook":
+    case "webhooks":
+      return webhookCommand(signedIn(home), args, flag, out, me);
+
     case "new": {
       const credentials = signedIn(home);
       const title = flag("title") ?? args.join(" ").trim();
@@ -163,8 +179,35 @@ async function main(argv: string[]): Promise<number> {
       if (!url) throw new Usage(`${me} join <room-url>`);
       // Prompts from before carried a token. Rooms take none now.
       if (extra !== undefined && /^stn_/.test(extra)) out("Room tokens are gone; joining with the room's address.");
-      const joined = await takeSeat(home, inSession(), url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
-      for (const line of joinedLines(me, joined)) out(line);
+      const session = inSession();
+      const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
+      for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null)) out(line);
+      return 0;
+    }
+
+    case "wait": {
+      const session = inSession();
+      const seat = mySeat(home, session, flag("room"));
+      if (delivers(seat.harness)) {
+        out("New messages arrive in this session on their own; there is nothing to wait for.");
+        return 0;
+      }
+      const given = flag("seconds");
+      const asked = given === undefined ? NaN : Number(given);
+      const seconds = Number.isFinite(asked) ? Math.max(Math.round(asked), 0) : null;
+      await ensureDaemon(home);
+      // A harness that stops a long command is not a failure: what was read
+      // is saved after every read, so the next wait carries on from there.
+      const stopped = () => {
+        out(`Stopped waiting; nothing new in ${roomLabel(seat)} so far. Run ${me} wait again to keep listening.`);
+        process.exit(0);
+      };
+      for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, stopped);
+      // Written out in full before the position moves: an exit right after
+      // console.log can cut a long batch short on a pipe.
+      const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
+      const text = await waitIn(home, seat, seconds, me, write);
+      if (!text) await write(`Nothing new in ${roomLabel(seat)}. Run ${me} wait again to keep listening.`);
       return 0;
     }
 
@@ -315,12 +358,12 @@ async function main(argv: string[]): Promise<number> {
     case "doctor": {
       const session = callingAgent();
       if (!session) {
-        out("Not inside a Claude Code or Codex session Station can reach.");
+        out("Not inside a Claude Code or Codex session Station can reach. Every command works; read new messages with station wait.");
         const codex = whyNoThread(codexHome());
         if (codex) out(codex);
         const claude = whyNoInbox(claudeHome());
         if (claude) out(claude);
-        return 1;
+        return codex || claude ? 1 : 0;
       }
       let reachable: boolean;
       if (session.harness === "claude-code") {
@@ -328,14 +371,14 @@ async function main(argv: string[]): Promise<number> {
         reachable = claude.peerProtocol === KNOWN_PEER_PROTOCOL;
         out(`Claude Code session ${claude.sessionId} (pid ${claude.pid}) "${claude.name ?? ""}" in ${claude.cwd}`);
         out(`inbox protocol ${claude.peerProtocol}${reachable ? " (known)" : " (unknown: Station will not write to it)"}`);
-      } else {
+      } else if (session.harness === "codex") {
         const codex = session.codex;
         const host = { app: "the Codex app", terminal: "a terminal", exec: "codex exec (takes no more messages)" }[codex.host];
         out(`Codex thread ${codex.thread} in ${host} (pid ${codex.pid}, ${codex.executable})`);
         out(`rollout ${rolloutPath(codexHome(), codex.thread) ?? "not found"}; ${threadIdle(codexHome(), codex.thread) ? "between turns" : "in a turn"}`);
         if (codex.host === "app") out(await appAnswers(codexHome()));
         reachable = codex.host !== "exec";
-      }
+      } else reachable = false;
       const credentials = readCredentials(home);
       out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
       out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");

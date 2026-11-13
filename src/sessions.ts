@@ -1,16 +1,40 @@
 // The agent session a command runs inside, whichever harness runs it:
-// Claude Code (claude.ts) or Codex (codex.ts). The CLI and the daemon go
-// through here and never pick a harness themselves.
+// Claude Code (claude.ts) or Codex (codex.ts), which Station can put room
+// messages into, or any other agent's shell, which reads them with
+// `station wait`. The CLI and the daemon go through here and never pick a
+// harness themselves.
+import { createHash } from "node:crypto";
+
 import { callingSession, claudeHome, deliver as deliverClaude, sessionById, systemPs, type ClaudeSession, type Outcome, type Ps } from "./claude.js";
 import { callingThread, codexHome, deliverCodex, liveThread, systemHolders, type CodexSession, type Holders } from "./codex.js";
 
-export type Harness = "claude-code" | "codex";
+export type Harness = "claude-code" | "codex" | "shell";
 
-export const HARNESS_NAMES: Record<Harness, string> = { "claude-code": "Claude Code", codex: "Codex" };
+export const HARNESS_NAMES: Record<Harness, string> = { "claude-code": "Claude Code", codex: "Codex", shell: "Agent" };
 
 export type AgentSession =
   | { harness: "claude-code"; id: string; cwd: string; name: string | null; claude: ClaudeSession }
-  | { harness: "codex"; id: string; cwd: string; name: string | null; codex: CodexSession };
+  | { harness: "codex"; id: string; cwd: string; name: string | null; codex: CodexSession }
+  /** Any other agent (Cursor, Grok Build, Devin, a script). Each command
+   * may run in a new shell, so the session is the folder it runs in, or
+   * STATION_SESSION when two agents share a folder, on this install of
+   * Station. `why` says why Station
+   * cannot put messages into it, when a known harness was found but cannot
+   * take them. */
+  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null };
+
+/** Whether Station puts room messages into this kind of session itself.
+ * Every other session reads them with `station wait`. */
+export const delivers = (harness: Harness): boolean => harness !== "shell";
+
+/** The session for an agent Station cannot put messages into. */
+export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null): AgentSession {
+  const named = env.STATION_SESSION?.trim();
+  // Hashed: the join sends the session id to the room, which may be public,
+  // and the folder's whole path is not the room's business.
+  const id = `shell-${createHash("sha256").update(`${install}\n${named || cwd}`).digest("hex").slice(0, 32)}`;
+  return { harness: "shell", id, cwd, name: null, why };
+}
 
 const fromClaude = (claude: ClaudeSession): AgentSession => ({ harness: "claude-code", id: claude.sessionId, cwd: claude.cwd, name: claude.name, claude });
 const fromCodex = (codex: CodexSession, cwd: string): AgentSession => ({ harness: "codex", id: codex.thread, cwd, name: null, codex });
@@ -49,11 +73,15 @@ export function callingAgent(
 
 /** Whether the session with this id is still running. */
 export function isRunning(harness: Harness, id: string): boolean {
+  // A shell's agent cannot be seen from here; the daemon goes by when it
+  // last ran `station wait` instead.
+  if (harness === "shell") return true;
   return harness === "codex" ? liveThread(codexHome(), id) !== null : sessionById(claudeHome(), id) !== null;
 }
 
 /** Puts `text` into the session as a new user message. */
 export async function deliverTo(harness: Harness, id: string, messageId: string, text: string): Promise<Outcome> {
+  if (harness === "shell") return { kind: "retry", reason: "Station cannot put messages into this agent; it reads them with station wait." };
   if (harness === "codex") return deliverCodex(codexHome(), id, messageId, text);
   const session = sessionById(claudeHome(), id);
   if (!session) return { kind: "retry", reason: "That Claude Code session is not running." };

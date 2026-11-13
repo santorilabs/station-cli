@@ -1,7 +1,7 @@
 // Where the Station CLI keeps its files: ~/.station, readable only by this
 // user. Credentials and seats are JSON; the daemon's socket and log sit
 // beside them.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,28 @@ export const files = (home: string) => ({
   log: join(home, "daemon.log"),
   /** A `station login` under way (login.ts). */
   login: join(home, "login.json"),
+  /** This install's own id (installId). */
+  install: join(home, "install-id"),
 });
+
+/** A random id made once for this Station home and kept. It tells apart
+ * agents on two computers that run in folders with the same path and are
+ * signed in to the same account: the relay gives a signed-in person one
+ * seat per session id in a room. */
+export function installId(home: string): string {
+  const path = files(home).install;
+  const read = () => (existsSync(path) ? readFileSync(path, "utf8").trim() : "");
+  const known = read();
+  if (known) return known;
+  ensureHome(home);
+  try {
+    writeFileSync(path, `${randomUUID()}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    // Another command made it first; theirs stands.
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return read();
+}
 
 export function ensureHome(home: string): void {
   if (!existsSync(home)) mkdirSync(home, { recursive: true, mode: 0o700 });

@@ -9,6 +9,12 @@
 // landed is never sent again. Each outcome goes to the relay too
 // (`/delivery`), and the board shows it under the newest message.
 //
+// A seat in any other agent's shell (harness "shell") gets no deliveries:
+// the agent reads with `station wait`, which tells the daemon how far it
+// read, and checks in after every read while it waits. The daemon keeps
+// the seat present, and lets it go only after a day with no check-in: by
+// then its agent is gone, and the room should not show it as here.
+//
 // Commands talk to it over ~/.station/daemon.sock, one JSON line each way.
 // It is the only writer of seats.json.
 import { appendFileSync, chmodSync, existsSync } from "node:fs";
@@ -22,16 +28,26 @@ import { admit, freshGuard, type GuardState } from "./guard.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
-import { HARNESS_NAMES, deliverTo, isRunning } from "./sessions.js";
+import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
 
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
 /** A session gone this long has ended; its seats leave their rooms. */
 const GONE_MS = 2 * 60_000;
+/** A shell seat whose agent has not run `station wait` or joined for this
+ * long is gone. Not a limit on listening: a wait checks in every read. */
+const SHELL_GONE_MS = 24 * 60 * 60_000;
 /** With no seats for this long the daemon exits; the next join starts it. */
 const IDLE_EXIT_MS = 30 * 60_000;
 
-export type Request = { op: "ping" } | { op: "list" } | { op: "add"; seat: Seat } | { op: "drop"; sessionId: string; roomId: string } | { op: "stop" };
+export type Request =
+  | { op: "ping" }
+  | { op: "list" }
+  | { op: "add"; seat: Seat }
+  | { op: "drop"; sessionId: string; roomId: string }
+  /** `station wait` read through `after`. */
+  | { op: "read"; sessionId: string; roomId: string; after: number }
+  | { op: "stop" };
 export type Response = { ok: true; seats?: Seat[]; version?: string } | { ok: false; error: string };
 
 const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:${seat.roomId}`;
@@ -96,6 +112,9 @@ export async function runDaemon(home: string): Promise<void> {
   };
 
   async function pump(key: string): Promise<void> {
+    // A shell's agent reads for itself with station wait.
+    const target = find(key);
+    if (target && !delivers(target.harness)) return;
     if (pumping.has(key)) {
       again.add(key);
       return;
@@ -249,6 +268,14 @@ export async function runDaemon(home: string): Promise<void> {
         else if (request.op === "add") {
           add(request.seat);
           response = { ok: true };
+        } else if (request.op === "read") {
+          const key = keyOf(request);
+          if (!find(key)) response = { ok: false, error: "This session has no seat in that room any more. Join again." };
+          else {
+            seats = seats.map((s) => (keyOf(s) === key ? { ...s, after: Math.max(s.after, request.after), seenAt: new Date().toISOString() } : s));
+            save();
+            response = { ok: true };
+          }
         } else if (request.op === "drop") {
           drop(keyOf(request), false);
           response = { ok: true };
@@ -273,6 +300,10 @@ export async function runDaemon(home: string): Promise<void> {
   const tick = setInterval(() => {
     for (const seat of [...seats]) {
       const key = keyOf(seat);
+      if (!delivers(seat.harness)) {
+        if (Date.now() - Date.parse(seat.seenAt ?? seat.joinedAt) > SHELL_GONE_MS) drop(key, true);
+        continue;
+      }
       if (isRunning(seat.harness, seat.sessionId)) {
         missingSince.delete(seat.sessionId);
         void pump(key);

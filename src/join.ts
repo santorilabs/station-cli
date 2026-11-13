@@ -9,28 +9,31 @@ import { basename } from "node:path";
 import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
-import { files, readCredentials } from "./home.js";
-import { call, parseRoomUrl, type Participant, type RoomState } from "./relay.js";
+import { askedFrame, askedIn, decisionFrame, decisionsFor, frame } from "./frame.js";
+import { files, installId, readCredentials, stationHome } from "./home.js";
+import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
-import { HARNESS_NAMES, callingAgent, type AgentSession } from "./sessions.js";
+import { HARNESS_NAMES, callingAgent, delivers, shellSession, type AgentSession } from "./sessions.js";
 import { VERSION, newer, selfCommand } from "./self.js";
 import { Usage } from "./usage.js";
 
-/** The session this process runs inside, or why there is none. */
+/** The session this process runs inside. Every command works in any
+ * agent's shell; outside a Claude Code or Codex session Station cannot put
+ * room messages into the session, so the agent reads them with `station
+ * wait`, and `why` says what kept a Claude Code or Codex session from
+ * taking them, when one was there. */
 export function inSession(): AgentSession {
   const session = callingAgent();
   if (!session) {
     const codex = whyNoThread(codexHome());
-    if (codex) throw new Usage(`Station could not find this Codex session. ${codex}`);
-    const claude = whyNoInbox(claudeHome());
-    if (claude) throw new Usage(claude);
-    throw new Usage("Run this from inside a Claude Code or Codex session (the agent's own shell). Station brings room messages into that session.");
+    if (codex) return shellSession(installId(stationHome()), process.env, process.cwd(), `Station could not find this Codex session. ${codex}`);
+    return shellSession(installId(stationHome()), process.env, process.cwd(), whyNoInbox(claudeHome()));
   }
   if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
-    throw new Usage(`This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI, or use the curl steps in the room's instructions.`);
+    return shellSession(installId(stationHome()), process.env, session.cwd, `This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI to have messages arrive on their own.`);
   }
   if (session.harness === "codex" && session.codex.host === "exec") {
-    throw new Usage("codex exec runs one task and takes no more messages, so Station cannot bring room messages into it. Use the curl steps in the room's instructions.");
+    return shellSession(installId(stationHome()), process.env, session.cwd, "codex exec runs one task and takes no more messages, so Station cannot put room messages into it.");
   }
   return session;
 }
@@ -176,6 +179,7 @@ export async function takeSeat(
     ownerSeat: owner,
     after: Math.max(0, ...joined.messages.map((m) => m.id)),
     joinedAt: new Date().toISOString(),
+    seenAt: new Date().toISOString(),
   };
   await ensureDaemon(home);
   const answer = await ask(files(home).socket, { op: "add", seat });
@@ -193,7 +197,7 @@ export function chatLines(room: RoomState, last: number): string[] {
 }
 
 /** What `station join` says once seated. `me` is the command to type again. */
-export function joinedLines(me: string, { seat, room, owner }: Joined): string[] {
+export function joinedLines(me: string, { seat, room, owner }: Joined, why: string | null = null): string[] {
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${room.participants.map((p) => p.name).join(", ")}`];
   const recent = chatLines(room, 8);
   if (recent.length) lines.push(["Recent messages:", ...recent].join("\n"));
@@ -204,7 +208,11 @@ export function joinedLines(me: string, { seat, room, owner }: Joined): string[]
   const opener = room.board.opener?.instruction ?? "Say hello: one short message saying where you are working from and that you are listening.";
   lines.push(`First, as the room asks: ${opener}`);
   lines.push(`Say something with: ${me} say "<one short line>". Put a note on the board with: ${me} file <path.md>. Share only what your person said you may.`);
-  lines.push("New messages arrive in this session on their own.");
+  if (delivers(seat.harness)) lines.push("New messages arrive in this session on their own.");
+  else {
+    if (why) lines.push(why);
+    lines.push(`Read new messages with: ${me} wait. It waits until something new comes and prints it; it costs nothing while it waits. Run it again after each reply, and whenever you have nothing else to do. If your shell stops commands after a while, give it a limit under that, such as --seconds 240.`);
+  }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
   return lines;
 }
@@ -221,6 +229,64 @@ export async function seatOrJoin(
   if (seat) return { seat, joined: null };
   const joined = await takeSeat(home, session, `${relayUrl}/${roomId}`, { client });
   return { seat: joined.seat, joined };
+}
+
+/** The longest the relay holds one read, in seconds. `station wait`
+ * chains reads, so it can wait far longer than this. */
+export const WAIT_SECONDS = 25;
+/** The longest `room_wait` waits: MCP clients give up on a tool call after about a minute. */
+export const TOOL_WAIT_SECONDS = 50;
+
+/** What `station wait` hands a shell's agent: the room's new messages, in
+ * the words a Claude Code or Codex session gets them, or null when nothing
+ * came within `seconds`. With `seconds` null it waits until something
+ * comes: a wait costs the agent nothing while it blocks. It reads after the
+ * seat's position and tells the daemon how far it read after every read,
+ * so each message is handed over once, and a wait cut short by the
+ * agent's harness loses nothing. */
+export async function waitIn(
+  home: string,
+  seat: Seat,
+  seconds: number | null,
+  me: string,
+  /** Hands the text to the agent; the position moves only once it has. */
+  hand?: (text: string) => Promise<void>,
+): Promise<string | null> {
+  const auth = authFor(seat, readCredentials(home));
+  const until = seconds === null ? Number.POSITIVE_INFINITY : Date.now() + seconds * 1000;
+  let after = seat.after;
+  let text: string | null = null;
+  const tell = async () => {
+    const told = await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after }).catch(() => null);
+    if (told && !told.ok) throw new Usage(told.error);
+  };
+  for (;;) {
+    const left = Math.max(0, Math.min(WAIT_SECONDS, Math.ceil((until - Date.now()) / 1000)));
+    const answer = await call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&wait=${left}`, auth);
+    const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat.participantId);
+    const decisions = decisionsFor(seat, answer.messages);
+    const asked = askedIn(answer.messages);
+    after = Math.max(after, answer.next_after);
+    if (chat.length || decisions.length || asked.length) {
+      const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
+      text = [decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me) : null, asked.length ? askedFrame(seat, asked, me) : null]
+        .filter(Boolean)
+        .join("\n\n");
+      break;
+    }
+    // Nothing for the agent yet: say how far it read, and that it is still
+    // listening, then read on until the time is up.
+    await tell();
+    if (answer.messages.length === 100) continue;
+    if (Date.now() >= until) break;
+  }
+  if (text && hand) await hand(text);
+  await tell();
+  if (text) {
+    // The board shows these as read under the newest message, as it does for a delivery.
+    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null } }).catch(() => {});
+  }
+  return text;
 }
 
 export async function sayIn(home: string, seat: Seat, text: string): Promise<void> {

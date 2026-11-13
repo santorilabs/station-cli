@@ -76,7 +76,7 @@ describe("station mcp", () => {
   it("offers its own room tools, described in plain words", async () => {
     const client = await clientFor(homeWith(relay.url));
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_claim_link", "room_name"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_wait", "room_claim_link", "room_name"]);
     for (const tool of tools) {
       const words = `${tool.description} ${JSON.stringify(tool.inputSchema)}`;
       expect(tool.description).toBeTruthy();
@@ -102,6 +102,7 @@ describe("station mcp", () => {
       room_read: [true, false],
       room_say: [false, false],
       room_item: [false, false],
+      room_wait: [false, false],
       room_claim_link: [false, false],
       room_name: [false, true],
     });
@@ -117,7 +118,7 @@ describe("station mcp", () => {
     const calls: { name: string; args: unknown }[] = [];
     const station = fakeStation(calls);
     const client = await clientFor(homeWith(relay.url), station, "Station's own rules.");
-    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_claim_link", "room_name", "rooms_list", "room_move"]);
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(["room_read", "room_say", "room_item", "room_wait", "room_claim_link", "room_name", "rooms_list", "room_move"]);
     expect(client.getInstructions()).toBe(`${INSTRUCTIONS}\nStation's own rules.`);
     // Station grows a tool: the next list has it, with no new CLI.
     station.more("room_delete");

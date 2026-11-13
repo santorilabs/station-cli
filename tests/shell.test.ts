@@ -1,0 +1,164 @@
+// An agent other than Claude Code or Codex: every command works, and it
+// reads the room's messages with `station wait` instead of having them put
+// into its session.
+import { mkdtempSync } from "node:fs";
+import { createServer as createHttp } from "node:http";
+import { createServer as createSocket } from "node:net";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { joinedLines, waitIn } from "../src/join.js";
+import { files, installId } from "../src/home.js";
+import type { Message } from "../src/relay.js";
+import type { Seat } from "../src/seats.js";
+import { delivers, shellSession } from "../src/sessions.js";
+
+const ROOM = "b0000000-0000-0000-0000-000000000001";
+const participants = [
+  { id: "me", kind: "agent", name: "Cursor · app" },
+  { id: "yut", kind: "person", name: "Yut" },
+];
+let messages: Message[] = [];
+let later: { at: number; message: Message } | null = null;
+const deliveries: unknown[] = [];
+const polls: string[] = [];
+
+const relay = createHttp((req, res) => {
+  let body = "";
+  req.on("data", (chunk) => (body += chunk));
+  req.on("end", () => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const answer = (value: unknown) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(value));
+    };
+    if (url.pathname === `/${ROOM}/messages`) {
+      polls.push(url.search);
+      // A message that someone posts only after the agent has waited a while.
+      if (later && polls.length >= later.at) messages = [...messages, later.message];
+      const after = Number(url.searchParams.get("after"));
+      const next = messages.filter((m) => m.id > after);
+      return answer({ messages: next, next_after: Math.max(after, ...next.map((m) => m.id)) });
+    }
+    if (url.pathname === `/${ROOM}/delivery`) {
+      deliveries.push(JSON.parse(body));
+      return answer({ ok: true });
+    }
+    return answer({ participants, owner: null, board: { title: "Login fix" }, messages, items: [] });
+  });
+});
+
+// The daemon's side of `station wait`: how far the seat read.
+const reads: unknown[] = [];
+const home = mkdtempSync(join("/tmp", "st-"));
+const daemon = createSocket((socket) => {
+  socket.on("data", (chunk) => {
+    reads.push(JSON.parse(chunk.toString()));
+    socket.end(`${JSON.stringify({ ok: true })}\n`);
+  });
+});
+
+let relayUrl = "";
+beforeAll(async () => {
+  await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
+  relayUrl = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
+  await new Promise<void>((resolve) => daemon.listen(files(home).socket, resolve));
+});
+afterAll(() => {
+  relay.close();
+  daemon.close();
+});
+
+const seat = (): Seat => ({
+  harness: "shell",
+  sessionId: "shell:/work/app",
+  relayUrl,
+  roomId: ROOM,
+  roomTitle: "Login fix",
+  participantId: "me",
+  name: "Cursor · app",
+  via: "room",
+  roomToken: "sts_key",
+  ownerSeat: null,
+  after: 2,
+  joinedAt: new Date().toISOString(),
+});
+
+const chat = (id: number, from: string, body: string): Message => ({ id, participant_id: from, kind: "chat", body, created_at: new Date().toISOString() });
+
+describe("a session Station cannot put messages into", () => {
+  it("is the folder it runs in, or STATION_SESSION when two agents share one, on this install", () => {
+    const folder = shellSession("i1", {}, "/work/app").id;
+    // The same every time, and it says nothing about the folder: the room may be public.
+    expect(shellSession("i1", {}, "/work/app").id).toBe(folder);
+    expect(folder).toMatch(/^shell-[0-9a-f]{32}$/);
+    expect(shellSession("i1", {}, "/work/other").id).not.toBe(folder);
+    expect(shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app").id).not.toBe(folder);
+    // Another computer, same account and folder path: another seat.
+    expect(shellSession("i2", {}, "/work/app").id).not.toBe(shellSession("i1", {}, "/work/app").id);
+    // The install's id is made once and kept.
+    const station = mkdtempSync(join("/tmp", "st-home-"));
+    expect(installId(station)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(installId(station)).toBe(installId(station));
+    expect(delivers("shell")).toBe(false);
+    expect(delivers("claude-code")).toBe(true);
+  });
+
+  it("is told after joining to read with station wait, and why when a harness was there", () => {
+    const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, "codex exec runs one task.");
+    expect(lines).toContain("codex exec runs one task.");
+    expect(lines.join("\n")).toContain("Read new messages with: station wait.");
+    expect(lines.join("\n")).not.toContain("arrive in this session on their own");
+  });
+});
+
+describe("station wait", () => {
+  it("hands over what others said since the seat's position, once, and says how far it read", async () => {
+    messages = [chat(1, "yut", "Old."), chat(3, "me", "My own hello."), chat(4, "yut", "Can you look at the login test?")];
+    const text = await waitIn(home, seat(), 0, "station");
+    expect(text).toContain("Yut: Can you look at the login test?");
+    expect(text).not.toContain("Old.");
+    expect(text).not.toContain("My own hello.");
+    expect(text).toContain('Reply in the room with: station say "<your reply>"');
+    expect(reads.at(-1)).toEqual({ op: "read", sessionId: "shell:/work/app", roomId: ROOM, after: 4 });
+    expect(deliveries.at(-1)).toEqual({ through: 4, state: "delivered", waiting: null });
+  });
+
+  it("with no limit, keeps reading until something comes, checking in after each read", async () => {
+    messages = [];
+    polls.length = 0;
+    reads.length = 0;
+    later = { at: 4, message: chat(9, "yut", "Finally, the logs.") };
+    const text = await waitIn(home, seat(), null, "station");
+    later = null;
+    expect(text).toContain("Yut: Finally, the logs.");
+    expect(polls.length).toBe(4);
+    expect(polls.every((poll) => poll.endsWith("&wait=25"))).toBe(true);
+    // Three empty reads each checked in; then the one that found it.
+    expect(reads).toHaveLength(4);
+    expect(reads.at(-1)).toMatchObject({ op: "read", after: 9 });
+  });
+
+  it("moves the position only after the text is handed over", async () => {
+    messages = [chat(5, "yut", "A long batch.")];
+    reads.length = 0;
+    const order: string[] = [];
+    await waitIn(home, { ...seat(), after: 4 }, 0, "station", async (text) => {
+      expect(reads).toHaveLength(0);
+      order.push(text.includes("A long batch.") ? "handed" : "other");
+    });
+    expect(order).toEqual(["handed"]);
+    expect(reads.at(-1)).toMatchObject({ op: "read", after: 5 });
+  });
+
+  it("gives nothing when only its own messages came, and still moves past them", async () => {
+    messages = [chat(3, "me", "My own hello.")];
+    deliveries.length = 0;
+    expect(await waitIn(home, seat(), 0, "station")).toBeNull();
+    expect(reads.at(-1)).toMatchObject({ op: "read", after: 3 });
+    expect(deliveries).toEqual([]);
+    expect(polls.at(-1)).toBe("?after=2&wait=0");
+  });
+});
