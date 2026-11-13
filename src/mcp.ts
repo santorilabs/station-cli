@@ -21,6 +21,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, typ
 import { z } from "zod";
 
 import { files, readCredentials, type Credentials } from "./home.js";
+import { finishLogin, readPending } from "./login.js";
 import { chatLines, inSession, nameRoom, putItem, sayIn, seatOrJoin } from "./join.js";
 import { call, type RoomState } from "./relay.js";
 import { readRoom, roomRef } from "./rooms.js";
@@ -80,26 +81,32 @@ export interface Remote {
 export function remoteFor(home: string, timeoutMs = 5000, connect: (credentials: Credentials, timeoutMs: number) => Promise<Client | null> = connectTo): Remote {
   let connected: Promise<Client | null> | null = null;
   let signedInAs: string | null = null;
+  const pick = (): Promise<Client | null> => {
+    const credentials = readCredentials(home);
+    const now = credentials ? `${credentials.relayUrl} ${credentials.token}` : null;
+    if (now !== signedInAs) {
+      const before = connected;
+      connected = null;
+      signedInAs = now;
+      void before?.then((client) => client?.close()).catch(() => undefined);
+    }
+    if (!now) return Promise.resolve(null);
+    if (!connected) {
+      const attempt = connect(credentials as Credentials, timeoutMs).catch(() => null);
+      connected = attempt;
+      // A failed connection is tried again next time.
+      void attempt.then((client) => {
+        if (!client && connected === attempt) connected = null;
+      });
+    }
+    return connected;
+  };
   return {
     client() {
-      const credentials = readCredentials(home);
-      const now = credentials ? `${credentials.relayUrl} ${credentials.token}` : null;
-      if (now !== signedInAs) {
-        const before = connected;
-        connected = null;
-        signedInAs = now;
-        void before?.then((client) => client?.close()).catch(() => undefined);
-      }
-      if (!now) return Promise.resolve(null);
-      if (!connected) {
-        const attempt = connect(credentials as Credentials, timeoutMs).catch(() => null);
-        connected = attempt;
-        // A failed connection is tried again next time.
-        void attempt.then((client) => {
-          if (!client && connected === attempt) connected = null;
-        });
-      }
-      return connected;
+      // A login still waiting for the browser gets a moment to finish (login.ts).
+      // Still under way after that: nobody, rather than an account it may be replacing.
+      if (readPending(home)) return finishLogin(home, 15_000).catch(() => null).then(() => (readPending(home) ? null : pick()));
+      return pick();
     },
   };
 }

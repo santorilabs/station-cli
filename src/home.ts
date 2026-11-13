@@ -24,6 +24,8 @@ export const files = (home: string) => ({
   seats: join(home, "seats.json"),
   socket: socketPath(home),
   log: join(home, "daemon.log"),
+  /** A `station login` under way (login.ts). */
+  login: join(home, "login.json"),
 });
 
 export function ensureHome(home: string): void {

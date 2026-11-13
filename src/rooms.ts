@@ -3,6 +3,7 @@
 // call these. The rest of what a person does on the website is Station's
 // own MCP server (the relay's /mcp), which `station mcp` passes through.
 import { DEFAULT_RELAY, DEFAULT_WEB, readCredentials, type Credentials } from "./home.js";
+import { waitingAt } from "./login.js";
 import { call, parseRoomUrl, type Auth, type Participant, type RoomState } from "./relay.js";
 import { NOT_SIGNED_IN, Usage } from "./usage.js";
 
@@ -28,6 +29,9 @@ export interface Opened {
 /** This computer's sign-in, or the error every signed-in action gives. */
 export function signedIn(home: string): Credentials {
   const credentials = readCredentials(home);
+  // A login under way may be switching accounts: no acting as the old one meanwhile.
+  const url = waitingAt(home);
+  if (url) throw new Usage(`Not signed in yet: the person has not finished at ${url}. Run this again once they have clicked Connect.`);
   if (!credentials) throw new Usage(NOT_SIGNED_IN);
   return credentials;
 }

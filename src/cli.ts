@@ -14,9 +14,9 @@ import { flags } from "./args.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
-import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome, writeJson } from "./home.js";
+import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat } from "./join.js";
-import { login } from "./login.js";
+import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel } from "./seats.js";
@@ -27,7 +27,9 @@ import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
 
-  station login [--no-browser]     sign this computer in through the website
+  station login [--signup] [--no-browser] [--wait]
+                                   sign this computer in through the website: prints the link and
+                                   exits (in a terminal it waits); --signup makes a free account first
   station logout | whoami
   station rooms [--json]           your rooms, then the ones shared with you, and who is in each
   station new [--title "<title>"] [--public]
@@ -79,6 +81,11 @@ async function main(argv: string[]): Promise<number> {
   ensureHome(home);
   const out = (line: string) => console.log(line);
   const me = selfCommand();
+  // A login still waiting for the browser: a command that may need the
+  // sign-in gives the helper a moment to save it (login.ts).
+  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", undefined].includes(command) && readPending(home)) {
+    await finishLogin(home, 15_000);
+  }
 
   switch (command) {
     case undefined:
@@ -90,9 +97,27 @@ async function main(argv: string[]): Promise<number> {
     case "login": {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
       const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
-      const credentials = await login(relayUrl, webUrl, out, flag("no-browser") !== "true");
-      writeJson(files(home).credentials, credentials);
-      out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with station join <room-url>.`);
+      const signUp = flag("signup") === "true";
+      const before = readCredentials(home)?.token;
+      const { url } = await startLogin(home, relayUrl, webUrl, signUp);
+      if (flag("no-browser") !== "true") openBrowser(url);
+      out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${url}`);
+      // A terminal waits and says who signed in; an agent's shell moves on.
+      const wait = flag("wait") === "true" || (flag("wait") === undefined && Boolean(process.stdout.isTTY));
+      if (!wait) {
+        out(`The link works for ten minutes. Post it to the person you work for. Once they click Connect, run your next ${me} command; it picks up the sign-in.`);
+        return 0;
+      }
+      const credentials = await finishLogin(home, LISTEN_MS + 5_000);
+      // Only this login's own sign-in counts, not one saved before it.
+      if (!credentials || credentials.token === before) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
+      out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`);
+      return 0;
+    }
+
+    case "login-helper": {
+      // Not in the help: `station login` starts it, detached.
+      await runHelper(home);
       return 0;
     }
 
@@ -100,6 +125,7 @@ async function main(argv: string[]): Promise<number> {
       const credentials = readCredentials(home);
       if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
       remove(files(home).credentials);
+      cancelLogin(home);
       out("Signed out. Seats joined as you stop working; seats joined with a room token keep going.");
       return 0;
     }

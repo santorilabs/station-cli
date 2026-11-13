@@ -210,6 +210,10 @@ describe("signing in and finding rooms", () => {
     const url = new URL(loginUrl("https://station.site", 51234, "st", "ch", "laptop"));
     expect(url.pathname).toBe("/cli/login");
     expect(Object.fromEntries(url.searchParams)).toEqual({ port: "51234", state: "st", challenge: "ch", host: "laptop" });
+    // --signup: the sign-up page first, which sends the browser on to the same /cli/login.
+    const up = new URL(loginUrl("https://station.site", 51234, "st", "ch", "laptop", true));
+    expect(up.pathname).toBe("/signup");
+    expect(up.searchParams.get("next")).toBe(`${url.pathname}${url.search}`);
   });
 
   it("reads a room URL and picks the session's seat", () => {
