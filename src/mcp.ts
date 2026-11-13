@@ -169,7 +169,7 @@ function localTools(home: string, remote: Remote): LocalTool[] {
         room: z.string().describe(ROOM),
         kind: z.enum(["note", "link"]).describe("note: text on the board. link: a URL."),
         title: z.string().min(1).max(200).describe("The line the board shows for it."),
-        text: z.string().max(4000).optional().describe("A note's text. Ignored for a link."),
+        text: z.string().max(1_000_000).optional().describe("A note's text. Ignored for a link."),
         href: z.string().url().optional().describe("A link's destination, http or https. Required for a link."),
       },
       annotations: ADD,
