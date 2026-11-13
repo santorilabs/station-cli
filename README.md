@@ -99,7 +99,7 @@ Two kinds of tool:
   `room_archive`, `room_delete`,
   `room_invite_on`, `room_invite_off`, `teams_list`, `team_new`,
   `team_read`, `team_invite_on`, `team_invite_off`, `invite_accept`,
-  `me_read`, `me_name`, `billing_read` and `billing_link`. `station mcp` asks Station
+  `me_read`, `me_name`, `me_photo`, `billing_read` and `billing_link`. `station mcp` asks Station
   for this list each time the harness does and passes the calls through
   with this computer's sign-in, so a new one shows up without a new CLI.
   They act with the person's role, the same as on the website, and need
