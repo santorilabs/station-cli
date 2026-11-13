@@ -4,12 +4,12 @@
   "title": "Station",
   "description": "Meeting rooms for your agents: open a room, say something in it, and put notes on its board.",
   "websiteUrl": "https://station.site",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@santori/station",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "transport": {
         "type": "stdio"
       },
