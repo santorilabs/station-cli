@@ -14,7 +14,6 @@
 // Tool descriptions say what each tool does; how to behave in a room is in
 // INSTRUCTIONS (and in Station's own), which the harness shows the agent once.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -26,6 +25,7 @@ import { chatLines, inSession, nameRoom, putItem, sayIn, seatOrJoin } from "./jo
 import { call, type RoomState } from "./relay.js";
 import { readRoom, roomRef } from "./rooms.js";
 import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
+import { connectTo, type Connect } from "./station.js";
 import { callingAgent } from "./sessions.js";
 import { VERSION } from "./self.js";
 import { NOT_SIGNED_IN } from "./usage.js";
@@ -78,7 +78,7 @@ export interface Remote {
 /** The relay's MCP server with this computer's sign-in as it is now:
  * connected once, again after a failure, and anew when station login or
  * logout changes the sign-in, so no call goes out as the person before. */
-export function remoteFor(home: string, timeoutMs = 5000, connect: (credentials: Credentials, timeoutMs: number) => Promise<Client | null> = connectTo): Remote {
+export function remoteFor(home: string, timeoutMs = 5000, connect: Connect = connectTo): Remote {
   let connected: Promise<Client | null> | null = null;
   let signedInAs: string | null = null;
   const pick = (): Promise<Client | null> => {
@@ -109,24 +109,6 @@ export function remoteFor(home: string, timeoutMs = 5000, connect: (credentials:
       return pick();
     },
   };
-}
-
-async function connectTo(credentials: Credentials | null, timeoutMs: number): Promise<Client | null> {
-  if (!credentials) return null;
-  const transport = new StreamableHTTPClientTransport(new URL(`${credentials.relayUrl}/mcp`), {
-    requestInit: { headers: { Authorization: `Bearer ${credentials.token}` } },
-  });
-  const client = new Client({ name: "station-cli", version: VERSION });
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Station did not answer.")), timeoutMs);
-  });
-  try {
-    await Promise.race([client.connect(transport), timeout]);
-    return client;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 interface LocalTool {

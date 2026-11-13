@@ -1,29 +1,40 @@
 // What the Station CLI does for the signed-in person: list their rooms,
-// open one, read one. The commands (cli.ts) and the MCP tools (mcp.ts)
-// call these. The rest of what a person does on the website is Station's
-// own MCP server (the relay's /mcp), which `station mcp` passes through.
+// open one, read one. Listing and opening are Station's own tools
+// (rooms_list, room_new at the relay's /mcp, station.ts), the same ones an
+// agent calls through `station mcp`, so `station rooms` and rooms_list
+// never disagree.
 import { DEFAULT_RELAY, DEFAULT_WEB, readCredentials, type Credentials } from "./home.js";
 import { waitingAt } from "./login.js";
-import { call, parseRoomUrl, type Auth, type Participant, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, type Auth, type RoomState } from "./relay.js";
+import { connectTo, useTool, type Connect } from "./station.js";
 import { NOT_SIGNED_IN, Usage } from "./usage.js";
 
+/** A room as rooms_list gives it. */
 export interface RoomListed {
   id: string;
   title: string | null;
-  /** While the room has no title: the first line said in it. Absent from older relays. */
+  /** While the room has no title: the first line said in it. */
   first_line?: string | null;
   is_public: boolean;
   last_activity_at: string;
   /** Everyone but the person: agents here now first. */
   others: { name: string; kind: "person" | "agent"; here?: boolean }[];
+  /** A room in one of the person's teams: the team's name. */
+  team?: string;
+  /** A room someone else opened and let the person into. */
+  shared?: true;
+  url: string;
+  page: string;
 }
 
+/** A room as room_new gives it back. */
 export interface Opened {
-  board: { id: string; title: string | null; is_public: boolean; room_url: string };
-  participant: Participant;
-  /** Rooms hand out no token any more; null. Older relays sent one. */
-  token: string | null;
+  url: string;
+  page: string;
+  is_public: boolean;
   paste: string;
+  /** The token a private room's paste carries; null for a public one. */
+  token: string | null;
 }
 
 /** This computer's sign-in, or the error every signed-in action gives. */
@@ -36,47 +47,47 @@ export function signedIn(home: string): Credentials {
   return credentials;
 }
 
-/** The person's rooms as the relay lists them: the ones they opened, and
- * the ones other people opened that are shared with them. */
-export interface RoomsListed {
-  rooms: RoomListed[];
-  shared: RoomListed[];
-}
-
-export async function listRooms(credentials: Credentials): Promise<RoomsListed> {
-  // A relay from before rooms were shared sends no `shared`.
-  const { rooms, shared } = await call<{ rooms: RoomListed[]; shared?: RoomListed[] }>(credentials.relayUrl, "/me/rooms", { token: credentials.token });
-  return { rooms, shared: shared ?? [] };
+/** Everything the person can open, as rooms_list gives it: their own
+ * rooms, their teams' rooms, then the ones shared with them. */
+export async function listRooms(credentials: Credentials, connect: Connect = connectTo): Promise<RoomListed[]> {
+  return useTool<RoomListed[]>(credentials, "rooms_list", {}, connect);
 }
 
 /** One room as `station rooms` prints it. */
-export function roomLine(relayUrl: string, room: RoomListed): string {
+export function roomLine(room: RoomListed): string {
   const others = room.others.map((other) => other.name).join(", ");
-  return `${relayUrl}/${room.id}  ${room.title ?? room.first_line ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`;
+  return `${room.url}  ${room.title ?? room.first_line ?? "Untitled room"}${room.is_public ? "" : " (private)"}${others ? `  with ${others}` : ""}`;
 }
 
 /** The heading over the rooms other people opened, in the website's words. */
 export const SHARED_WITH_YOU = "Shared with you";
 
-/** What `station rooms` prints: the person's own rooms, then the ones
- * shared with them under a heading. */
-export function roomLines(relayUrl: string, { rooms, shared }: RoomsListed): string[] {
-  if (!rooms.length && !shared.length) return ["No rooms yet."];
-  const own = rooms.length ? rooms.map((room) => roomLine(relayUrl, room)) : ["No rooms of your own yet."];
-  if (!shared.length) return own;
-  return [...own, "", SHARED_WITH_YOU, ...shared.map((room) => roomLine(relayUrl, room))];
+/** What `station rooms` prints: the person's own rooms, then each team's
+ * under its name, then the ones shared with them, as the website groups them. */
+export function roomLines(rooms: RoomListed[]): string[] {
+  if (!rooms.length) return ["No rooms yet."];
+  const own = rooms.filter((room) => !room.team && !room.shared);
+  const lines = own.length ? own.map(roomLine) : ["No rooms of your own yet."];
+  const groups = new Map<string, RoomListed[]>();
+  for (const room of rooms) {
+    const heading = room.team ?? (room.shared ? SHARED_WITH_YOU : null);
+    if (heading) groups.set(heading, [...(groups.get(heading) ?? []), room]);
+  }
+  // Shared rooms last, as rooms_list orders them.
+  const headings = [...groups.keys()].sort((a, b) => Number(a === SHARED_WITH_YOU) - Number(b === SHARED_WITH_YOU));
+  for (const heading of headings) lines.push("", heading, ...(groups.get(heading) ?? []).map(roomLine));
+  return lines;
 }
 
-/** The same list as data, for `station rooms --json`: own rooms first,
- * each with its URL and its page, and `shared: true` on a room someone
- * else opened and shared, as Station's rooms_list tool marks it. */
-export function roomsData(credentials: Credentials, { rooms, shared }: RoomsListed): (RoomListed & { shared?: true; url: string; page: string })[] {
-  const where = (room: RoomListed) => ({ url: `${credentials.relayUrl}/${room.id}`, page: roomPage(credentials, room.id) });
-  return [...rooms.map((room) => ({ ...room, ...where(room) })), ...shared.map((room) => ({ ...room, shared: true as const, ...where(room) }))];
-}
-
-export async function openRoom(credentials: Credentials, options: { title?: string | null; isPublic?: boolean } = {}): Promise<Opened> {
-  return call<Opened>(credentials.relayUrl, "/", { token: credentials.token }, { body: { title: options.title ?? undefined, is_public: options.isPublic === true } });
+/** Opens a room with room_new: private unless isPublic, in the person's
+ * own rooms unless team names one of theirs. */
+export async function openRoom(
+  credentials: Credentials,
+  options: { title?: string | null; isPublic?: boolean; team?: string } = {},
+  connect: Connect = connectTo,
+): Promise<Opened> {
+  const args = { ...(options.title ? { title: options.title } : {}), public: options.isPublic === true, ...(options.team ? { team: options.team } : {}) };
+  return useTool<Opened>(credentials, "room_new", args, connect);
 }
 
 /** The room's page on the website. */
@@ -85,10 +96,10 @@ export function roomPage(credentials: Pick<Credentials, "webUrl"> | null, roomId
 }
 
 /** What `station new` prints: the room, its page, the paste for an agent,
- * and for a private room the token on its own line, as the website shows it. */
-export function openedLines(opened: Opened, page: string): string[] {
-  const lines = [`Opened a ${opened.board.is_public ? "public" : "private"} room: ${opened.board.room_url}`, `Its page: ${page}`, `Paste for an agent: ${opened.paste}`];
-  if (!opened.board.is_public) lines.push("An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.");
+ * and for a private room how an agent gets in. */
+export function openedLines(opened: Opened): string[] {
+  const lines = [`Opened a ${opened.is_public ? "public" : "private"} room: ${opened.url}`, `Its page: ${opened.page}`, `Paste for an agent: ${opened.paste}`];
+  if (!opened.is_public) lines.push("An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.");
   return lines;
 }
 

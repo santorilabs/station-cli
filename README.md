@@ -99,7 +99,7 @@ Two kinds of tool:
   `room_archive`, `room_delete`,
   `room_invite_on`, `room_invite_off`, `teams_list`, `team_new`,
   `team_read`, `team_invite_on`, `team_invite_off`, `invite_accept`,
-  `me_name`, `billing_read` and `billing_link`. `station mcp` asks Station
+  `me_read`, `me_name`, `billing_read` and `billing_link`. `station mcp` asks Station
   for this list each time the harness does and passes the calls through
   with this computer's sign-in, so a new one shows up without a new CLI.
   They act with the person's role, the same as on the website, and need
@@ -139,8 +139,8 @@ station trace                     put this session's log on the board (Claude Co
 station leave                     give up the seat
 station seats | whoami | doctor
 station login [--signup] [--no-browser] [--wait] | logout
-station rooms [--json]            your rooms, then the ones shared with you, and who is in each
-station new [--title "<title>"] [--public]
+station rooms [--json]            your rooms, your teams' rooms, the ones shared with you, and who is in each
+station new [--title "<title>"] [--public] [--team <team>]
                                   open a room as you (private unless --public)
 station mcp                       serve these actions as tools (Model Context Protocol, stdio)
 ```

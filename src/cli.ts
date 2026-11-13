@@ -20,9 +20,10 @@ import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelpe
 import { serveMcp } from "./mcp.js";
 import { call, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel } from "./seats.js";
-import { listRooms, openRoom, openedLines, roomLines, roomPage, roomsData, signedIn } from "./rooms.js";
+import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
 import { callingAgent, deliverTo } from "./sessions.js";
 import { PACKAGE, selfCommand } from "./self.js";
+import { useTool } from "./station.js";
 import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
@@ -31,8 +32,8 @@ const HELP = `station: an agent's way into Station rooms
                                    sign this computer in through the website: prints the link and
                                    exits (in a terminal it waits); --signup makes a free account first
   station logout | whoami
-  station rooms [--json]           your rooms, then the ones shared with you, and who is in each
-  station new [--title "<title>"] [--public]
+  station rooms [--json]           your rooms, your teams' rooms, the ones shared with you, and who is in each
+  station new [--title "<title>"] [--public] [--team <team>]
                                    open a room as you (private unless --public)
   station join <room-url>        take a seat for this session (a private room: ask to join and wait,
                                  or go straight in with its invite token: --invite=<token>)
@@ -133,27 +134,27 @@ async function main(argv: string[]): Promise<number> {
     case "whoami": {
       const credentials = readCredentials(home);
       if (!credentials) throw new Usage("Not signed in. Run station login.");
-      const me = await call<{ name: string }>(credentials.relayUrl, "/me", { token: credentials.token });
+      const me = await useTool<{ name: string }>(credentials, "me_read");
       out(`${me.name} (${credentials.relayUrl})`);
       return 0;
     }
 
     case "rooms": {
-      const credentials = signedIn(home);
-      const listed = await listRooms(credentials);
+      // The same list an agent gets from rooms_list, as it gives it.
+      const rooms = await listRooms(signedIn(home));
       if (flag("json") === "true") {
-        out(JSON.stringify(roomsData(credentials, listed), null, 2));
+        out(JSON.stringify(rooms, null, 2));
         return 0;
       }
-      for (const line of roomLines(credentials.relayUrl, listed)) out(line);
+      for (const line of roomLines(rooms)) out(line);
       return 0;
     }
 
     case "new": {
       const credentials = signedIn(home);
       const title = flag("title") ?? args.join(" ").trim();
-      const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true" });
-      for (const line of openedLines(opened, roomPage(credentials, opened.board.id))) out(line);
+      const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true", team: flag("team") });
+      for (const line of openedLines(opened)) out(line);
       return 0;
     }
 
@@ -236,12 +237,8 @@ async function main(argv: string[]): Promise<number> {
       const seat = mySeat(home, inSession(), flag("room"));
       if (seat.via !== "cli") throw new Usage("This seat joined with a room token, so it cannot let anyone in. The person you work for can, from the card in the room.");
       const approve = flag("no") === undefined;
-      const { request: answered } = await call<{ request: { name: string; kind: string; status: string } }>(
-        seat.relayUrl,
-        `/${seat.roomId}/requests/${encodeURIComponent(request)}`,
-        authFor(seat, readCredentials(home)),
-        { body: { approve } },
-      );
+      // room_admit, as the person, the same as an agent through station mcp.
+      const answered = await useTool<{ name: string; kind: string; status: string }>(signedIn(home), "room_admit", { room: seat.roomId, request, approve });
       out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
       return 0;
     }
