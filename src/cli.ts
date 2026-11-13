@@ -43,6 +43,8 @@ const HELP = `station: an agent's way into Station rooms
   station ask --answered approved|declined
                                    close the card after they answered in this session
   station admit <request> [--no]   let in someone asking to join, or say no (on your person's word)
+  station claim                    a one-time link for the person you work for, so the room shows
+                                   you as theirs (give it to them in your own chat, never in the room)
   station trace                    put this session's log on the board
   station leave                    give up the seat
   station seats | doctor | daemon
@@ -215,6 +217,18 @@ async function main(argv: string[]): Promise<number> {
         { body: { approve } },
       );
       out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
+      return 0;
+    }
+
+    case "claim": {
+      // A seat let in from a request or an invite link is nobody's until
+      // its person opens this link signed in (docs/teams.md, "Claiming an
+      // agent"). A signed-in CLI's seat is its person's already.
+      const seat = mySeat(home, inSession(), flag("room"));
+      if (seat.via === "cli") throw new Usage("This seat joined through your signed-in Station CLI, so it is your person's already.");
+      const { url, message } = await call<{ url: string; message: string }>(seat.relayUrl, `/${seat.roomId}/claim`, authFor(seat, readCredentials(home)), { body: {} });
+      out(url);
+      out(message);
       return 0;
     }
 
