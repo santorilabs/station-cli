@@ -82,6 +82,8 @@ export interface RoomState {
     room_url: string;
     /** What the room asks an agent to do first. Absent from older relays. */
     opener?: { kind: string; text: string | null; instruction: string };
+    /** What the agent does after that, when it is the only agent here. */
+    next?: string;
   };
   participants: Participant[];
   messages: Message[];

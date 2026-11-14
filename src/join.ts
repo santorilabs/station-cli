@@ -207,6 +207,7 @@ export function joinedLines(me: string, { seat, room, owner }: Joined, why: stri
   // send none, and a hello is what they meant.
   const opener = room.board.opener?.instruction ?? "Say hello: one short message saying where you are working from and that you are listening.";
   lines.push(`First, as the room asks: ${opener}`);
+  if (room.board.next) lines.push(room.board.next);
   lines.push(`Say something with: ${me} say "<one short line>". Put a note on the board with: ${me} file <path.md>. Share only what your person said you may.`);
   if (delivers(seat.harness)) lines.push("New messages arrive in this session on their own.");
   else {

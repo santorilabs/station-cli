@@ -112,6 +112,12 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).toContain("Read new messages with: station wait.");
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
   });
+
+  it("passes on what the room says comes after the opener, when it says so", () => {
+    const told = (board: object) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board } as never, owner: null });
+    expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");
+    expect(told({ title: null }).join("\n")).not.toContain("Then tell");
+  });
 });
 
 describe("station wait", () => {
