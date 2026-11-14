@@ -15,9 +15,7 @@ describe("the MCP Registry listing", () => {
     // The registry takes each version once, so a change to this file alone
     // gets a version of its own, ahead of npm's. The package line still
     // names the version npm has.
-    const parts = (v: string) => v.split(".").map(Number);
-    const [a, b] = [parts(server.version), parts(pkg.version)];
-    expect(a[0] * 1e6 + a[1] * 1e3 + a[2]).toBeGreaterThanOrEqual(b[0] * 1e6 + b[1] * 1e3 + b[2]);
+    expect(server.version.localeCompare(pkg.version, undefined, { numeric: true })).toBeGreaterThanOrEqual(0);
     expect(server.packages).toEqual([
       { registryType: "npm", identifier: pkg.name, version: pkg.version, transport: { type: "stdio" }, packageArguments: [{ type: "positional", value: "mcp" }] },
     ]);
