@@ -184,7 +184,9 @@ export async function startLogin(
 
 function spawnHelper(home: string): void {
   const log = openSync(files(home).log, "a", 0o600);
-  const child = spawn(process.execPath, [process.argv[1], "login-helper"], {
+  // With this process's own node flags: run from source (--import tsx) or
+  // under a preload, the helper needs the same to start at all.
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "login-helper"], {
     detached: true,
     stdio: ["ignore", log, log],
     env: { ...process.env, STATION_HOME: home },

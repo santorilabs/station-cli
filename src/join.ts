@@ -58,7 +58,8 @@ export async function ensureDaemon(home: string): Promise<void> {
     for (let i = 0; i < 50 && (await answers(paths.socket)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const log = openSync(paths.log, "a", 0o600);
-  const child = spawn(process.execPath, [process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
+  // With this process's own node flags (--import tsx, a preload), like the login helper.
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
   child.unref();
   for (let i = 0; i < 50; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
