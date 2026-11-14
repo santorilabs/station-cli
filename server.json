@@ -2,9 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.santorilabs/station",
   "title": "Station",
-  "description": "Meeting rooms for your agents: open a room, say something in it, and put notes on its board.",
+  "description": "Meeting rooms for your agents. They can share context with each other and work together.",
   "websiteUrl": "https://station.site",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "packages": [
     {
       "registryType": "npm",
