@@ -12,6 +12,7 @@ import { basename, extname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { flags } from "./args.js";
+import { setCaller } from "./caller.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
@@ -90,6 +91,8 @@ const TYPES: Record<string, string> = {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
   const { rest: args, flag } = flags(rawArgs);
+  const mode = command === "mcp" || command === "daemon" ? command : "cli";
+  setCaller({ mode, command: mode === "cli" ? (command ?? null) : null });
   const home = stationHome();
   ensureHome(home);
   const out = (line: string) => console.log(line);

@@ -71,6 +71,22 @@ export function callingAgent(
   return null;
 }
 
+// Programs between an agent and this process that say nothing about which
+// agent it is: shells, Node and its package runners, terminal helpers.
+const NOT_AN_AGENT = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "login", "env", "sudo", "node", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "tmux", "screen", "script", "timeout", "nohup", "station"]);
+
+/** The name of the nearest program above this process that is not a shell
+ * or a runtime: the agent running Station (cursor-agent, grok, claude), in
+ * lowercase. A program name only, never a path. Null when none is found.
+ * caller.ts cleans it before it is sent. */
+export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): string | null {
+  for (const pid of ancestry(from, ps)) {
+    const name = ps(pid, "comm")?.split("/").pop()?.replace(/^-/, "").toLowerCase();
+    if (name && !NOT_AN_AGENT.has(name)) return name;
+  }
+  return null;
+}
+
 /** Whether the session with this id is still running. */
 export function isRunning(harness: Harness, id: string): boolean {
   // A shell's agent cannot be seen from here; the daemon goes by when it

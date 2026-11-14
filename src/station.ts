@@ -5,6 +5,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
+import { fetchAsCaller } from "./caller.js";
 import type { Credentials } from "./home.js";
 import { VERSION } from "./self.js";
 
@@ -14,6 +15,7 @@ export type Connect = (credentials: Credentials, timeoutMs: number) => Promise<C
 export const connectTo: Connect = async (credentials, timeoutMs) => {
   const transport = new StreamableHTTPClientTransport(new URL(`${credentials.relayUrl}/mcp`), {
     requestInit: { headers: { Authorization: `Bearer ${credentials.token}` } },
+    fetch: fetchAsCaller,
   });
   const client = new Client({ name: "station-cli", version: VERSION });
   let timer: NodeJS.Timeout | undefined;

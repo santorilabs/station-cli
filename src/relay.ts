@@ -1,6 +1,7 @@
 // The relay calls the CLI and the daemon make. The same routes how.md
 // describes for curl, with the seat's credential: the room's token for a
 // pasted room, or this computer's sign-in.
+import { fetchAsCaller } from "./caller.js";
 
 export class RelayError extends Error {
   constructor(
@@ -33,7 +34,7 @@ export async function call<T>(
   }
   let response: Response;
   try {
-    response = await fetch(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body });
+    response = await fetchAsCaller(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body });
   } catch (error) {
     throw new RelayError(0, `Could not reach ${base}: ${error instanceof Error ? error.message : String(error)}`);
   }

@@ -19,6 +19,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
+import { setCaller } from "./caller.js";
 import { files, readCredentials, type Credentials } from "./home.js";
 import { finishLogin, readPending } from "./login.js";
 import { TOOL_WAIT_SECONDS, chatLines, ensureDaemon, inSession, nameRoom, putItem, sayIn, seatOrJoin, waitIn } from "./join.js";
@@ -239,6 +240,9 @@ export function createStationServer(home: string, remote: Remote = remoteFor(hom
   const server = new Server({ name: "station", version: VERSION }, { capabilities: { tools: {} }, instructions });
   const local = localTools(home, remote);
   const mine = new Map(local.map((tool) => [tool.name, tool]));
+  // The agent's app names itself when it connects (Cursor, Claude Code);
+  // every call to Station from here on says so in its User-Agent.
+  server.oninitialized = () => setCaller({ host: server.getClientVersion()?.name ?? null });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const station = await remote.client();
