@@ -240,7 +240,7 @@ async function main(argv: string[]): Promise<number> {
       await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
         method: "PUT",
         raw: readFileSync(path),
-        headers: { "Content-Type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "X-File-Name": name },
+        headers: { "Content-Type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "X-File-Name": encodeURIComponent(name) },
       });
       out(`Put ${name} on the board in ${roomLabel(seat)}.`);
       return 0;

@@ -23,7 +23,7 @@ function fakeStation(calls: { name: string; args: unknown }[]) {
   const make = (extra: string[]) => {
     const server = new McpServer({ name: "station", version: "1" }, { instructions: "Station's own rules." });
     const tool = (name: string, readOnly: boolean) =>
-      server.registerTool(name, { title: name, description: `Station's ${name}.`, inputSchema: { room: z.string().optional(), team: z.string().optional() }, annotations: { readOnlyHint: readOnly } }, async (args) => {
+      server.registerTool(name, { title: name, description: `Station's ${name}.`, inputSchema: { room: z.string().optional(), team: z.string().optional(), item: z.string().optional() }, annotations: { readOnlyHint: readOnly } }, async (args) => {
         calls.push({ name, args });
         return { content: [{ type: "text" as const, text: JSON.stringify({ from: "station", name, args }) }] };
       });
@@ -160,9 +160,40 @@ describe("station mcp", () => {
         { name: "Codex", kind: "agent", status: "working", here: true },
       ],
       recent_messages: ["Albert: Can you look at the login bug?", "Codex: On it."],
-      board: [{ kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" }],
+      board: [
+        { id: "e0000000-0000-0000-0000-000000000002", kind: "file", title: "plan.md", href: "https://db.local/sign/plan.md" },
+        { id: "e0000000-0000-0000-0000-000000000001", kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" },
+      ],
     });
     expect(seen.at(-1)).toMatchObject({ path: `/${ROOM_ID}`, authorization: "Bearer stc_test-token-0123456789abcdef" });
+  });
+
+  it("reads one thing on the board, by its title or its id: a .md file's text", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    for (const item of ["plan.md", "PLAN.md", "e0000000-0000-0000-0000-000000000002"]) {
+      const result = (await client.callTool({ name: "room_read", arguments: { room: ROOM_ID, item } })) as Text;
+      expect(JSON.parse(result.content[0].text)).toEqual({ id: "e0000000-0000-0000-0000-000000000002", kind: "file", title: "plan.md", type: "text/markdown", size: 9, added_at: "t", text: "# The plan" });
+    }
+    expect(seen.at(-1)).toMatchObject({ path: `/${ROOM_ID}/items/e0000000-0000-0000-0000-000000000002` });
+    const missing = (await client.callTool({ name: "room_read", arguments: { room: ROOM_ID, item: "nothing.md" } })) as Text;
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0].text).toMatch(/Nothing on this board is called nothing\.md/);
+  });
+
+  it("passes an item on to Station's room_read when the session has no seat", async () => {
+    const calls: { name: string; args: unknown }[] = [];
+    const client = await clientFor(homeWith(relay.url), fakeStation(calls));
+    await client.callTool({ name: "room_read", arguments: { room: ROOM_ID, item: "plan.md" } });
+    expect(calls.at(-1)).toEqual({ name: "room_read", args: { room: ROOM_ID, item: "plan.md" } });
+  });
+
+  it("puts text on the board as a .md file, or a link, and asks for one of the two", async () => {
+    const client = await clientFor(homeWith(relay.url));
+    for (const args of [{ title: "x" }, { title: "x", text: "words", href: "https://example.com" }]) {
+      const result = (await client.callTool({ name: "room_item", arguments: { room: ROOM_ID, ...args } })) as Text;
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe("Give text for a .md file, or href for a link: one of the two.");
+    }
   });
 
   it("answers a signed-out computer with the command's own words, as a tool error", async () => {

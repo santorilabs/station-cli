@@ -87,9 +87,18 @@ export interface RoomState {
   };
   participants: Participant[];
   messages: Message[];
-  items: { kind: string; title: string; href: string | null }[];
+  items: { id: string; kind: string; title: string; href: string | null }[];
   you: string | null;
   owner: string | null;
+}
+
+/** One thing on a board read back (GET /:id/items/:item): its text when it
+ * is text, else null and the item's href. */
+export interface ItemRead {
+  item: { id: string; kind: string; title: string; href: string | null; meta: Record<string, unknown>; created_at: string };
+  type: string | null;
+  text: string | null;
+  truncated: boolean;
 }
 
 export interface LiveTicket {

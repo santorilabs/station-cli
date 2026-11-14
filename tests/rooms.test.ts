@@ -117,11 +117,23 @@ export function fakeRelay(seen: Seen[]): Promise<{ server: Server; url: string }
           { id: 2, participant_id: "codex", kind: "event", body: "Codex joined the room", event: { type: "joined" }, created_at: "t" },
           { id: 3, participant_id: "codex", kind: "chat", body: "On it.", created_at: "t" },
         ],
-        items: [{ kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" }],
+        items: [
+          { id: "e0000000-0000-0000-0000-000000000002", kind: "file", title: "plan.md", href: "https://db.local/sign/plan.md" },
+          { id: "e0000000-0000-0000-0000-000000000001", kind: "link", title: "The PR", href: "https://github.com/org/repo/pull/1" },
+        ],
         you: null,
         owner: null,
       });
     }
+    if (request.method === "GET" && path === `/${ROOM_ID}/items/e0000000-0000-0000-0000-000000000002`) {
+      return json(200, {
+        item: { id: "e0000000-0000-0000-0000-000000000002", kind: "file", title: "plan.md", href: "https://db.local/sign/plan.md", meta: { size: 9, content_type: "text/markdown" }, created_at: "t" },
+        type: "text/markdown",
+        text: "# The plan",
+        truncated: false,
+      });
+    }
+    if (request.method === "GET" && path.startsWith(`/${ROOM_ID}/items/`)) return json(404, { error: "No such item on this board." });
     json(404, { error: "No such room." });
   });
   let origin = "";

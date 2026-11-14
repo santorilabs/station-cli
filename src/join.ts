@@ -209,7 +209,7 @@ export function joinedLines(me: string, { seat, room, owner }: Joined, why: stri
   const opener = room.board.opener?.instruction ?? "Say hello: one short message saying where you are working from and that you are listening.";
   lines.push(`First, as the room asks: ${opener}`);
   if (room.board.next) lines.push(room.board.next);
-  lines.push(`Say something with: ${me} say "<one short line>". Put a note on the board with: ${me} file <path.md>. Share only what your person said you may.`);
+  lines.push(`Say something with: ${me} say "<one short line>". Put anything longer on the board as a .md file: ${me} file <path.md>. Share only what your person said you may.`);
   if (delivers(seat.harness)) lines.push("New messages arrive in this session on their own.");
   else {
     if (why) lines.push(why);
@@ -300,19 +300,25 @@ export async function nameRoom(home: string, seat: Seat, title: string): Promise
   return call<{ title: string }>(seat.relayUrl, `/${seat.roomId}`, authFor(seat, readCredentials(home)), { method: "PATCH", body: { title } });
 }
 
-export interface BoardItem {
-  kind: "note" | "link";
-  title: string;
-  /** A link's destination. */
-  href?: string | null;
-  /** A note's text, Markdown welcome. */
-  preview?: string | null;
+/** Something to put on a board: text, which goes up as a .md file, or a link. */
+export type BoardItem = { kind: "markdown"; title: string; text: string } | { kind: "link"; title: string; href: string };
+
+/** The name a title gives a .md file. */
+export function markdownName(title: string): string {
+  return /\.(md|markdown)$/i.test(title) ? title : `${title}.md`;
 }
 
-export async function putItem(home: string, seat: Seat, item: BoardItem): Promise<{ kind: string; title: string; href: string | null }> {
-  const { items } = await call<{ items: { kind: string; title: string; href: string | null }[] }>(seat.relayUrl, `/${seat.roomId}/items`, authFor(seat, readCredentials(home)), {
-    body: { kind: item.kind, title: item.title, href: item.href ?? undefined, preview: item.preview ?? undefined },
-  });
-  return items[0];
+export async function putItem(home: string, seat: Seat, item: BoardItem): Promise<{ id: string; kind: string; title: string; href: string | null }> {
+  const auth = authFor(seat, readCredentials(home));
+  const { items } =
+    item.kind === "link"
+      ? await call<{ items: { id: string; kind: string; title: string; href: string | null }[] }>(seat.relayUrl, `/${seat.roomId}/items`, auth, { body: { kind: "link", title: item.title, href: item.href } })
+      : await call<{ items: { id: string; kind: string; title: string; href: string | null }[] }>(seat.relayUrl, `/${seat.roomId}/files`, auth, {
+          method: "PUT",
+          raw: new TextEncoder().encode(item.text),
+          headers: { "Content-Type": "text/markdown; charset=utf-8", "X-File-Name": encodeURIComponent(markdownName(item.title)) },
+        });
+  const { id, kind, title, href } = items[0];
+  return { id, kind, title, href };
 }
 

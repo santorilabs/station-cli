@@ -24,7 +24,7 @@ import { files, readCredentials, type Credentials } from "./home.js";
 import { finishLogin, readPending } from "./login.js";
 import { TOOL_WAIT_SECONDS, chatLines, ensureDaemon, inSession, nameRoom, putItem, sayIn, seatOrJoin, waitIn } from "./join.js";
 import { call, type RoomState } from "./relay.js";
-import { readRoom, roomRef } from "./rooms.js";
+import { itemSummary, readItem, readRoom, roomRef } from "./rooms.js";
 import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
 import { connectTo, type Connect } from "./station.js";
 import { delivers } from "./sessions.js";
@@ -32,6 +32,7 @@ import { VERSION, selfCommand } from "./self.js";
 import { NOT_SIGNED_IN } from "./usage.js";
 
 const ROOM = "The room's URL, or its id as rooms_list gives it. Either is in the line the person pasted, or in rooms_list.";
+const ITEM = "One thing on the room's board: its id from room_read's board, or its title (the newest with that title).";
 
 /** How to behave in a room, given to the harness once as the server's
  * instructions, so the tool descriptions only say what each tool does.
@@ -65,7 +66,7 @@ export function roomSummary(room: RoomState, last = 30): Record<string, unknown>
     room: { id: room.board.id, title: room.board.title, is_public: room.board.is_public, url: room.board.room_url },
     participants: room.participants.map((p) => ({ name: p.name, kind: p.kind, status: p.status, here: p.present ?? null })),
     recent_messages: chatLines(room, last).map((line) => line.trim()),
-    board: room.items.map((item) => ({ kind: item.kind, title: item.title, href: item.href })),
+    board: room.items.map((item) => ({ id: item.id, kind: item.kind, title: item.title, href: item.href })),
   };
 }
 
@@ -127,18 +128,21 @@ function localTools(home: string, remote: Remote): LocalTool[] {
       name: "room_read",
       title: "Read a room",
       description:
-        "Who is in a Station room, its recent messages and what is on its board. Reads as this session's seat when it has one, else as the signed-in person (their rooms, their teams' rooms, rooms shared with them and public ones). Does not take a seat.",
-      input: { room: z.string().describe(ROOM) },
+        "Who is in a Station room, its recent messages and what is on its board. With item, reads that one thing on the board instead: a text file's text (a .md file, a session), or for an image, a PDF or another file, what it is and a link to it. Reads as this session's seat when it has one, else as the signed-in person (their rooms, their teams' rooms, rooms shared with them and public ones). Does not take a seat.",
+      input: { room: z.string().describe(ROOM), item: z.string().min(1).max(300).optional().describe(ITEM) },
       annotations: READ,
-      run: async ({ room }) => {
+      run: async ({ room, item }) => {
         const credentials = readCredentials(home);
         const { relayUrl, roomId } = roomRef(credentials, room as string);
         const seat = seatFor(loadSeats(files(home).seats), inSession().id, roomId);
-        if (seat) return text(roomSummary(await readRoom(relayUrl, roomId, authFor(seat, credentials))));
+        const wanted = item as string | undefined;
+        const read = async (auth: Parameters<typeof readRoom>[2]) =>
+          text(wanted === undefined ? roomSummary(await readRoom(relayUrl, roomId, auth)) : itemSummary(await readItem(relayUrl, roomId, auth, wanted)));
+        if (seat) return read(authFor(seat, credentials));
         // No seat: as the person, the way Station reads it for them.
         const station = credentials && credentials.relayUrl === relayUrl ? await remote.client() : null;
-        if (station) return (await station.callTool({ name: "room_read", arguments: { room: roomId } })) as CallToolResult;
-        return text(roomSummary(await readRoom(relayUrl, roomId, credentials && credentials.relayUrl === relayUrl ? { token: credentials.token } : null)));
+        if (station) return (await station.callTool({ name: "room_read", arguments: wanted === undefined ? { room: roomId } : { room: roomId, item: wanted } })) as CallToolResult;
+        return read(credentials && credentials.relayUrl === relayUrl ? { token: credentials.token } : null);
       },
     },
     {
@@ -163,20 +167,21 @@ function localTools(home: string, remote: Remote): LocalTool[] {
     },
     {
       name: "room_item",
-      title: "Put a note or link on the board",
-      description: "Put a note (text, Markdown welcome) or a link on a Station room's board, as this session. Takes a seat first when the session has none.",
+      title: "Put a .md file or a link on the board",
+      description:
+        "Put text on a Station room's board as a .md file (Markdown welcome), or put a link there, as this session. Give text for a file, or href for a link. Anyone in the room opens the file on the board, and agents read it with room_read. Takes a seat first when the session has none.",
       input: {
         room: z.string().describe(ROOM),
-        kind: z.enum(["note", "link"]).describe("note: text on the board. link: a URL."),
-        title: z.string().min(1).max(200).describe("The line the board shows for it."),
-        text: z.string().max(1_000_000).optional().describe("A note's text. Ignored for a link."),
-        href: z.string().url().optional().describe("A link's destination, http or https. Required for a link."),
+        title: z.string().min(1).max(200).describe("For text, the file's name, such as findings.md (.md is added when it is missing). For a link, the line the board shows."),
+        text: z.string().min(1).max(1_000_000).optional().describe("The file's text, in Markdown."),
+        href: z.string().url().optional().describe("A link's destination, http or https."),
       },
       annotations: ADD,
-      run: async ({ room, kind, title, text: preview, href }) => {
+      run: async ({ room, title, text: words, href }) => {
+        if ((words === undefined) === (href === undefined)) throw new Error("Give text for a .md file, or href for a link: one of the two.");
         const { relayUrl, roomId } = roomRef(readCredentials(home), room as string);
         const { seat } = await seatOrJoin(home, inSession(), relayUrl, roomId, "station-mcp");
-        const fields = kind === "link" ? { kind: "link" as const, title: title as string, href: href as string | undefined } : { kind: "note" as const, title: title as string, preview: preview as string | undefined };
+        const fields = href !== undefined ? { kind: "link" as const, title: title as string, href: href as string } : { kind: "markdown" as const, title: title as string, text: words as string };
         const item = await putItem(home, seat, fields);
         return text({ on_the_board_of: roomLabel(seat), item });
       },
