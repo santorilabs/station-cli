@@ -24,6 +24,8 @@ export const files = (home: string) => ({
   seats: join(home, "seats.json"),
   socket: socketPath(home),
   log: join(home, "daemon.log"),
+  /** The tools Station listed last, for a session that starts while it cannot be reached (mcp.ts). */
+  tools: join(home, "tools.json"),
   /** A `station login` under way (login.ts). */
   login: join(home, "login.json"),
   /** This install's own id (installId). */

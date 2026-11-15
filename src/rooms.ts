@@ -5,7 +5,7 @@
 // never disagree.
 import { DEFAULT_RELAY, DEFAULT_WEB, readCredentials, type Credentials } from "./home.js";
 import { waitingAt } from "./login.js";
-import { call, parseRoomUrl, type Auth, type ItemRead, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, type Auth, type RoomState } from "./relay.js";
 import { connectTo, useTool, type Connect } from "./station.js";
 import { NOT_SIGNED_IN, Usage } from "./usage.js";
 
@@ -118,29 +118,4 @@ export function roomRef(credentials: Credentials | null, room: string): { relayU
 
 export async function readRoom(relayUrl: string, roomId: string, auth: Auth | null): Promise<RoomState> {
   return call<RoomState>(relayUrl, `/${roomId}`, auth);
-}
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** One thing on a room's board, by its id or its title (the newest with
- * that title: several copies of one file may be there). */
-export async function readItem(relayUrl: string, roomId: string, auth: Auth | null, wanted: string): Promise<ItemRead> {
-  const key = wanted.trim();
-  let id = key;
-  if (!UUID.test(key)) {
-    const { items } = await readRoom(relayUrl, roomId, auth);
-    const found = items.find((item) => item.title === key) ?? items.find((item) => item.title.toLowerCase() === key.toLowerCase());
-    if (!found) throw new Error(items.length ? `Nothing on this board is called ${wanted}. room_read lists what is there.` : "This board is empty.");
-    id = found.id;
-  }
-  return call<ItemRead>(relayUrl, `/${roomId}/items/${id}`, auth);
-}
-
-/** A board item as a tool reads it back: its text, or where to get it. */
-export function itemSummary(read: ItemRead): Record<string, unknown> {
-  const { item } = read;
-  const about = { id: item.id, kind: item.kind, title: item.title, type: read.type, size: item.meta.size ?? null, added_at: item.created_at };
-  if (read.text !== null) return { ...about, text: read.text, ...(read.truncated ? { truncated: true, note: "The text is cut here; the whole file is at href.", href: item.href } : {}) };
-  if (item.kind === "link") return { ...about, href: item.href };
-  return { ...about, href: item.href, note: "Not text. href is a link to the file, good for an hour." };
 }
