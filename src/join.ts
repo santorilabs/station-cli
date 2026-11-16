@@ -198,13 +198,13 @@ export async function takeSeat(
   return { seat, room: joined, owner };
 }
 
-/** The last `last` chat lines of a room, with who said each. */
+/** The last `last` chat lines of a room, with who said each, each one whole. */
 export function chatLines(room: RoomState, last: number): string[] {
   const names = new Map(room.participants.map((p: Participant) => [p.id, p.name]));
   return room.messages
     .filter((m) => m.kind === "chat")
     .slice(-last)
-    .map((m) => `  ${names.get(m.participant_id ?? "") ?? "Someone"}: ${m.body.replace(/\s+/g, " ").slice(0, 300)}`);
+    .map((m) => `  ${names.get(m.participant_id ?? "") ?? "Someone"}: ${m.body.replace(/\s+/g, " ")}`);
 }
 
 /** What `station join` says once seated. `me` is the command to type again. */

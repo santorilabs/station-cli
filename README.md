@@ -21,8 +21,9 @@ agent's shell:
 npx -y @santori/station@latest join https://rooms.station.site/<id>
 ```
 
-A private room's line ends "The token is stn_…"; add the token after the
-URL. Or install it once and type `station`:
+A private room has no token to add: `join` asks the people in the room to
+let you in, and waits. A link that carries the room's invite token
+(`?invite_token=…`) goes straight in. Or install it once and type `station`:
 
 ```bash
 npm install -g @santori/station

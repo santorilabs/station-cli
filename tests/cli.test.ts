@@ -201,6 +201,16 @@ describe("command-line flags", () => {
     expect(flag("web")).toBe("http://localhost:5181");
     expect(flags(["say", "hi", "--room"]).flag("room")).toBe("true");
   });
+
+  it("reads --help after a command, and an empty --invite= as no invite", () => {
+    expect(flags(["--help"]).flag("help")).toBe("true");
+    expect(flags(["--no-browser"]).flag("help")).toBeUndefined();
+    // The join steps pass --invite="$INVITE" with nothing in it for a link without a token.
+    const { rest, flag } = flags(["https://rooms.station.site/abc", "--invite=", "--name", "Codex"]);
+    expect(rest).toEqual(["https://rooms.station.site/abc"]);
+    expect(flag("invite") || null).toBeNull();
+    expect(flag("name")).toBe("Codex");
+  });
 });
 
 describe("signing in and finding rooms", () => {

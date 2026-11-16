@@ -121,6 +121,13 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
   });
 
+  it("shows each recent message whole after joining", () => {
+    const long = `Start ${"word ".repeat(200)}end of the message.`;
+    const messages = [{ id: 1, kind: "chat", participant_id: participants[0].id, body: long }];
+    const lines = joinedLines("station", { seat: seat(), room: { participants, messages, items: [], board: { title: "Login fix" } } as never, owner: null });
+    expect(lines.join("\n")).toContain("end of the message.");
+  });
+
   it("passes on what the room says comes after the opener, when it says so", () => {
     const told = (board: object) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board } as never, owner: null });
     expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");

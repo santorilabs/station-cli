@@ -97,6 +97,12 @@ const TYPES: Record<string, string> = {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
   const { rest: args, flag } = flags(rawArgs);
+  // --help after a command prints the help and does nothing else: it used
+  // to be dropped, so `station login --help` started a login.
+  if (command !== "login-helper" && flag("help") !== undefined) {
+    console.log(HELP);
+    return 0;
+  }
   const mode = command === "mcp" || command === "daemon" ? command : "cli";
   setCaller({ mode, command: mode === "cli" ? (command ?? null) : null });
   const home = stationHome();
