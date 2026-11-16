@@ -8,9 +8,13 @@
 //
 // - It passes each call on as the session's seat in the room the call
 //   names (its `room` argument), when the session has one there, else as
-//   the signed-in person, else as nobody.
+//   the signed-in person, else as nobody. A call that names a worker (its
+//   `as` argument, for several agents in one session such as subagents)
+//   goes as that worker's own seat, as STATION_SESSION does for the
+//   station commands.
 // - A tool whose listing asks for it (_meta "station/seat": "take", which
-//   room_wait has) gets a seat first when the session has none: the seat is
+//   room_wait has) gets a seat first when the session has none, named by
+//   the call's `name` argument when it has one: the seat is
 //   kept on this computer and the daemon holds it, which in Claude Code and
 //   Codex puts the room's messages into the session.
 // - An answer that says how far the session has read (_meta
@@ -31,7 +35,7 @@ import { ensureDaemon, inSession, takeSeat } from "./join.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
 import { authFor, loadSeats, seatFor, type Seat } from "./seats.js";
-import { delivers, type AgentSession } from "./sessions.js";
+import { delivers, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, selfCommand } from "./self.js";
 
 /** What the agent is told when Station gave no rules of its own: it could
@@ -55,6 +59,11 @@ export const postToAgent: AgentPost = async (relayUrl, headers, method, params) 
   if (!response.ok || !body || error) throw new Error(error ?? `Station said ${response.status}.`);
   return body.result;
 };
+
+/** What every request to Station says about this CLI: how to run it on
+ * this computer, and that it gives a worker named with `as` its own seat
+ * (the relay offers `as` only then; 0.7.0 and before ignored it). */
+const ours = (): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1" });
 
 function failed(error: unknown): CallToolResult {
   return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true };
@@ -81,15 +90,17 @@ async function settled(home: string): Promise<Credentials | null> {
  * calls, a seat taken for it, and the daemon told how far it read. Tests
  * give their own. */
 export interface Computer {
-  /** The calling session; throws, saying why, when it cannot hold a seat. */
-  session(): AgentSession;
-  takeSeat(home: string, session: AgentSession, url: string): Promise<Seat>;
+  /** The calling session, or the named worker's; throws, saying why, when
+   * it cannot hold a seat. */
+  session(worker: string | null): AgentSession;
+  /** `name`: what the room calls the seat, when the call gave one. */
+  takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat>;
   read(home: string, seat: Seat, after: number): Promise<void>;
 }
 
 export const thisComputer: Computer = {
   session: inSession,
-  takeSeat: async (home, session, url) => (await takeSeat(home, session, url, { client: "station-mcp" })).seat,
+  takeSeat: async (home, session, url, name) => (await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined })).seat,
   read: async (home, seat, after) => {
     await ensureDaemon(home);
     await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after });
@@ -111,7 +122,7 @@ export async function instructionsFrom(home: string, post: AgentPost = postToAge
   const credentials = await settled(home);
   const relayUrl = relayOf(credentials);
   try {
-    const result = (await post(relayUrl, { ...asPerson(credentials, relayUrl), "X-Station-Command": selfCommand() }, "initialize", {
+    const result = (await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours() }, "initialize", {
       protocolVersion: LATEST_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: { name: "station-cli", version: VERSION },
@@ -134,7 +145,7 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
     const relayUrl = relayOf(credentials);
     let tools: Tool[];
     try {
-      tools = ((await post(relayUrl, { ...asPerson(credentials, relayUrl), "X-Station-Command": selfCommand() }, "tools/list", {})) as { tools: Tool[] }).tools;
+      tools = ((await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours() }, "tools/list", {})) as { tools: Tool[] }).tools;
       writeFileSync(files(home).tools, JSON.stringify(tools), { mode: 0o600 });
     } catch {
       // Station could not be reached: the tools it gave last time.
@@ -160,9 +171,11 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
           // Not a room this computer can read; the tool says what is wrong with it.
         }
       }
+      // A worker's name, else the one this process was started with.
+      const worker = workerName(args.as) ?? workerName(process.env.STATION_SESSION);
       let caller: AgentSession | null = null;
       try {
-        caller = computer.session();
+        caller = computer.session(worker);
       } catch {
         // Not a session that can hold a seat: the call goes as the person.
       }
@@ -170,10 +183,12 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
       let joined = false;
       if (!seat && roomId && known.get(name)?._meta?.["station/seat"] === "take") {
         // Says why when this is not an agent's session that can hold a seat.
-        seat = await computer.takeSeat(home, caller ?? computer.session(), `${relayUrl}/${roomId}`);
+        // The seat's name, when the call gives one (room_wait's `name`), as station join --name.
+        const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
+        seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}`, name);
         joined = true;
       }
-      const headers: Record<string, string> = { "X-Station-Command": selfCommand() };
+      const headers: Record<string, string> = ours();
       if (seat) {
         const auth = authFor(seat, credentials);
         relayUrl = seat.relayUrl;

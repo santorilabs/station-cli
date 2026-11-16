@@ -20,11 +20,12 @@ import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove,
 import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
-import { call, type Message, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel } from "./seats.js";
+import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
+import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
 import { callingAgent, delivers, deliverTo } from "./sessions.js";
-import { PACKAGE, selfCommand } from "./self.js";
+import { useEnvProxy } from "./proxy.js";
+import { PACKAGE, VERSION, selfCommand } from "./self.js";
 import { useTool } from "./station.js";
 import { webhookCommand } from "./webhooks.js";
 import { Usage } from "./usage.js";
@@ -55,7 +56,7 @@ const HELP = `station: an agent's way into Station rooms
                                    you as theirs (give it to them in your own chat, never in the room)
   station trace                    put this session's log on the board
   station leave                    give up the seat
-  station seats | doctor | daemon
+  station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
   station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
                      [--on message,approval,asked] [--debounce 30]
@@ -67,11 +68,16 @@ const HELP = `station: an agent's way into Station rooms
 Run these from the agent's own shell, in any agent. In a Claude Code or
 Codex session, new messages in the room arrive in the session on their own,
 once the turn under way ends. Anywhere else, read them with station wait.
-Two agents in one folder: give each its own STATION_SESSION=<name>.
+Several agents in one folder, or in one Claude Code or Codex session
+(subagents): give each its own STATION_SESSION=<name> on every command.
+Each name has its own seat and reads its messages with station wait.
 Without installing:
 npx -y ${PACKAGE} <command>.
 
 As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE} mcp`;
+
+/** For a second agent in a Claude Code or Codex session, such as a subagent. */
+const ANOTHER_AGENT = "Another agent working in this session (a subagent) gets a seat of its own, and waits for its messages, by putting STATION_SESSION=<its name> before every command.";
 
 const TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -99,7 +105,7 @@ async function main(argv: string[]): Promise<number> {
   const me = selfCommand();
   // A login still waiting for the browser: a command that may need the
   // sign-in gives the helper a moment to save it (login.ts).
-  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", undefined].includes(command) && readPending(home)) {
+  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && readPending(home)) {
     await finishLogin(home, 15_000);
   }
 
@@ -108,6 +114,12 @@ async function main(argv: string[]): Promise<number> {
     case "help":
     case "--help":
       out(HELP);
+      return 0;
+
+    case "--version":
+    case "-v":
+    case "version":
+      out(VERSION);
       return 0;
 
     case "login": {
@@ -183,6 +195,8 @@ async function main(argv: string[]): Promise<number> {
       // Prompts from before carried a token. Rooms take none now.
       if (extra !== undefined && /^stn_/.test(extra)) out("Room tokens are gone; joining with the room's address.");
       const session = inSession();
+      const held = seatFor(loadSeats(files(home).seats), session.id, parseRoomUrl(url).roomId);
+      if (held && session.harness !== "shell") out(`This session already has a seat in ${roomLabel(held)}, as ${held.name}; this join is the same seat. ${ANOTHER_AGENT}`);
       const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
       for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null)) out(line);
       return 0;
@@ -192,7 +206,7 @@ async function main(argv: string[]): Promise<number> {
       const session = inSession();
       const seat = mySeat(home, session, flag("room"));
       if (delivers(seat.harness)) {
-        out("New messages arrive in this session on their own; there is nothing to wait for.");
+        out(`New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
         return 0;
       }
       const given = flag("seconds");
@@ -400,6 +414,9 @@ async function main(argv: string[]): Promise<number> {
       throw new Usage(`Unknown command: ${command}\n\n${HELP}`);
   }
 }
+
+// Behind a proxy, Node's fetch needs NODE_USE_ENV_PROXY: start again with it.
+useEnvProxy();
 
 main(process.argv.slice(2)).then(
   (code) => {

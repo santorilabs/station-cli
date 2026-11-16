@@ -63,21 +63,32 @@ function seatIn(room: string, over: Partial<Seat> = {}): Seat {
 /** This computer: the calling session, the seats it took, where it read to. */
 function fakeComputer(home: string, session: AgentSession | null = SESSION) {
   const taken: string[] = [];
+  const names: (string | null)[] = [];
   const reads: number[] = [];
   const computer: Computer = {
-    session: () => {
+    // A named worker is its own session, which Station does not deliver to.
+    session: (worker) => {
+      if (worker) return { harness: "shell", id: `worker-${worker}`, cwd: "/work/login", name: worker, why: null };
       if (!session) throw new Error("Run this inside an agent's session.");
       return session;
     },
-    takeSeat: async (_home, _session, url) => {
+    takeSeat: async (_home, session, url, name) => {
       taken.push(url);
-      const seat = seatIn(ROOM_ID, { after: 3 });
-      writeFileSync(join(home, "seats.json"), JSON.stringify([seat]));
+      names.push(name);
+      const seat = seatIn(ROOM_ID, { after: 3, harness: session.harness, sessionId: session.id, participantId: `p-${session.id}`, roomToken: `sk_${session.id}` });
+      const path = join(home, "seats.json");
+      let seats: Seat[] = [];
+      try {
+        seats = JSON.parse(readFileSync(path, "utf8")) as Seat[];
+      } catch {
+        // None yet.
+      }
+      writeFileSync(path, JSON.stringify([...seats, seat]));
       return seat;
     },
     read: async (_home, _seat, after) => void reads.push(after),
   };
-  return { computer, taken, reads };
+  return { computer, taken, reads, names };
 }
 
 async function clientFor(home: string, post: AgentPost, computer: Computer, instructions: string | null = null): Promise<Client> {
@@ -144,6 +155,8 @@ describe("station mcp", () => {
     await client.callTool({ name: "room_read", arguments: { room: `${RELAY}/${ROOM_ID}` } });
     expect(station.sent.at(-1)!.headers).toEqual({
       "X-Station-Command": expect.any(String),
+      // This CLI gives a worker named with `as` its own seat, so Station offers `as`.
+      "X-Station-Workers": "1",
       Authorization: "Bearer sk_seat-key",
       "X-Participant": "p-seat",
       "X-Station-After": "7",
@@ -158,18 +171,44 @@ describe("station mcp", () => {
   it("takes a seat first for a tool Station marks, says so, and moves the seat's place as Station answers", async () => {
     const home = homeWith(RELAY);
     const station = fakeStation(TOOLS, (name) => ({ content: [{ type: "text", text: `${name} done` }], _meta: { "station/after": 12 } }));
-    const { computer, taken, reads } = fakeComputer(home, { ...SESSION, harness: "shell" } as AgentSession);
+    const { computer, taken, reads, names } = fakeComputer(home, { ...SESSION, harness: "shell" } as AgentSession);
     const client = await clientFor(home, station.post, computer);
     await client.listTools();
-    const result = (await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } })) as Text;
+    const result = (await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID, name: " Devin " } })) as Text;
+    // Named as the call says, as station join --name.
+    expect(names).toEqual(["Devin"]);
     expect(result.content[0].text).toBe("room_wait done");
     expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
-    expect(station.sent.at(-1)!.headers).toMatchObject({ Authorization: "Bearer sk_seat-key", "X-Participant": "p-seat", "X-Station-After": "3", "X-Station-Joined": "1" });
+    expect(station.sent.at(-1)!.headers).toMatchObject({ Authorization: "Bearer sk_s1", "X-Participant": "p-s1", "X-Station-After": "3", "X-Station-Joined": "1" });
     expect(reads).toEqual([12]);
     // The next call has the seat: no second one.
     await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
     expect(taken).toHaveLength(1);
     expect(station.sent.at(-1)!.headers["X-Station-Joined"]).toBeUndefined();
+  });
+
+  it("gives each worker named with `as` its own seat, which waits: several agents in one Claude Code session (subagents)", async () => {
+    const home = homeWith(RELAY);
+    writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID)]));
+    const station = fakeStation(TOOLS);
+    const { computer, taken } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    await client.listTools();
+    // The session's own seat: delivered by the daemon.
+    await client.callTool({ name: "room_say", arguments: { room: ROOM_ID, text: "from the lead" } });
+    expect(station.sent.at(-1)!.headers).toMatchObject({ "X-Participant": "p-seat", "X-Station-Delivered": "1" });
+    // A worker with no seat yet: room_say goes as nobody's seat, not the lead's.
+    await client.callTool({ name: "room_say", arguments: { room: ROOM_ID, text: "from B", as: "B" } });
+    expect(station.sent.at(-1)!.headers["X-Participant"]).toBeUndefined();
+    // room_wait takes B a seat of its own, and B's calls go as it, with nothing delivered for it.
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID, as: "B" } });
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID, as: "B" } });
+    const sent = station.sent.at(-1)!;
+    expect(sent.headers).toMatchObject({ Authorization: "Bearer sk_worker-B", "X-Participant": "p-worker-B" });
+    expect(sent.headers["X-Station-Delivered"]).toBeUndefined();
+    // The arguments reach Station as they were given.
+    expect(sent.params).toEqual({ name: "room_wait", arguments: { room: ROOM_ID, as: "B" } });
   });
 
   it("says why when a tool needs a seat and this is not a session that can hold one", async () => {

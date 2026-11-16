@@ -13,7 +13,7 @@ import { askedFrame, askedIn, decisionFrame, decisionsFor, frame } from "./frame
 import { files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
-import { HARNESS_NAMES, callingAgent, delivers, shellSession, type AgentSession } from "./sessions.js";
+import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, newer, selfCommand } from "./self.js";
 import { Usage } from "./usage.js";
 
@@ -22,7 +22,17 @@ import { Usage } from "./usage.js";
  * room messages into the session, so the agent reads them with `station
  * wait`, and `why` says what kept a Claude Code or Codex session from
  * taking them, when one was there. */
-export function inSession(): AgentSession {
+export function inSession(worker: string | null = workerName(process.env.STATION_SESSION)): AgentSession {
+  // A named worker has its own seat, even in a Claude Code or Codex
+  // session: Station puts messages into the session, not into one of the
+  // agents working in it (subagents), so the worker reads its own with
+  // station wait.
+  if (worker) {
+    // Within the session it works in, when there is one: another session's
+    // worker of the same name is another seat.
+    const parent = callingAgent();
+    return shellSession(installId(stationHome()), { STATION_SESSION: worker }, process.cwd(), null, parent ? `${parent.harness}:${parent.id}` : null);
+  }
   const session = callingAgent();
   if (!session) {
     const codex = whyNoThread(codexHome());

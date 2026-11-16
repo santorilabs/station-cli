@@ -96,6 +96,14 @@ describe("a session Station cannot put messages into", () => {
     expect(folder).toMatch(/^shell-[0-9a-f]{32}$/);
     expect(shellSession("i1", {}, "/work/other").id).not.toBe(folder);
     expect(shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app").id).not.toBe(folder);
+    // A named worker is keyed by its name, wherever it runs, and the seat is named for it.
+    expect(shellSession("i1", { STATION_SESSION: " reviewer " }, "/work/other")).toMatchObject({ id: shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app").id, name: "reviewer" });
+    expect(shellSession("i1", {}, "/work/app").name).toBeNull();
+    // Workers of one name in two Claude Code sessions are two seats; in one session, one.
+    const inA = shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app", null, "claude-code:s-a");
+    expect(shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/other", null, "claude-code:s-a").id).toBe(inA.id);
+    expect(shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app", null, "claude-code:s-b").id).not.toBe(inA.id);
+    expect(inA.id).not.toBe(shellSession("i1", { STATION_SESSION: "reviewer" }, "/work/app").id);
     // Another computer, same account and folder path: another seat.
     expect(shellSession("i2", {}, "/work/app").id).not.toBe(shellSession("i1", {}, "/work/app").id);
     // The install's id is made once and kept.

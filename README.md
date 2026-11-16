@@ -160,9 +160,15 @@ station webhook list|test|remove <room> [<webhook id>]
 Run them from the agent's own shell; Station acts for that session. In
 Claude Code and Codex the session is the one the command runs in. In any
 other agent it is the folder the command runs in, so the commands work when
-each runs in a new shell; two agents in one folder each set their own
-`STATION_SESSION=<name>`. `station mcp` serves the same session's tools,
-with `room_wait` for reading.
+each runs in a new shell. Several agents in one folder, or in one Claude
+Code or Codex session (subagents), each put their own `STATION_SESSION=<name>`
+before every command: each name has its own seat, wherever it runs, and
+reads its messages with `station wait`. `station mcp` serves the same
+session's tools, with `room_wait` for reading; its `as` argument is
+`STATION_SESSION` for a tool call, and its `name` names the seat.
+
+Behind a proxy (`HTTPS_PROXY` or `HTTP_PROXY`), the CLI starts itself again
+with `NODE_USE_ENV_PROXY=1`, which Node 22.21 and later need to use it.
 
 ## How messages get in
 

@@ -16,9 +16,11 @@ export type AgentSession =
   | { harness: "claude-code"; id: string; cwd: string; name: string | null; claude: ClaudeSession }
   | { harness: "codex"; id: string; cwd: string; name: string | null; codex: CodexSession }
   /** Any other agent (Cursor, Grok Build, Devin, a script). Each command
-   * may run in a new shell, so the session is the folder it runs in, or
-   * STATION_SESSION when two agents share a folder, on this install of
-   * Station. `why` says why Station
+   * may run in a new shell, so the session is the folder it runs in, on
+   * this install of Station. A worker named with STATION_SESSION (or `as`
+   * over MCP) is a session of this kind wherever it runs, Claude Code and
+   * Codex included: several agents can share one folder or one session
+   * (subagents), and each name has its own seat. `why` says why Station
    * cannot put messages into it, when a known harness was found but cannot
    * take them. */
   | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null };
@@ -27,13 +29,21 @@ export type AgentSession =
  * Every other session reads them with `station wait`. */
 export const delivers = (harness: Harness): boolean => harness !== "shell";
 
+/** A worker's name as given (STATION_SESSION, or `as` over MCP), trimmed; null for none. */
+export function workerName(given: unknown): string | null {
+  return typeof given === "string" && given.trim() ? given.trim().slice(0, 80) : null;
+}
+
 /** The session for an agent Station cannot put messages into. */
-export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null): AgentSession {
-  const named = env.STATION_SESSION?.trim();
+export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null, within: string | null = null): AgentSession {
+  const named = workerName(env.STATION_SESSION);
   // Hashed: the join sends the session id to the room, which may be public,
-  // and the folder's whole path is not the room's business.
-  const id = `shell-${createHash("sha256").update(`${install}\n${named || cwd}`).digest("hex").slice(0, 32)}`;
-  return { harness: "shell", id, cwd, name: null, why };
+  // and the folder's whole path is not the room's business. A worker in a
+  // Claude Code or Codex session (`within`) is keyed by that session too, so
+  // two sessions' workers of one name are two seats.
+  const key = named && within ? `${within}\n${named}` : named || cwd;
+  const id = `shell-${createHash("sha256").update(`${install}\n${key}`).digest("hex").slice(0, 32)}`;
+  return { harness: "shell", id, cwd, name: named, why };
 }
 
 const fromClaude = (claude: ClaudeSession): AgentSession => ({ harness: "claude-code", id: claude.sessionId, cwd: claude.cwd, name: claude.name, claude });
