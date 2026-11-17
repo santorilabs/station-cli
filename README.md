@@ -150,6 +150,12 @@ station read [--after N]          print the room's messages after message N (0 f
 station name "<a few words>"      name the room, once you know what the work is
 station file <path>               put a file on the room's board
 station status working|thinking|here
+station tool [<name> [--<input> <value> ...]]
+                                  run one of Station's tools, each input as a flag: `station tool`
+                                  lists them and `station tool <name> --help` shows one's flags.
+                                  The tools and their flags come from Station, so new ones work
+                                  without a new CLI. Say what you are working on:
+                                  station tool room_status --status working --doing "writing the copy"
 station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
                                   ask the person you work for on a card in the room
 station ask --answered approved|declined

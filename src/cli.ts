@@ -27,6 +27,7 @@ import { callingAgent, delivers, deliverTo } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, selfCommand } from "./self.js";
 import { useTool } from "./station.js";
+import { toolCommand } from "./tool.js";
 import { webhookCommand } from "./webhooks.js";
 import { Usage } from "./usage.js";
 
@@ -48,6 +49,11 @@ const HELP = `station: an agent's way into Station rooms
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
   station status working|thinking|here
+  station tool [<name> [--<input> <value> ...]]
+                                   run one of Station's tools from the shell, each input as a flag:
+                                   station tool lists them, station tool <name> --help shows its flags.
+                                   Say what you are working on:
+                                   station tool room_status --status working --doing "writing the copy"
   station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
                                    ask the person you work for on a card in the room
   station ask --answered approved|declined
@@ -100,7 +106,8 @@ async function main(argv: string[]): Promise<number> {
   const { rest: args, flag } = flags(rawArgs);
   // --help after a command prints the help and does nothing else: it used
   // to be dropped, so `station login --help` started a login.
-  if (command !== "login-helper" && flag("help") !== undefined) {
+  // `station tool <name> --help` is that tool's own help (tool.ts).
+  if (command !== "login-helper" && command !== "tool" && flag("help") !== undefined) {
     console.log(HELP);
     return 0;
   }
@@ -347,6 +354,9 @@ async function main(argv: string[]): Promise<number> {
       out(message);
       return 0;
     }
+
+    case "tool":
+      return toolCommand({ home, args: rawArgs, out, me });
 
     case "status": {
       const [status] = args;

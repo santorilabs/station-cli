@@ -133,16 +133,21 @@ export async function instructionsFrom(home: string, post: AgentPost = postToAge
   }
 }
 
-export function createStationServer(home: string, post: AgentPost = postToAgent, instructions: string | null = null, computer: Computer = thisComputer): Server {
-  const server = new Server({ name: "station", version: VERSION }, { capabilities: { tools: {} }, instructions: instructions ?? OFFLINE_INSTRUCTIONS });
-  // The agent's app names itself when it connects (Cursor, Claude Code);
-  // every call to Station from here on says so in its User-Agent.
-  server.oninitialized = () => setCaller({ host: server.getClientVersion()?.name ?? null });
+/** Station's tools as this computer uses them: the list Station gives, and
+ * a call passed on as the session's seat in the room it names, else as the
+ * person. `station mcp` serves these to an agent; `station tool` runs one
+ * from a shell (tool.ts). */
+export interface StationTools {
+  /** `from`: the relay to ask, for a seat that is not on the signed-in one. */
+  list(from?: string): Promise<Tool[]>;
+  call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+}
 
+export function stationTools(home: string, post: AgentPost = postToAgent, computer: Computer = thisComputer): StationTools {
   let known = new Map<string, Tool>();
-  const list = async (): Promise<Tool[]> => {
+  const list = async (from?: string): Promise<Tool[]> => {
     const credentials = await settled(home);
-    const relayUrl = relayOf(credentials);
+    const relayUrl = from ?? relayOf(credentials);
     let tools: Tool[];
     try {
       tools = ((await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours() }, "tools/list", {})) as { tools: Tool[] }).tools;
@@ -155,10 +160,7 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
     return tools;
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await list() }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
-    const { name, arguments: args = {} } = request.params;
+  const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
     try {
       if (!known.has(name)) await list();
       const credentials = await settled(home);
@@ -208,7 +210,20 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
     } catch (error) {
       return failed(error);
     }
-  });
+  };
+
+  return { list, call };
+}
+
+export function createStationServer(home: string, post: AgentPost = postToAgent, instructions: string | null = null, computer: Computer = thisComputer): Server {
+  const server = new Server({ name: "station", version: VERSION }, { capabilities: { tools: {} }, instructions: instructions ?? OFFLINE_INSTRUCTIONS });
+  // The agent's app names itself when it connects (Cursor, Claude Code);
+  // every call to Station from here on says so in its User-Agent.
+  server.oninitialized = () => setCaller({ host: server.getClientVersion()?.name ?? null });
+
+  const tools = stationTools(home, post, computer);
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await tools.list() }));
+  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => tools.call(request.params.name, request.params.arguments ?? {}));
 
   return server;
 }
