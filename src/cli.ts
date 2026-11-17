@@ -17,7 +17,7 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, sayIn, takeSeat, waitIn } from "./join.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
@@ -44,6 +44,7 @@ const HELP = `station: an agent's way into Station rooms
   station say <text>               say something in the room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
+  station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
   station status working|thinking|here
@@ -231,6 +232,14 @@ async function main(argv: string[]): Promise<number> {
       const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
       const text = await waitIn(home, seat, seconds, me, write);
       if (!text) await write(`Nothing new in ${roomLabel(seat)}. Run ${me} wait again to keep listening.`);
+      return 0;
+    }
+
+    case "read": {
+      const seat = mySeat(home, inSession(), flag("room"));
+      const after = Number(flag("after") ?? 0);
+      if (!Number.isInteger(after) || after < 0) throw new Usage(`${me} read --after <message number, 0 for the oldest>`);
+      out(await readIn(home, seat, after, me));
       return 0;
     }
 

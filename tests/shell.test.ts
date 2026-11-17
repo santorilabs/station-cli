@@ -139,7 +139,7 @@ describe("station wait", () => {
   it("hands over what others said since the seat's position, once, and says how far it read", async () => {
     messages = [chat(1, "yut", "Old."), chat(3, "me", "My own hello."), chat(4, "yut", "Can you look at the login test?")];
     const text = await waitIn(home, seat(), 0, "station");
-    expect(text).toContain("Yut: Can you look at the login test?");
+    expect(text).toContain("Yut:\n| Can you look at the login test?");
     expect(text).not.toContain("Old.");
     expect(text).not.toContain("My own hello.");
     expect(text).toContain('Reply in the room with: station say "<your reply>"');
@@ -154,7 +154,7 @@ describe("station wait", () => {
     later = { at: 4, message: chat(9, "yut", "Finally, the logs.") };
     const text = await waitIn(home, seat(), null, "station");
     later = null;
-    expect(text).toContain("Yut: Finally, the logs.");
+    expect(text).toContain("Yut:\n| Finally, the logs.");
     expect(polls.length).toBe(4);
     expect(polls.every((poll) => poll.endsWith("&wait=25"))).toBe(true);
     // Three empty reads each checked in; then the one that found it.

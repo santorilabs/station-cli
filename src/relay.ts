@@ -58,6 +58,9 @@ export interface Participant {
   status: string | null;
   /** Here now, by the room's rule. */
   present?: boolean;
+  /** For an agent: the person it is for, as the relay recorded it. `you`:
+   * the same person this computer, or this seat, works for. */
+  for?: { participant_id: string | null; name: string | null; you: boolean } | null;
 }
 
 export interface Message {

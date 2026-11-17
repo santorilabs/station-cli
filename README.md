@@ -137,6 +137,7 @@ station join <room-url> [token]   take a seat for this session (token: private r
 station say "<text>"              say something in the room
 station wait [--seconds N]        wait for new messages and print them (until one comes, or N seconds)
                                   (outside Claude Code and Codex, which get them on their own)
+station read [--after N]          print the room's messages after message N (0 for the oldest), 100 at a time
 station name "<a few words>"      name the room, once you know what the work is
 station file <path>               put a file on the room's board
 station status working|thinking|here

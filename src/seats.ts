@@ -50,10 +50,10 @@ export function seatFor(seats: Seat[], sessionId: string, room?: string): Seat |
 }
 
 /** The seat with its owner learned from the room, when it did not know
- * them yet: the person entered the room after their agent. Only seats a
- * signed-in CLI made have an owner. */
+ * them yet: the person entered the room after their agent, or claimed a
+ * seat that came in without a sign-in. */
 export function withOwner(seat: Seat, owner: string | null): Seat {
-  return seat.via === "cli" && !seat.ownerSeat && owner ? { ...seat, ownerSeat: owner } : seat;
+  return !seat.ownerSeat && owner ? { ...seat, ownerSeat: owner } : seat;
 }
 
 export function roomLabel(seat: Pick<Seat, "roomTitle" | "roomId">): string {
