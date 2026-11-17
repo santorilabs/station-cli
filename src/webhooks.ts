@@ -58,14 +58,46 @@ export async function readSecret(prompt: string, input: NodeJS.ReadStream = proc
     for await (const chunk of input) text += chunk;
     return text.trim();
   }
-  output.write(prompt);
   const rl = createInterface({ input, output, terminal: true });
-  // Show nothing of what is typed.
-  (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput = () => {};
-  const value = await new Promise<string>((resolve) => rl.question("", resolve));
+  // readline clears the line before it draws the question, so the question
+  // goes through readline too. After that, nothing typed is shown.
+  let muted = false;
+  (rl as unknown as { _writeToOutput: (s: string) => void })._writeToOutput = (s) => {
+    if (!muted) output.write(s);
+  };
+  const answer = new Promise<string>((resolve) => rl.question(prompt, resolve));
+  muted = true;
+  const value = await answer;
   rl.close();
   output.write("\n");
   return value.trim();
+}
+
+interface TestResult {
+  sent: boolean;
+  status: number | null;
+  error: string | null;
+}
+
+/** What `webhook add` says after its test send: whether it works, and if not,
+ * why, in the person's terms. */
+export function addResult(webhook: Pick<Webhook, "id" | "agent" | "url" | "on" | "debounce_seconds" | "wakes_per_day">, result: TestResult): string[] {
+  const host = new URL(webhook.url).host;
+  if (result.sent) {
+    const debounce = webhook.debounce_seconds ? `, ${webhook.debounce_seconds}s after the first new message` : "";
+    return [
+      `It works: ${host} accepted a test (${result.status}).`,
+      `Webhook ${webhook.id} for "${webhook.agent}": Station posts there on ${webhook.on.join(", ")}${debounce}, at most ${webhook.wakes_per_day} times a day.`,
+    ];
+  }
+  if (result.status === 401 || result.status === 403) {
+    return [
+      `It did not work: ${host} refused the key (${result.status}). Nothing was saved.`,
+      `Run the command again with the right key. For a Grok Bot routine, type Bearer, a space, then the routine's key.`,
+    ];
+  }
+  const why = result.status ? `${host} answered ${result.status}.` : result.error ?? `nothing reached ${host}.`;
+  return [`It did not work: ${why} Nothing was saved.`, `Fix that, then run the command again.`];
 }
 
 export function webhookLines(hooks: Webhook[]): string[] {
@@ -99,7 +131,7 @@ ${me} webhook remove <room> <webhook id>`;
     const headerName = flag("header-name");
     let header: { name: string; value: string } | undefined;
     if (headerName) {
-      const value = await readSecret(`Value for the ${headerName} header (the receiver's key; not shown): `);
+      const value = await readSecret(`${headerName} header value, hidden as you type: `);
       if (!value) throw new Usage(`No value given for ${headerName}.`);
       header = { name: headerName, value };
     }
@@ -108,9 +140,12 @@ ${me} webhook remove <room> <webhook id>`;
     const { webhook } = await call<{ webhook: Webhook }>(relayUrl, base, auth, {
       body: { participant: agent.id, url, header, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
     });
-    out(`Webhook ${webhook.id} for "${webhook.agent}": Station posts to ${webhook.url} on ${webhook.on.join(", ")}${webhook.debounce_seconds ? `, ${webhook.debounce_seconds}s after the first new message` : ""}, at most ${webhook.wakes_per_day} times a day.`);
-    out(`Try it: ${me} webhook test ${roomId} ${webhook.id}`);
-    return 0;
+    // Send the test now, so the person learns here whether the key works. A
+    // webhook the receiver refuses is removed: it would only fail on every wake.
+    const result = await call<TestResult>(relayUrl, `${base}/${webhook.id}/test`, auth, { body: {} });
+    if (!result.sent) await call(relayUrl, `${base}/${webhook.id}`, auth, { method: "DELETE" });
+    for (const line of addResult(webhook, result)) out(line);
+    return result.sent ? 0 : 1;
   }
   if (sub === "list") {
     const { webhooks } = await call<{ webhooks: Webhook[] }>(relayUrl, base, auth);
@@ -119,7 +154,7 @@ ${me} webhook remove <room> <webhook id>`;
   }
   if (!id) throw new Usage(usage);
   if (sub === "test") {
-    const result = await call<{ sent: boolean; status: number | null; error: string | null }>(relayUrl, `${base}/${id}/test`, auth, { body: {} });
+    const result = await call<TestResult>(relayUrl, `${base}/${id}/test`, auth, { body: {} });
     out(result.sent ? `Sent a test; the receiver answered ${result.status}.` : `The test did not land: ${result.error}`);
     return result.sent ? 0 : 1;
   }

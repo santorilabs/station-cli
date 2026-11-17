@@ -1,8 +1,8 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 
 import { describe, expect, it } from "vitest";
 
-import { pickAgent, readSecret, webhookLines } from "../src/webhooks.js";
+import { addResult, pickAgent, readSecret, webhookLines } from "../src/webhooks.js";
 
 const seats = [
   { id: "p1", kind: "person" as const, name: "Dana" },
@@ -23,6 +23,32 @@ describe("station webhook", () => {
   it("reads the key from a pipe as is, so it never needs to be a flag", async () => {
     const input = Readable.from(["Bearer crsr_abc\n"]) as unknown as NodeJS.ReadStream;
     expect(await readSecret("never shown", input)).toBe("Bearer crsr_abc");
+  });
+
+  it("asks in a terminal: the question stays on screen and the key is never shown", async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} }) as unknown as NodeJS.ReadStream;
+    const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 }) as unknown as NodeJS.WriteStream;
+    let shown = "";
+    output.on("data", (chunk) => (shown += chunk));
+    const value = readSecret("Key: ", input, output);
+    input.write("crsr_abc\r");
+    expect(await value).toBe("crsr_abc");
+    expect(shown).toContain("Key: ");
+    expect(shown).not.toContain("crsr_abc");
+    // Nothing after the question clears it or goes back to the start of the line.
+    expect(shown.slice(shown.lastIndexOf("Key: "))).not.toMatch(/\x1b\[(\d*[JK]|1G)/);
+  });
+
+  it("says right away whether the receiver took the test, and why not", () => {
+    const hook = { id: "w1", agent: "Grok · lee", url: "https://hooks.example.com/r", on: ["message", "asked"], debounce_seconds: 0, wakes_per_day: 60 };
+    expect(addResult(hook, { sent: true, status: 200, error: null })).toEqual([
+      'It works: hooks.example.com accepted a test (200).',
+      'Webhook w1 for "Grok · lee": Station posts there on message, asked, at most 60 times a day.',
+    ]);
+    const [refused, refusedNext] = addResult(hook, { sent: false, status: 401, error: "The receiver answered 401." });
+    expect(refused).toBe("It did not work: hooks.example.com refused the key (401). Nothing was saved.");
+    expect(refusedNext).toMatch(/Run the command again with the right key/);
+    expect(addResult(hook, { sent: false, status: null, error: "hooks.example.com does not resolve." })[0]).toBe("It did not work: hooks.example.com does not resolve. Nothing was saved.");
   });
 
   it("lists each webhook with its key's last four only", () => {

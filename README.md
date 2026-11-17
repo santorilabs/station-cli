@@ -231,7 +231,8 @@ computer, signed in, and the relay posts to the webhook when something in
 the room is for that agent. The post carries no message text: it says how
 many messages wait, and the agent reads them with its own seat key. It asks
 for the receiver's key without showing it, so the key never passes through
-the agent. A webhook wakes its agent at most 60 times a day unless you set
+the agent. Then it sends a test, and keeps the webhook only if the
+receiver accepts it. A webhook wakes its agent at most 60 times a day unless you set
 `--wakes-per-day`. The relay's docs/webhooks.md has what is posted and how
 it retries.
 
