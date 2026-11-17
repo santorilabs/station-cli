@@ -18,7 +18,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
-import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
+import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
@@ -32,7 +32,7 @@ import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
 
-  station login [--signup] [--no-browser] [--wait]
+  station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code>
                                    sign this computer in through the website: prints the link and
                                    exits (in a terminal it waits); --signup makes a free account first
   station logout | whoami
@@ -134,13 +134,29 @@ async function main(argv: string[]): Promise<number> {
       const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
       const signUp = flag("signup") === "true";
       const before = readCredentials(home)?.token;
-      const { url } = await startLogin(home, relayUrl, webUrl, signUp);
-      if (flag("no-browser") !== "true") openBrowser(url);
+      // The code the person brought back from the website (login.ts).
+      const given = flag("code");
+      if (given !== undefined) {
+        await giveCode(home, given, me);
+        const credentials = await finishLogin(home, 30_000);
+        if (!credentials || credentials.token === before) throw new Error(`That code did not sign this computer in. Run ${me} login again.`);
+        out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`);
+        return 0;
+      }
+      // The person's browser may be on another computer than this one.
+      const remote = flag("remote") === undefined ? elsewhere() : flag("remote") === "true";
+      const { url } = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote);
+      if (!remote && flag("no-browser") !== "true") openBrowser(url);
       out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${url}`);
+      if (remote) {
+        out(`The link works for ten minutes. Post it to the person you work for. Their browser is not on this computer. ${codeStep(me, true)}`);
+        return 0;
+      }
       // A terminal waits and says who signed in; an agent's shell moves on.
       const wait = flag("wait") === "true" || (flag("wait") === undefined && Boolean(process.stdout.isTTY));
       if (!wait) {
         out(`The link works for ten minutes. Post it to the person you work for. Once they click Connect, run your next ${me} command; it picks up the sign-in.`);
+        out(codeStep(me, false));
         return 0;
       }
       const credentials = await finishLogin(home, LISTEN_MS + 5_000);
@@ -166,8 +182,8 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "whoami": {
-      const credentials = readCredentials(home);
-      if (!credentials) throw new Usage("Not signed in. Run station login.");
+      // A sign-in still waiting for the person says so, and what to do next.
+      const credentials = readCredentials(home) ?? signedIn(home);
       const me = await useTool<{ name: string }>(credentials, "me_read");
       out(`${me.name} (${credentials.relayUrl})`);
       return 0;

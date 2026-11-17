@@ -16,6 +16,14 @@
 // moment for the helper (`finishLogin`). The secret sits in
 // ~/.station/login.json, readable only by this user, until the helper is
 // done with it.
+//
+// An agent on another computer than the person's browser (a cloud agent, a
+// container, a machine reached over ssh) cannot be reached at 127.0.0.1:
+// the browser would look on the person's own computer. There the link
+// carries no port, the website shows the person the code after Connect
+// instead, they give it to the agent, and `station login --code` hands it
+// to the helper. The code is still useless without the secret here. A
+// wrong code is refused and the helper keeps waiting, up to MAX_TRIES.
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { openSync } from "node:fs";
@@ -36,11 +44,29 @@ export function challengeOf(verifier: string): string {
   return createHash("sha256").update(verifier, "utf8").digest("base64url");
 }
 
-export function loginUrl(webUrl: string, port: number, state: string, challenge: string, label: string, signUp = false): string {
-  const params = new URLSearchParams({ port: String(port), state, challenge, host: label });
+/** Whether the person's browser is likely on another computer than this
+ * one: reached over ssh, or a Linux with no screen (a container, a cloud
+ * agent). A wrong guess still signs in, with `station login --code`. */
+export function elsewhere(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): boolean {
+  if (env.SSH_CONNECTION || env.SSH_TTY) return true;
+  return platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+/** The link the person opens. With no port, the website shows them the
+ * code to give the agent instead of sending the browser to 127.0.0.1. */
+export function loginUrl(webUrl: string, port: number | null, state: string, challenge: string, label: string, signUp = false): string {
+  const params = new URLSearchParams(port === null ? { challenge, host: label } : { port: String(port), state, challenge, host: label });
   const connect = `/cli/login?${params}`;
   // Someone with no account yet: the sign-up page, which comes back here.
   return signUp ? `${webUrl}/signup?next=${encodeURIComponent(connect)}` : `${webUrl}${connect}`;
+}
+
+/** The computer's name on the page ("Connect the Station CLI on <label>?").
+ * Elsewhere it is often a container's random id, which the person cannot
+ * place, so the page says it is another computer than theirs. */
+export function loginLabel(host: string, remote: boolean): string {
+  const name = host.replace(/\.local$/, "");
+  return remote ? `another computer (${name})` : name;
 }
 
 /** A sign-in under way: what the helper needs, and what it reports. */
@@ -52,8 +78,11 @@ export interface PendingLogin {
   label: string;
   signUp: boolean;
   startedAt: number;
+  /** The person's browser is on another computer: they bring the code back by hand. */
+  remote?: boolean;
   /** Set by the helper once it listens. */
   pid?: number;
+  port?: number;
   url?: string;
   /** Set by the helper when the sign-in failed. */
   error?: string;
@@ -82,46 +111,76 @@ export function openBrowser(url: string): void {
 const page = (title: string, body: string) =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;max-width:420px;margin:120px auto;color:#141516"><h2 style="font-weight:500">${title}</h2><p style="color:#5c5f62">${body}</p></body>`;
 
-/** Listens on 127.0.0.1 for the website to send the browser back with a code. */
-function awaitCode(state: string, waitMs: number): Promise<{ port: number; code: Promise<string> }> {
+/** How many codes the helper tries before the login ends. */
+export const MAX_TRIES = 5;
+
+/** Listens on 127.0.0.1 for the code: the website sends the browser here
+ * with it, or `station login --code` brings it. Each code goes to `trade`.
+ * A refused code is answered with why, and the helper keeps listening for
+ * the right one, up to MAX_TRIES. `--code` asks for JSON; a browser gets a
+ * page. */
+function listen(state: string, waitMs: number, trade: (code: string) => Promise<void>): Promise<{ port: number; done: Promise<void> }> {
   return new Promise((resolveStart, rejectStart) => {
-    let settle: { resolve: (code: string) => void; reject: (error: Error) => void };
-    const code = new Promise<string>((resolve, reject) => {
+    let settle: { resolve: () => void; reject: (error: Error) => void };
+    const done = new Promise<void>((resolve, reject) => {
       settle = { resolve, reject };
     });
+    let tries = 0;
+    let queue = Promise.resolve();
+    const end = (error?: Error) => {
+      server.close();
+      clearTimeout(timer);
+      if (error) settle.reject(error);
+      else settle.resolve();
+    };
     const server = createServer((request, response) => {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (url.pathname !== "/callback") {
         response.writeHead(404).end();
         return;
       }
-      const ok = url.searchParams.get("state") === state && url.searchParams.get("code");
-      response.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8" });
-      response.end(
-        ok
-          ? page("Station CLI connected", "You can close this tab and go back to your agent.")
-          : page("That did not work", "Run station login again."),
-      );
-      server.close();
-      clearTimeout(timer);
-      if (ok) settle.resolve(url.searchParams.get("code")!);
-      else settle.reject(new Error("The website sent back something Station did not ask for. Run station login again."));
+      const json = (request.headers.accept ?? "").includes("application/json");
+      const answer = (error: string | null, forBrowser: string) => {
+        response.writeHead(error ? 400 : 200, { "Content-Type": json ? "application/json" : "text/html; charset=utf-8" });
+        if (json) response.end(JSON.stringify(error ? { error } : { ok: true }));
+        else response.end(error ? page("That did not work", forBrowser) : page("Station CLI connected", "You can close this tab and go back to your agent."));
+      };
+      const code = url.searchParams.get("code");
+      if (url.searchParams.get("state") !== state || !code) {
+        const error = "The website sent back something Station did not ask for. Run station login again.";
+        answer(error, "Run station login again.");
+        end(new Error(error));
+        return;
+      }
+      // One code at a time, in the order they came.
+      queue = queue.then(async () => {
+        try {
+          await trade(code);
+          answer(null, "");
+          end();
+        } catch (failed) {
+          tries += 1;
+          const why = failed instanceof Error ? failed.message : String(failed);
+          if (tries < MAX_TRIES) return answer(why, "Open the sign-in link again and click Connect.");
+          const last = `${why.split(/(?<=\.) /)[0]} That was the last try for this sign-in: run station login again.`;
+          answer(last, "Run station login again.");
+          end(new Error(last));
+        }
+      });
     });
-    const timer = setTimeout(() => {
-      server.close();
-      settle.reject(new Error("Nobody finished signing in within ten minutes. Run station login again."));
-    }, waitMs);
+    const timer = setTimeout(() => end(new Error("Nobody finished signing in within ten minutes. Run station login again.")), waitMs);
     server.on("error", rejectStart);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") return rejectStart(new Error("Could not listen for the website's answer."));
-      resolveStart({ port: address.port, code });
+      resolveStart({ port: address.port, done });
     });
   });
 }
 
-/** The helper: listens, then trades the code for a token and saves it.
- * `station login-helper` runs it in its own process; tests call it here. */
+/** The helper: listens, then trades each code it gets for a token and
+ * saves it. `station login-helper` runs it in its own process; tests call
+ * it here. */
 export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void> {
   const pending = readPending(home);
   if (!pending) return;
@@ -130,14 +189,11 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
   const report = (more: Partial<PendingLogin>) => {
     if (mine()) writeJson(files(home).login, { ...readPending(home), ...more });
   };
-  try {
-    const { port, code } = await awaitCode(pending.state, waitMs);
-    report({ pid: process.pid, url: loginUrl(pending.webUrl, port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp) });
-    const granted = await code;
+  const trade = async (code: string) => {
     // Logged out, or a newer login, since this one started: save nothing.
     if (!mine()) return;
     const answer = await call<{ token: string; user_id: string; name: string }>(pending.relayUrl, "/cli/token", null, {
-      body: { code: granted, verifier: pending.verifier },
+      body: { code, verifier: pending.verifier },
     });
     // Station's own site is not saved, so a sign-in follows DEFAULT_WEB when the domain moves.
     const site = pending.webUrl === DEFAULT_WEB ? {} : { webUrl: pending.webUrl };
@@ -145,6 +201,11 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
     if (!mine()) return;
     writeJson(files(home).credentials, credentials);
     remove(files(home).login);
+  };
+  try {
+    const { port, done } = await listen(pending.state, waitMs, trade);
+    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, pending.remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp) });
+    await done;
   } catch (error) {
     report({ error: error instanceof Error ? error.message : String(error) });
   }
@@ -157,6 +218,7 @@ export async function startLogin(
   webUrl: string,
   signUp: boolean,
   launch: (home: string) => void = spawnHelper,
+  remote = false,
 ): Promise<PendingLogin & { url: string }> {
   // A newer login replaces one still listening.
   const before = readPending(home);
@@ -166,13 +228,15 @@ export async function startLogin(
     webUrl,
     verifier: newVerifier(),
     state: randomBytes(16).toString("base64url"),
-    label: hostname().replace(/\.local$/, ""),
+    label: loginLabel(hostname(), remote),
     signUp,
     startedAt: Date.now(),
+    ...(remote ? { remote } : {}),
   };
   writeJson(files(home).login, pending);
   launch(home);
-  for (let i = 0; i < 100; i++) {
+  // Up to 20 seconds: a new container's first run takes more than 5 to start the helper.
+  for (let i = 0; i < 400; i++) {
     const now = readPending(home);
     if (now?.verifier !== pending.verifier) break;
     if (now.url) return now as PendingLogin & { url: string };
@@ -206,7 +270,8 @@ export async function finishLogin(home: string, waitMs: number): Promise<Credent
     if (!pending) return readCredentials(home);
     if (pending.error) {
       remove(files(home).login);
-      throw new Error(`The sign-in did not finish: ${pending.error}`);
+      // The helper's own words are a whole sentence already.
+      throw new Error(pending.error);
     }
     if (!alive(pending.pid)) {
       // The helper is gone without a word: the login is over.
@@ -216,6 +281,40 @@ export async function finishLogin(home: string, waitMs: number): Promise<Credent
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+}
+
+/** The code in what the person gave: the code itself, or the address
+ * their browser ended on (http://127.0.0.1:<port>/callback?code=...). */
+export function codeIn(given: string): string | null {
+  const text = given.trim();
+  const code = /[?&]code=([^&#\s]+)/.exec(text)?.[1] ?? text;
+  return /^[A-Za-z0-9_-]{16,64}$/.test(code) ? code : null;
+}
+
+/** `station login --code`: hands the helper the code the person brought
+ * back from the website. The helper trades it, as if the browser had come. */
+export async function giveCode(home: string, given: string, command = "station"): Promise<void> {
+  const pending = readPending(home);
+  if (!pending || pending.error || !pending.port || !alive(pending.pid)) throw new Error(`No sign-in is waiting for a code here (a link works for ten minutes). Run ${command} login again.`);
+  const code = codeIn(given);
+  if (!code) throw new Error("That is not a Station sign-in code. Give the code from the page, or the whole address the browser ended on.");
+  const response = await fetch(`http://127.0.0.1:${pending.port}/callback?${new URLSearchParams({ code, state: pending.state })}`, {
+    headers: { Accept: "application/json" },
+  });
+  // A refused code: the helper says why and, unless that was the last try, keeps waiting.
+  if (!response.ok) throw new Error(((await response.json().catch(() => ({}))) as { error?: string }).error ?? `That code did not sign this computer in. Run ${command} login again.`);
+}
+
+/** What the agent does with the code, while a login waits for it. */
+export function codeStep(command: string, remote: boolean): string {
+  return remote
+    ? `After Connect the page shows them a code. Ask them to send it to you. It works for five minutes, so run this as soon as it arrives: ${command} login --code=<the code>`
+    : `If their browser ends on a page at 127.0.0.1 that cannot be reached, their browser is on another computer. Ask them for that page's whole address. It works for five minutes, so run this as soon as it arrives: ${command} login --code='<that address>'`;
+}
+
+/** Whether the login under way is one where the person brings a code back. */
+export function waitingForCode(home: string): boolean {
+  return Boolean(waitingAt(home) && readPending(home)?.remote);
 }
 
 /** Stops a login under way: `station logout`, so a Connect clicked later

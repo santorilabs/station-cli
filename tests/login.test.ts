@@ -6,15 +6,20 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { cancelLogin, finishLogin, readPending, runHelper, startLogin, waitingAt } from "../src/login.js";
+import { MAX_TRIES, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
+import { signedIn } from "../src/rooms.js";
 
 let relay: Server;
 let relayUrl = "";
 
 beforeAll(async () => {
-  relay = createServer((request, response) => {
-    response.writeHead(request.url === "/cli/token" ? 200 : 404, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ token: "stc_test-token-0123456789abcdef", user_id: "u1", name: "Albert" }));
+  // Refuses a code that starts with "bad", as the relay refuses one it never made.
+  relay = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const refused = request.url === "/cli/token" && String(JSON.parse(body || "{}").code).startsWith("bad");
+    response.writeHead(refused ? 400 : request.url === "/cli/token" ? 200 : 404, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(refused ? { error: "That code is not right. Check it with the person and try again." } : { token: "stc_test-token-0123456789abcdef", user_id: "u1", name: "Albert" }));
   });
   await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve));
   relayUrl = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
@@ -26,11 +31,18 @@ const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
 
 /** Starts a login with the helper in this process, the way `station login`
  * starts it in its own. */
-async function start(dir: string, webUrl: string, signUp = false) {
+async function start(dir: string, webUrl: string, signUp = false, remote = false) {
   let helper: Promise<void> = Promise.resolve();
-  const started = await startLogin(dir, relayUrl, webUrl, signUp, (h) => {
-    helper = runHelper(h, 5_000);
-  });
+  const started = await startLogin(
+    dir,
+    relayUrl,
+    webUrl,
+    signUp,
+    (h) => {
+      helper = runHelper(h, 5_000);
+    },
+    remote,
+  );
   return { started, helper: () => helper };
 }
 
@@ -85,7 +97,8 @@ describe("login", () => {
     const link = new URL(started.url);
     await fetch(`http://127.0.0.1:${link.searchParams.get("port")}/callback?state=wrong&code=c1`);
     await helper();
-    await expect(finishLogin(dir, 100)).rejects.toThrow("did not ask for");
+    // One sentence, the helper's own: not wrapped in a second one.
+    await expect(finishLogin(dir, 100)).rejects.toThrow(/^The website sent back something Station did not ask for\. Run station login again\.$/);
     expect(readPending(dir)).toBeNull();
     expect(await finishLogin(dir, 100)).toBeNull();
   });
@@ -109,5 +122,96 @@ describe("login", () => {
     await helper();
     expect(readCredentials(dir)).toBeNull();
     expect(readPending(dir)).toBeNull();
+  });
+
+  it("guesses the person's browser is on another computer over ssh or on a Linux with no screen", () => {
+    expect(elsewhere({}, "darwin")).toBe(false);
+    expect(elsewhere({ DISPLAY: ":0" }, "linux")).toBe(false);
+    expect(elsewhere({ WAYLAND_DISPLAY: "wayland-0" }, "linux")).toBe(false);
+    expect(elsewhere({}, "linux")).toBe(true);
+    expect(elsewhere({ SSH_CONNECTION: "10.0.0.1 1 10.0.0.2 22" }, "darwin")).toBe(true);
+  });
+
+  it("gives an agent on another computer a link with no port, and signs in with the code the person brings back", async () => {
+    const dir = home();
+    const { started, helper } = await start(dir, DEFAULT_WEB, false, true);
+    const link = new URL(started.url);
+    // No 127.0.0.1 for the website to send the browser to: it shows the code instead.
+    expect(link.searchParams.get("port")).toBeNull();
+    expect(link.searchParams.get("state")).toBeNull();
+    expect(link.searchParams.get("challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(waitingForCode(dir)).toBe(true);
+    expect(readCredentials(dir)).toBeNull();
+    await giveCode(dir, "c1c1c1c1c1c1c1c1c1c1c1c1");
+    await helper();
+    expect(readCredentials(dir)!.name).toBe("Albert");
+    expect(readPending(dir)).toBeNull();
+  });
+
+  it("takes the address a browser ended on when 127.0.0.1 was another computer", async () => {
+    const dir = home();
+    const { started, helper } = await start(dir, DEFAULT_WEB);
+    const back = new URL(started.url).searchParams;
+    expect(waitingForCode(dir)).toBe(false);
+    await giveCode(dir, `http://127.0.0.1:${back.get("port")}/callback?code=heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG&state=${back.get("state")}`);
+    await helper();
+    expect(readCredentials(dir)!.name).toBe("Albert");
+  });
+
+  it("reads the code from what the person gave, and refuses what is not one", async () => {
+    expect(codeIn(" heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG\n")).toBe("heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    expect(codeIn("http://127.0.0.1:33497/callback?code=heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG&state=MDeRLrVXKjs4Pt6W0hm9Iw")).toBe("heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    expect(codeIn("approved")).toBeNull();
+    const dir = home();
+    // No login under way: nothing to hand a code to.
+    await expect(giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG")).rejects.toThrow(/Run station login again/);
+    const { helper } = await start(dir, DEFAULT_WEB, false, true);
+    await expect(giveCode(dir, "approved")).rejects.toThrow(/not a Station sign-in code/);
+    // The login is still waiting: the right code finishes it.
+    await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    await helper();
+    expect(readCredentials(dir)!.name).toBe("Albert");
+  });
+
+  it("refuses a wrong code and keeps waiting for the right one", async () => {
+    const dir = home();
+    const { helper } = await start(dir, DEFAULT_WEB, false, true);
+    await expect(giveCode(dir, "bad0000000000000000000000000000")).rejects.toThrow(/^That code is not right\. Check it with the person and try again\.$/);
+    expect(waitingForCode(dir)).toBe(true);
+    await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    await helper();
+    expect(readCredentials(dir)!.name).toBe("Albert");
+  });
+
+  it("ends the login after a few wrong codes", async () => {
+    const dir = home();
+    const { helper } = await start(dir, DEFAULT_WEB, false, true);
+    for (let i = 1; i < MAX_TRIES; i++) await expect(giveCode(dir, `bad${i}000000000000000000000000000`)).rejects.toThrow(/not right/);
+    await expect(giveCode(dir, "bad9000000000000000000000000000")).rejects.toThrow(/^That code is not right\. That was the last try for this sign-in: run station login again\.$/);
+    await helper();
+    await expect(giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG")).rejects.toThrow(/No sign-in is waiting/);
+    expect(readCredentials(dir)).toBeNull();
+  });
+
+  it("tells an agent waiting on a login how to use the code, and that it lasts five minutes", async () => {
+    expect(codeStep("station", true)).toContain("five minutes");
+    expect(codeStep("station", false)).toContain("five minutes");
+    const local = home();
+    writeJson(files(local).credentials, { relayUrl, token: "stc_old", userId: "u0", name: "Someone else" });
+    const first = await start(local, DEFAULT_WEB);
+    // A failed 127.0.0.1 page still signs in with its address: whoami says so.
+    expect(() => signedIn(local)).toThrow(/station login --code='<that address>'/);
+    await connect(first.started.url);
+    await first.helper();
+    const remote = home();
+    const second = await start(remote, DEFAULT_WEB, false, true);
+    expect(() => signedIn(remote)).toThrow(/station login --code=<the code>/);
+    await giveCode(remote, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    await second.helper();
+  });
+
+  it("names a computer the person cannot recognize as another computer", () => {
+    expect(loginLabel("Alberts-MacBook.local", false)).toBe("Alberts-MacBook");
+    expect(loginLabel("2b9d67d015d1", true)).toBe("another computer (2b9d67d015d1)");
   });
 });
