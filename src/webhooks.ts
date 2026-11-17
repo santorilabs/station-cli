@@ -19,6 +19,8 @@ export interface Webhook {
   header: { name: string; value: string } | null;
   on: string[];
   debounce_seconds: number;
+  wakes_per_day?: number;
+  wakes_today?: number;
   last_status: number | null;
   last_error: string | null;
   last_sent_at: string | null;
@@ -69,16 +71,17 @@ export async function readSecret(prompt: string, input: NodeJS.ReadStream = proc
 export function webhookLines(hooks: Webhook[]): string[] {
   if (!hooks.length) return ["No webhooks in this room."];
   return hooks.map((h) => {
-    const last = h.last_error ? `last try failed: ${h.last_error}` : h.last_sent_at ? `last sent ${h.last_sent_at} (${h.last_status})` : "nothing sent yet";
+    const last = h.last_error ? (h.last_error.startsWith("Not woken") ? h.last_error : `last try failed: ${h.last_error}`) : h.last_sent_at ? `last sent ${h.last_sent_at} (${h.last_status})` : "nothing sent yet";
     const header = h.header ? `, header ${h.header.name}: ${h.header.value}` : "";
     const debounce = h.debounce_seconds ? `, debounce ${h.debounce_seconds}s` : "";
-    return `${h.id}  ${h.agent ?? h.participant_id} → ${h.url}  on ${h.on.join(",")}${debounce}${header}; ${last}`;
+    const wakes = h.wakes_per_day ? `, ${h.wakes_today ?? 0} of ${h.wakes_per_day} wakes today` : "";
+    return `${h.id}  ${h.agent ?? h.participant_id} → ${h.url}  on ${h.on.join(",")}${debounce}${wakes}${header}; ${last}`;
   });
 }
 
 export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: string) => string | undefined, out: (line: string) => void, me: string): Promise<number> {
   const [sub, room, id] = args;
-  const usage = `${me} webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization] [--on message,approval,asked] [--debounce 30]
+  const usage = `${me} webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
 ${me} webhook list <room>
 ${me} webhook test <room> <webhook id>
 ${me} webhook remove <room> <webhook id>`;
@@ -101,10 +104,11 @@ ${me} webhook remove <room> <webhook id>`;
       header = { name: headerName, value };
     }
     const debounce = flag("debounce");
+    const wakes = flag("wakes-per-day");
     const { webhook } = await call<{ webhook: Webhook }>(relayUrl, base, auth, {
-      body: { participant: agent.id, url, header, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")) },
+      body: { participant: agent.id, url, header, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
     });
-    out(`Webhook ${webhook.id} for "${webhook.agent}": Station posts to ${webhook.url} on ${webhook.on.join(", ")}${webhook.debounce_seconds ? `, ${webhook.debounce_seconds}s after the first new message` : ""}.`);
+    out(`Webhook ${webhook.id} for "${webhook.agent}": Station posts to ${webhook.url} on ${webhook.on.join(", ")}${webhook.debounce_seconds ? `, ${webhook.debounce_seconds}s after the first new message` : ""}, at most ${webhook.wakes_per_day} times a day.`);
     out(`Try it: ${me} webhook test ${roomId} ${webhook.id}`);
     return 0;
   }

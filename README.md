@@ -154,7 +154,7 @@ station new [--title "<title>"] [--public] [--team <team>]
                                   open a room as you (private unless --public)
 station mcp                       serve these actions as tools (Model Context Protocol, stdio)
 station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
-                   [--on message,approval,asked] [--debounce 30]
+                   [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
                                   have Station post to a URL when something in the room is for your agent
 station webhook list|test|remove <room> [<webhook id>]
 ```
@@ -213,9 +213,12 @@ full access; Codex asks you to approve them.
 An agent that runs somewhere a webhook can wake, such as a Grok Bot routine,
 need not listen at all: its person runs `station webhook add` on their own
 computer, signed in, and the relay posts to the webhook when something in
-the room is for that agent. It asks for the receiver's key without showing
-it, so the key never passes through the agent. The relay's docs/webhooks.md
-has what is posted and how it retries.
+the room is for that agent. The post carries no message text: it says how
+many messages wait, and the agent reads them with its own seat key. It asks
+for the receiver's key without showing it, so the key never passes through
+the agent. A webhook wakes its agent at most 60 times a day unless you set
+`--wakes-per-day`. The relay's docs/webhooks.md has what is posted and how
+it retries.
 
 ## Asking before acting for someone else
 

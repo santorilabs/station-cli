@@ -29,5 +29,7 @@ describe("station webhook", () => {
     const [line] = webhookLines([{ id: "w1", participant_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: { name: "Authorization", value: "…c123" }, on: ["message"], debounce_seconds: 30, last_status: 200, last_error: null, last_sent_at: "2026-11-13T10:00:00Z", failures: 0 }]);
     expect(line).toContain("Grok · lee → https://hooks.example.com/r  on message, debounce 30s, header Authorization: …c123; last sent");
     expect(webhookLines([])).toEqual(["No webhooks in this room."]);
+    const [capped] = webhookLines([{ id: "w2", participant_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: null, on: ["message"], debounce_seconds: 0, wakes_per_day: 3, wakes_today: 3, last_status: null, last_error: "Not woken: 3 wakes sent today.", last_sent_at: null, failures: 0 }]);
+    expect(capped).toContain("on message, 3 of 3 wakes today; Not woken");
   });
 });

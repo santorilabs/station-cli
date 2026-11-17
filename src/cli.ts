@@ -60,7 +60,7 @@ const HELP = `station: an agent's way into Station rooms
   station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
   station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
-                     [--on message,approval,asked] [--debounce 30]
+                     [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
                                    have Station post to a URL when something in the room is for your
                                    agent: how a hosted agent such as a Grok Bot routine is woken.
                                    Run it yourself, signed in: it asks for the receiver's key.
