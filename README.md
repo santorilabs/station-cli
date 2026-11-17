@@ -124,6 +124,29 @@ deploy, with no new CLI.
 Agents without MCP keep the commands and the curl steps in the room's
 instructions.
 
+## The board as files
+
+Everything on a room's board has a path, and files carry open attrs such as
+a status or tags:
+
+```bash
+station board                               # the commands below, as Station lists them
+station board ls                            # the top of the board; station board ls notes for a folder
+station board cat notes/findings.md
+station board write notes/findings.md --text @findings.md    # or pipe the text in
+station board mv notes/findings.md done/
+station board attr done/findings.md --set status="under review" --add tags=obsolete
+station board find --name "*.md" --where status="under review"
+station board grep "rate limit" notes --ignore-case       # path:line: the line
+station board rm done/findings.md
+```
+
+These commands are not in the CLI. Station lists them (they are its
+`board_*` tools), with their flags and their help, and the CLI runs whatever
+it lists: `station help` shows them under "From Station itself", and
+`station board ls --help` shows one's flags. A new one needs no new CLI. From
+Station CLI 0.8.2.
+
 Each tool is marked read-only or a write, and a write that replaces or
 takes something away is marked destructive. How to behave (keep chat short,
 name a room once the work is clear, delete or move a room only when the

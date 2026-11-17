@@ -19,9 +19,10 @@ import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, openBrowser, readPending, runHelper, startLogin } from "./login.js";
-import { serveMcp } from "./mcp.js";
+import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
+import { serveMcp, stationTools } from "./mcp.js";
 import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel, seatFor } from "./seats.js";
+import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
 import { callingAgent, delivers, deliverTo } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
@@ -101,14 +102,29 @@ const TYPES: Record<string, string> = {
   ".csv": "text/csv",
 };
 
+/** The commands this CLI has of its own. Any other word is looked up in
+ * the commands Station defines (commands.ts). */
+const OWN = ["login", "login-helper", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "join", "wait", "read", "say", "name", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
+
+/** The help, with the commands Station defines as it last listed them
+ * (asked for now when this computer has never had the list). */
+async function help(home: string, me: string): Promise<string> {
+  const kept = cachedTools(home);
+  const tools = kept.length ? kept : await stationTools(home).list().catch(() => []);
+  return [HELP, ...commandLines(me, tools)].join("\n");
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
   const { rest: args, flag } = flags(rawArgs);
+  const own = command === undefined || OWN.includes(command);
   // --help after a command prints the help and does nothing else: it used
   // to be dropped, so `station login --help` started a login.
-  // `station tool <name> --help` is that tool's own help (tool.ts).
-  if (command !== "login-helper" && command !== "tool" && flag("help") !== undefined) {
-    console.log(HELP);
+  // `station tool <name> --help` is that tool's own help (tool.ts), and a
+  // command Station defines prints its own too (commands.ts, below).
+  if (own && command !== "login-helper" && command !== "tool" && flag("help") !== undefined) {
+    ensureHome(stationHome());
+    console.log(await help(stationHome(), selfCommand()));
     return 0;
   }
   const mode = command === "mcp" || command === "daemon" ? command : "cli";
@@ -127,7 +143,7 @@ async function main(argv: string[]): Promise<number> {
     case undefined:
     case "help":
     case "--help":
-      out(HELP);
+      out(await help(home, me));
       return 0;
 
     case "--version":
@@ -453,8 +469,48 @@ async function main(argv: string[]): Promise<number> {
       return outcome.kind === "delivered" ? 0 : 1;
     }
 
-    default:
-      throw new Usage(`Unknown command: ${command}\n\n${HELP}`);
+    default: {
+      // A command Station defines: its tool list says which tools are
+      // commands, and with which flags (commands.ts).
+      let seat: Seat | null = null;
+      try {
+        seat = seatFor(loadSeats(files(home).seats), inSession().id);
+      } catch {
+        // Not an agent's session: the call goes as the person.
+      }
+      const station = stationTools(home);
+      const tools = await station.list(seat?.relayUrl);
+      const found = commandFrom(tools, argv);
+      if (!found) {
+        // `station board`: the commands of that group, and nothing done.
+        const group = groupOf(tools, command);
+        if (!group.length) throw new Usage(`Unknown command: ${command}\n\n${[HELP, ...commandLines(me, tools)].join("\n")}`);
+        const lines = commandLines(me, group).slice(1).join("\n");
+        const asked = rawArgs.filter((word) => word !== "--help" && word !== "help");
+        if (asked.length) throw new Usage(`${me} ${command} has no ${asked[0]}.\n\n${lines}`);
+        out(lines);
+        return 0;
+      }
+      const { tool, rest } = found;
+      if (rest.includes("--help")) {
+        out(commandHelp(me, tool));
+        return 0;
+      }
+      const inputs = await inputsFrom(me, tool, rest);
+      // With no --room, the room this session has a seat in.
+      if ("room" in (tool.inputSchema.properties ?? {}) && inputs.room === undefined) {
+        if (!seat) throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.`);
+        inputs.room = `${seat.relayUrl}/${seat.roomId}`;
+      }
+      const result = await station.call(tool.name, inputs);
+      const said = answerText(result);
+      if (result.isError) {
+        console.error(said);
+        return 1;
+      }
+      out(said);
+      return 0;
+    }
   }
 }
 

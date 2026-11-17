@@ -1,0 +1,124 @@
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { describe, expect, it } from "vitest";
+
+import { answerText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, usageLine } from "../src/commands.js";
+
+// The CLI knows no command Station defines by name: a tool's listing says
+// it is a command, and its schema says what the flags are. These tools
+// stand in for Station's; none of their names is in the CLI.
+
+const tool = (name: string, cli: Record<string, unknown> | null, properties: Record<string, unknown>, required: string[] = []): Tool => ({
+  name,
+  title: `Station's ${name}`,
+  description: `What ${name} does.`,
+  inputSchema: { type: "object", properties: { room: { type: "string", description: "The room." }, ...properties }, required: ["room", ...required] },
+  ...(cli ? { _meta: { "station/cli": cli } } : {}),
+});
+
+const LIST = tool("shelf_list", { command: "shelf", args: ["path"], usage: "what is on the shelf" }, {
+  path: { type: "string", description: "The folder." },
+  deep: { type: "boolean", description: "Everything under it." },
+  where: { type: "array", items: { type: "string" }, description: "Only these." },
+  at_most: { type: "integer" },
+});
+const PUT = tool("shelf_put", { command: "put", args: ["path"], stdin: "text", usage: "put text on the shelf" }, { path: { type: "string" }, text: { type: "string" }, if_rev: { type: "integer" } }, ["path", "text"]);
+const MARK = tool(
+  "shelf_mark",
+  { command: "mark", args: ["path"] },
+  {
+    path: { type: "string" },
+    set: { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }, { type: "array", items: { type: "string" } }, { type: "null" }] } },
+    add: { type: "object", additionalProperties: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] } },
+  },
+);
+const PLAIN = tool("room_say", null, { text: { type: "string" } });
+const TOOLS = [PLAIN, LIST, PUT, MARK];
+
+const io = (stdin: string | null = null, files: Record<string, string> = {}): Reads => ({
+  stdin: async () => stdin,
+  file: (path) => {
+    if (!(path in files)) throw new Error("no such file");
+    return files[path];
+  },
+});
+const inputs = (which: Tool, argv: string[], reads = io()) => inputsFrom("station", which, argv, reads);
+
+describe("commands Station defines", () => {
+  it("finds a command by the word its tool's listing gives, and only tools that give one", () => {
+    expect(commandNamed(TOOLS, "shelf")).toBe(LIST);
+    expect(commandNamed(TOOLS, "room_say")).toBeNull();
+    expect(commandNamed(TOOLS, "say")).toBeNull();
+    expect(cliOf(tool("x", { command: "Not A Word", args: [] }, {}))).toBeNull();
+    expect(cliOf(tool("x", { command: "one two three", args: [] }, {}))).toBeNull();
+  });
+
+  it("takes a command of two words, the first its group", async () => {
+    const SEE = tool("shelf_see", { command: "shelf see", args: ["path"], usage: "look at one thing" }, { path: { type: "string" } }, ["path"]);
+    const all = [...TOOLS, SEE];
+    expect(commandFrom(all, ["shelf", "see", "a.md"])).toEqual({ tool: SEE, rest: ["a.md"] });
+    // One word still wins when the second is not a command of the group.
+    expect(commandFrom(all, ["shelf", "notes"])).toEqual({ tool: LIST, rest: ["notes"] });
+    expect(commandFrom(all, ["nothing"])).toBeNull();
+    expect(groupOf(all, "shelf")).toEqual([SEE]);
+    expect(groupOf(all, "put")).toEqual([]);
+    expect(usageLine("station", SEE)).toBe("station shelf see <path> [--room <room>]");
+    await expect(inputs(SEE, [])).rejects.toThrow(/shelf see needs <path>/);
+  });
+
+  it("reads inputs in order, and flags by the schema's types", async () => {
+    expect(await inputs(LIST, [])).toEqual({});
+    expect(await inputs(LIST, ["notes", "--deep", "--where", "status=under review", "--where=tags", "--at-most", "5"])).toEqual({ path: "notes", deep: true, where: ["status=under review", "tags"], at_most: 5 });
+    // A yes-or-no flag does not take the next word; text that looks like a number stays text.
+    expect(await inputs(LIST, ["--deep", "2026"])).toEqual({ deep: true, path: "2026" });
+    expect(await inputs(LIST, ["--room", "b0000000-0000-0000-0000-000000000001"])).toEqual({ room: "b0000000-0000-0000-0000-000000000001" });
+  });
+
+  it("builds an object from name=value, with the value's type where the schema allows it", async () => {
+    expect(await inputs(MARK, ["a.md", "--set", "status=under review", "--set", "priority=2", "--set", "done=false", "--set", "owner=null", "--add", "tags=old", "--add", "tags=draft"])).toEqual({
+      path: "a.md",
+      set: { status: "under review", priority: 2, done: false, owner: null },
+      add: { tags: ["old", "draft"] },
+    });
+    // Where only text is allowed, 2 is text.
+    expect(await inputs(MARK, ["a.md", "--add", "tags=2"])).toEqual({ path: "a.md", add: { tags: "2" } });
+    await expect(inputs(MARK, ["a.md", "--set", "status"])).rejects.toThrow(/--set takes <name>=<value>/);
+  });
+
+  it("takes the text from a flag, a file or stdin", async () => {
+    expect(await inputs(PUT, ["a.md", "--text", "hello"])).toEqual({ path: "a.md", text: "hello" });
+    expect(await inputs(PUT, ["a.md", "--text", "@plan.md"], io(null, { "plan.md": "# Plan" }))).toEqual({ path: "a.md", text: "# Plan" });
+    expect(await inputs(PUT, ["a.md", "--if-rev", "2"], io("from a pipe\n"))).toEqual({ path: "a.md", if_rev: 2, text: "from a pipe\n" });
+    await expect(inputs(PUT, ["a.md", "--text", "@gone.md"])).rejects.toThrow(/Could not read gone.md/);
+  });
+
+  it("says what is wrong in the command's own terms", async () => {
+    await expect(inputs(PUT, ["a.md"])).rejects.toThrow(/put needs --text\.\n\nstation put <path> \[--room <room>\] \[--text <text>\] \[--if-rev <if_rev>\]/);
+    await expect(inputs(PUT, [])).rejects.toThrow(/put needs <path> and --text/);
+    await expect(inputs(LIST, ["a", "b"])).rejects.toThrow(/"b" is one too many/);
+    await expect(inputs(LIST, ["--sideways"])).rejects.toThrow(/shelf has no --sideways/);
+    await expect(inputs(LIST, ["--where"])).rejects.toThrow(/--where needs a value/);
+    await expect(inputs(LIST, ["a", "--path", "b"])).rejects.toThrow(/path was given twice/);
+  });
+
+  it("writes the help from the listing", () => {
+    expect(usageLine("station", LIST)).toBe("station shelf [path] [--room <room>] [--deep] [--where <where>] [--at-most <at_most>]");
+    expect(usageLine("station", MARK)).toBe("station mark [path] [--room <room>] [--set <name>=<value>] [--add <name>=<value>]");
+    expect(commandLines("station", TOOLS)).toEqual([
+      "",
+      "From Station itself (station <command> --help for each one's flags):",
+      "  station shelf [path]  what is on the shelf",
+      "  station put <path>    put text on the shelf",
+      "  station mark [path]   Station's shelf_mark",
+    ]);
+    expect(commandLines("station", [PLAIN])).toEqual([]);
+    const help = commandHelp("station", PUT);
+    expect(help).toContain("What shelf_put does.");
+    expect(help).toMatch(/--room\s+The room\. Leave it out for the room this session has a seat in\./);
+    expect(help).toMatch(/--text\s+Or @<path> for a file's text/);
+    expect(commandHelp("station", LIST)).toMatch(/--where\s+Only these\. Give it once for each\./);
+  });
+
+  it("prints a tool's answer as it came", () => {
+    expect(answerText({ content: [{ type: "text", text: "a.md  3 B" }, { type: "text", text: "b.md  5 B" }] })).toBe("a.md  3 B\nb.md  5 B");
+  });
+});
