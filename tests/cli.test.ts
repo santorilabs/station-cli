@@ -24,7 +24,7 @@ import {
 } from "../src/codex.js";
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "../src/frame.js";
 import { sideOf } from "../src/mark.js";
-import { admit, AGENT_LIMIT, freshGuard, WINDOW_MS } from "../src/guard.js";
+import { AGENT_LIMIT, freshGuard, sift, throughOf, WINDOW_MS } from "../src/guard.js";
 import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
 import { loadSeats, seatFor, withOwner, type Seat } from "../src/seats.js";
@@ -191,23 +191,71 @@ describe("what the session reads", () => {
 });
 
 describe("the loop guard", () => {
-  it("lets a person through always and resets the count", () => {
+  const MINUTE = 60_000;
+  // One agent message a minute, each read on its own, as the daemon would.
+  const tenFromAgents = () => {
     let guard = freshGuard();
-    for (let i = 0; i < AGENT_LIMIT; i++) {
-      const result = admit(guard, true, i);
-      expect(result.deliver).toBe(true);
-      guard = result.guard;
+    const pushed: number[] = [];
+    let told = 0;
+    for (let id = 1; id <= 10; id++) {
+      const sifted = sift(guard, [{ id, fromAgent: true }], id * MINUTE - MINUTE);
+      pushed.push(...sifted.deliver);
+      if (sifted.tell) told++;
+      guard = sifted.guard;
     }
-    expect(admit(guard, true, 100).deliver).toBe(false);
-    const person = admit(guard, false, 101);
-    expect(person.deliver).toBe(true);
-    expect(admit(person.guard, true, 102).deliver).toBe(true);
+    return { guard, pushed, told };
+  };
+
+  it("pushes 6 of 10 agent messages in 10 minutes, holds 4 and drops none", () => {
+    const { guard, pushed } = tenFromAgents();
+    expect(pushed).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(guard.held).toEqual([7, 8, 9, 10]);
+    expect([...pushed, ...guard.held].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(AGENT_LIMIT).toBe(6);
+  });
+
+  it("tells the session once, not for each held message", () => {
+    expect(tenFromAgents().told).toBe(1);
+  });
+
+  it("releases everything held when a person speaks, before the person's message", () => {
+    const { guard } = tenFromAgents();
+    const person = sift(guard, [{ id: 11, fromAgent: false }], 9 * MINUTE + 1);
+    expect(person.deliver).toEqual([7, 8, 9, 10, 11]);
+    expect(person.guard).toEqual(freshGuard());
+    expect(sift(person.guard, [{ id: 12, fromAgent: true }], 9 * MINUTE + 2).deliver).toEqual([12]);
+  });
+
+  it("releases held messages when the window passes, with nothing new", () => {
+    const { guard } = tenFromAgents();
+    expect(sift(guard, [], 9 * MINUTE + 1).deliver).toEqual([]);
+    // The first six were pushed at minutes 0 to 5; by minute 15 all are out of the window.
+    const later = sift(guard, [], 15 * MINUTE);
+    expect(later.deliver).toEqual([7, 8, 9, 10]);
+    expect(later.guard.held).toEqual([]);
+    expect(later.guard.told).toBe(false);
+    expect(later.tell).toBe(false);
+  });
+
+  it("keeps held messages in order behind new ones from agents", () => {
+    const { guard } = tenFromAgents();
+    // Minute 10: only the push at minute 0 has left the window.
+    const next = sift(guard, [{ id: 11, fromAgent: true }], 10 * MINUTE);
+    expect(next.deliver).toEqual([7]);
+    expect(next.guard.held).toEqual([8, 9, 10, 11]);
+    expect(next.tell).toBe(false);
+  });
+
+  it("never lets a delivery receipt claim a held message", () => {
+    const { guard } = tenFromAgents();
+    expect(throughOf(guard, 10)).toBe(6);
+    expect(throughOf(freshGuard(), 10)).toBe(10);
   });
 
   it("forgets agent messages older than the window", () => {
     let guard = freshGuard();
-    for (let i = 0; i < AGENT_LIMIT; i++) guard = admit(guard, true, 0).guard;
-    expect(admit(guard, true, WINDOW_MS + 1).deliver).toBe(true);
+    for (let id = 1; id <= AGENT_LIMIT; id++) guard = sift(guard, [{ id, fromAgent: true }], 0).guard;
+    expect(sift(guard, [{ id: 7, fromAgent: true }], WINDOW_MS + 1).deliver).toEqual([7]);
   });
 });
 

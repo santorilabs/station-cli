@@ -3,6 +3,7 @@
 // the calling session's seat.
 import { readJson, type Credentials } from "./home.js";
 import type { Auth } from "./relay.js";
+import type { GuardState } from "./guard.js";
 import type { Harness } from "./sessions.js";
 
 export interface Seat {
@@ -29,6 +30,9 @@ export interface Seat {
   joinedAt: string;
   /** A shell seat's last join or `station wait` read: the daemon lets it go after a day without one. */
   seenAt?: string;
+  /** The loop guard: what it let through lately, and the ids it holds.
+   * Saved, so a held message survives the daemon restarting. */
+  guard?: GuardState;
 }
 
 export function loadSeats(path: string): Seat[] {

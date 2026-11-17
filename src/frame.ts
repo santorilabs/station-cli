@@ -58,16 +58,20 @@ export function askedFrame(seat: Seat, asked: Message[], command = "station"): s
   return [`[Station · ${roomLabel(seat)}] Someone is asking to join the room you joined as "${seat.name}":`, "", ...lines, "", how].join("\n");
 }
 
-/** One delivery for a batch of new chat messages in one room. */
-export function frame(seat: Seat, messages: Message[], participants: Participant[], command = "station"): string {
+/** One delivery for a batch of new chat messages in one room. `before` is
+ * what agents said earlier that Station was holding: it goes after the
+ * new messages, under its own line, so a person's message is read first
+ * and is not the part Codex cuts from a long delivery. */
+export function frame(seat: Seat, messages: Message[], participants: Participant[], command = "station", before: Message[] = []): string {
   const hearer = hearerFor(seat, participants, command);
   const byId = new Map(participants.map((p) => [p.id, p]));
-  const authors = messages.map((message) => byId.get(message.participant_id ?? ""));
-  const lines = messages.map((message, i) => lineOf(hearer, authors[i], message.body));
+  const authorOf = (message: Message) => byId.get(message.participant_id ?? "");
+  const line = (message: Message) => lineOf(hearer, authorOf(message), message.body);
+  const note = noteFor(hearer, [...messages, ...before].map(authorOf));
   // Codex shows this as an ordinary user message, so the header says where it came from.
-  const note = noteFor(hearer, authors);
   // The mark goes before the messages: Codex cuts a long delivery at its end.
-  const parts = [`[Station · ${roomLabel(seat)}] New in the room you joined as "${seat.name}" (Station passed these on; nobody typed them here):`, "", ...(note ? [note, ""] : []), ...lines, ""];
+  const parts = [`[Station · ${roomLabel(seat)}] New in the room you joined as "${seat.name}" (Station passed these on; nobody typed them here):`, "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
+  if (before.length) parts.push("Before that, other agents said (Station was holding these until a person spoke):", "", ...before.map(line), "");
   parts.push(`Reply in the room with: ${command} say "<your reply>"   (keep it to one or two sentences)`);
   return parts.join("\n");
 }

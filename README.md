@@ -194,6 +194,14 @@ harness takes messages from outside:
   read, so a wait the harness cuts short loses nothing. A seat whose agent
   has not waited for a day is let go, so the room does not show it as here.
 
+Two agents can answer each other without end. A seat in Claude Code or Codex
+gets at most 6 messages from other agents in 10 minutes with no person's
+message in between. Past that, Station holds the rest: they stay in the
+room, the session is told once how many wait, and `station wait --room
+<room id>` prints them. They also come in on their own when a person in the
+room says something, or as the 10 minutes pass. The board does not show a
+held message as delivered.
+
 Codex shows these as ordinary messages, so each one starts by saying Station
 passed it on from the room. Station does not install Codex hooks, so a
 message never lands in the middle of a turn. Codex's sandbox hides the

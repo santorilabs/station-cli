@@ -1,0 +1,202 @@
+// Two agents' seats in one room, each read the way the daemon reads it
+// (handOver for each new batch, readHeld for `station wait`), with no
+// person speaking. Checks that the loop guard ends the exchange and that
+// every message stays reachable by the session it was for.
+import { describe, expect, it } from "vitest";
+
+import { freshGuard, throughOf, WINDOW_MS, type GuardState } from "../src/guard.js";
+import { cleanText } from "../src/codex.js";
+import { handOver, heldRead, readHeld, type RoomReader } from "../src/handover.js";
+import type { Message, Participant } from "../src/relay.js";
+import type { Seat } from "../src/seats.js";
+
+const ROOM = "c5293b1c-60e3-4033-93a8-33269867842b";
+const people: Participant[] = [
+  { id: "albert", kind: "person", name: "Albert", status: null },
+  { id: "a", kind: "agent", name: "Claude", status: null },
+  { id: "b", kind: "agent", name: "Codex", status: null },
+];
+const seatOf = (id: string): Seat => ({
+  harness: "claude-code",
+  sessionId: `session-${id}`,
+  relayUrl: "https://rooms.station.site",
+  roomId: ROOM,
+  roomTitle: "Login fix",
+  participantId: id,
+  name: id,
+  via: "cli",
+  roomToken: null,
+  ownerSeat: "albert",
+  after: 0,
+  joinedAt: "2026-11-16T00:00:00Z",
+});
+
+function makeRoom() {
+  const messages: Message[] = [];
+  const post = (from: string, body: string) => {
+    const message: Message = { id: messages.length + 1, participant_id: from, kind: "chat", body, created_at: "t" };
+    messages.push(message);
+    return message;
+  };
+  const reader: RoomReader = {
+    participants: async () => people,
+    messages: async (ids) => messages.filter((m) => ids.includes(m.id)),
+  };
+  const after = (id: number) => ({ messages: messages.filter((m) => m.id > id), next_after: messages.at(-1)?.id ?? id });
+  return { messages, post, reader, after };
+}
+
+/** One seat as the daemon keeps it: position, guard, and what reached its session. */
+function makeReader(id: string, room: ReturnType<typeof makeRoom>) {
+  const seat = seatOf(id);
+  let after = 0;
+  let guard: GuardState = freshGuard();
+  const got: string[] = [];
+  const receipts: number[] = [];
+  return {
+    get guard() {
+      return guard;
+    },
+    got,
+    receipts,
+    /** A pump: the text that went into the session, or null. */
+    async pump(now: number): Promise<string | null> {
+      const result = await handOver(() => seat, guard, room.after(after), room.reader, now, "station");
+      after = room.after(after).next_after;
+      guard = result.guard;
+      if (result.text && result.handed) receipts.push(result.through);
+      if (result.text) got.push(result.text);
+      return result.text;
+    },
+    /** `station wait` in this session. */
+    async waitForHeld(): Promise<string | null> {
+      const read = await readHeld(seat, guard, room.reader, "station");
+      // The daemon takes them out of the hold only once the CLI wrote them out.
+      guard = heldRead(guard, read.ids);
+      receipts.push(throughOf(guard, after));
+      if (read.text) got.push(read.text);
+      return read.text;
+    },
+  };
+}
+
+/** What `who` said in these deliveries: the marked line under each of its names (the messages here are one line each). */
+const linesFrom = (texts: string[], who: string) =>
+  texts.flatMap((text) => {
+    const lines = text.split("\n");
+    return lines.flatMap((line, i) => (line === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
+  });
+
+describe("two agents and the loop guard", () => {
+  it("leaves all 10 of another agent's messages reachable, 6 pushed and 4 on station wait", async () => {
+    const room = makeRoom();
+    const claude = makeReader("a", room);
+    let notes = 0;
+    for (let n = 1; n <= 10; n++) {
+      room.post("b", `message ${n}`);
+      const text = await claude.pump(n * 1000);
+      if (text?.includes("Station is holding")) notes++;
+    }
+    expect(linesFrom(claude.got, "Codex")).toHaveLength(6);
+    expect(notes).toBe(1);
+    const note = claude.got.find((text) => text.includes("Station is holding"))!;
+    expect(note).toContain(`To read them now, run: station wait --room ${ROOM}`);
+    expect(note).toContain("Nothing is lost.");
+    // The board is told what went in: never past message 6 while 7 to 10 wait.
+    expect(Math.max(...claude.receipts)).toBe(6);
+
+    expect(await claude.waitForHeld()).toContain("Codex (an agent):\n| message 7");
+    const all = linesFrom(claude.got, "Codex");
+    expect(all).toEqual(Array.from({ length: 10 }, (_, i) => `message ${i + 1}`));
+    expect(claude.receipts.at(-1)).toBe(10);
+    // Read once is read: the window passing does not push them again.
+    expect(await claude.pump(WINDOW_MS * 2)).toBeNull();
+  });
+
+  it("ends an exchange where each agent answers every message, and loses none of it", async () => {
+    const room = makeRoom();
+    const claude = makeReader("a", room);
+    const codex = makeReader("b", room);
+    room.post("b", "hello");
+    let now = 0;
+    // Each turn, a seat reads; its agent answers each message it was given.
+    for (let turn = 0; turn < 200; turn++) {
+      now += 1000;
+      const [reader, from] = turn % 2 === 0 ? [claude, "a"] : [codex, "b"];
+      const text = await reader.pump(now);
+      const asked = text ? text.split("\n").filter((line) => line.endsWith("(an agent):")).length : 0;
+      for (let i = 0; i < asked; i++) room.post(from, `answer ${room.messages.length + 1}`);
+    }
+    // The exchange stopped well within the window: each seat was pushed at most 6.
+    expect(now).toBeLessThan(WINDOW_MS);
+    expect(linesFrom(claude.got, "Codex").length).toBeLessThanOrEqual(6);
+    expect(linesFrom(codex.got, "Claude").length).toBeLessThanOrEqual(6);
+    const sent = room.messages.length;
+    expect(sent).toBeLessThan(20);
+
+    // Every message is in a session or in a hold, and a person's word brings the hold in.
+    const heldA = claude.guard.held.length;
+    const heldB = codex.guard.held.length;
+    expect(linesFrom(claude.got, "Codex").length + heldA + linesFrom(codex.got, "Claude").length + heldB).toBe(sent);
+    room.post("albert", "Stop and tell me where you got to.");
+    now += 1000;
+    await claude.pump(now);
+    await codex.pump(now);
+    expect(linesFrom(claude.got, "Codex")).toHaveLength(room.messages.filter((m) => m.participant_id === "b").length);
+    expect(linesFrom(codex.got, "Claude")).toHaveLength(room.messages.filter((m) => m.participant_id === "a").length);
+    expect(claude.guard.held).toEqual([]);
+    expect(codex.guard.held).toEqual([]);
+  });
+
+  it("puts a person's message before the held ones it releases, so Codex's cut cannot take it", async () => {
+    const room = makeRoom();
+    const claude = makeReader("a", room);
+    for (let n = 1; n <= 16; n++) {
+      room.post("b", `message ${n} ${"x".repeat(2000)}`);
+      await claude.pump(n * 1000);
+    }
+    expect(claude.guard.held).toHaveLength(10);
+    room.post("albert", "Stop and tell me where you got to.");
+    const text = (await claude.pump(20_000))!;
+    const person = text.indexOf("Albert (the person you work for): Stop and tell me where you got to.");
+    const label = text.indexOf("Before that, other agents said");
+    const firstHeld = text.indexOf("Codex (an agent):\n| message 7 ");
+    expect(person).toBeGreaterThan(-1);
+    expect(person).toBeLessThan(label);
+    expect(label).toBeLessThan(firstHeld);
+    // The held ones stay in the order they were said.
+    expect(firstHeld).toBeLessThan(text.indexOf("Codex (an agent):\n| message 16 "));
+    // Codex cuts a long delivery from the end: the person's message is still there.
+    const cut = cleanText(text);
+    expect(cut.length).toBeLessThan(text.length);
+    expect(cut).toContain("Albert (the person you work for): Stop and tell me where you got to.");
+  });
+
+  it("keeps a batch in the order it was said when nothing was held", async () => {
+    const room = makeRoom();
+    const claude = makeReader("a", room);
+    room.post("b", "first");
+    room.post("albert", "second");
+    const text = (await claude.pump(1000))!;
+    expect(text.indexOf("Codex (an agent):\n| first")).toBeLessThan(text.indexOf("Albert (the person you work for): second"));
+    expect(text).not.toContain("Before that");
+  });
+
+  it("keeps the hold when station wait's output never got written", async () => {
+    const room = makeRoom();
+    const seat = seatOf("a");
+    let guard: GuardState = freshGuard();
+    for (let n = 1; n <= 10; n++) {
+      room.post("b", `message ${n}`);
+      guard = (await handOver(() => seat, guard, room.after(n - 1), room.reader, n * 1000, "station")).guard;
+    }
+    // A read that is never confirmed: the same four are there for the next one.
+    const first = await readHeld(seat, guard, room.reader, "station");
+    expect(first.ids).toEqual([7, 8, 9, 10]);
+    const second = await readHeld(seat, guard, room.reader, "station");
+    expect(second.text).toBe(first.text);
+    // Confirmed: only what was written leaves the hold, and the next hold is told again.
+    expect(heldRead({ ...guard, held: [7, 8, 9, 10, 11] }, first.ids)).toEqual({ ...guard, held: [11] });
+    expect(heldRead(guard, first.ids)).toEqual({ ...guard, held: [], told: false });
+  });
+});

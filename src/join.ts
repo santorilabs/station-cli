@@ -263,6 +263,21 @@ export const TOOL_WAIT_SECONDS = 50;
  * seat's position and tells the daemon how far it read after every read,
  * so each message is handed over once, and a wait cut short by the
  * agent's harness loses nothing. */
+/** What the loop guard holds for a session the daemon delivers to. The
+ * daemon takes them out of the hold only after `write` finished, so an
+ * output cut short on a pipe loses nothing, and they do not come through
+ * twice. */
+export async function readHeldIn(home: string, seat: Seat, write: (text: string) => Promise<void>): Promise<string | null> {
+  await ensureDaemon(home);
+  const at = { sessionId: seat.sessionId, roomId: seat.roomId };
+  const answer = await ask(files(home).socket, { op: "held", ...at }, 15_000);
+  if (!answer.ok) throw new Usage(answer.error);
+  if (!answer.text) return null;
+  await write(answer.text);
+  await ask(files(home).socket, { op: "heldRead", ...at, ids: answer.ids ?? [] });
+  return answer.text;
+}
+
 export async function waitIn(
   home: string,
   seat: Seat,

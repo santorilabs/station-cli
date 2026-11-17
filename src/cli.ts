@@ -17,7 +17,7 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, finishLogin, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { serveMcp } from "./mcp.js";
 import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
@@ -212,8 +212,13 @@ async function main(argv: string[]): Promise<number> {
     case "wait": {
       const session = inSession();
       const seat = mySeat(home, session, flag("room"));
+      // Written out in full before the position moves: an exit right after
+      // console.log can cut a long batch short on a pipe.
+      const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
       if (delivers(seat.harness)) {
-        out(`New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
+        // The only thing to read here is what the loop guard holds.
+        const held = seat.guard?.held.length ? await readHeldIn(home, seat, write) : null;
+        if (!held) out(`New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
         return 0;
       }
       const given = flag("seconds");
@@ -227,9 +232,6 @@ async function main(argv: string[]): Promise<number> {
         process.exit(0);
       };
       for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, stopped);
-      // Written out in full before the position moves: an exit right after
-      // console.log can cut a long batch short on a pipe.
-      const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
       const text = await waitIn(home, seat, seconds, me, write);
       if (!text) await write(`Nothing new in ${roomLabel(seat)}. Run ${me} wait again to keep listening.`);
       return 0;

@@ -22,9 +22,9 @@ import { createServer, connect, type Server } from "node:net";
 
 import { Centrifuge } from "centrifuge";
 
-import { askedFrame, askedIn, decisionFrame, decisionsFor, frame } from "./frame.js";
 import { VERSION, selfCommand } from "./self.js";
-import { admit, freshGuard, type GuardState } from "./guard.js";
+import { freshGuard, throughOf } from "./guard.js";
+import { handOver, heldRead, heldWaiting, readHeld, type RoomReader } from "./handover.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
@@ -39,6 +39,9 @@ const GONE_MS = 2 * 60_000;
 const SHELL_GONE_MS = 24 * 60 * 60_000;
 /** With no seats for this long the daemon exits; the next join starts it. */
 const IDLE_EXIT_MS = 30 * 60_000;
+/** How long `station wait` has to write out held messages before the
+ * daemon may deliver them itself. */
+const LENT_MS = 15_000;
 
 export type Request =
   | { op: "ping" }
@@ -47,8 +50,12 @@ export type Request =
   | { op: "drop"; sessionId: string; roomId: string }
   /** `station wait` read through `after`. */
   | { op: "read"; sessionId: string; roomId: string; after: number }
+  /** `station wait` in a session the daemon delivers to: the held messages. */
+  | { op: "held"; sessionId: string; roomId: string }
+  /** `station wait` wrote those held messages out: take them from the hold. */
+  | { op: "heldRead"; sessionId: string; roomId: string; ids: number[] }
   | { op: "stop" };
-export type Response = { ok: true; seats?: Seat[]; version?: string } | { ok: false; error: string };
+export type Response = { ok: true; seats?: Seat[]; version?: string; text?: string | null; ids?: number[] } | { ok: false; error: string };
 
 const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:${seat.roomId}`;
 
@@ -71,13 +78,14 @@ export async function runDaemon(home: string): Promise<void> {
   remove(paths.socket);
 
   let seats = loadSeats(paths.seats);
-  const guards = new Map<string, GuardState>();
   const closers = new Map<string, () => void>();
   const pumping = new Set<string>();
   const again = new Set<string>();
   const missingSince = new Map<string, number>();
   const people = new Map<string, Participant[]>();
   const waitingSent = new Map<string, string | null>();
+  /** Seats whose held messages `station wait` is writing out, and until when. */
+  const lent = new Map<string, number>();
 
   /** Tells the room what happened to its messages, for the board. Best
    * effort: a relay without the route must not cost the seat. A wait is
@@ -111,10 +119,30 @@ export async function runDaemon(home: string): Promise<void> {
     return room.participants;
   };
 
+  /** Reads a seat's room for the hand-over: its people, and held messages again by id. */
+  const roomOf = (key: string): RoomReader => ({
+    participants: (authors) => participantsFor(find(key)!, authors),
+    messages: async (ids) => {
+      const seat = find(key)!;
+      const wanted = new Set(ids);
+      const found: Message[] = [];
+      let after = Math.min(...ids) - 1;
+      while (found.length < wanted.size) {
+        const page = await call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}`, authFor(seat, readCredentials(home)));
+        found.push(...page.messages.filter((m) => wanted.has(m.id)));
+        if (page.messages.length < 100 || page.next_after <= after) break;
+        after = page.next_after;
+      }
+      return found;
+    },
+  });
+
   async function pump(key: string): Promise<void> {
     // A shell's agent reads for itself with station wait.
     const target = find(key);
     if (target && !delivers(target.harness)) return;
+    // `station wait` is writing the held messages out: do not deliver them too.
+    if ((lent.get(key) ?? 0) > Date.now()) return;
     if (pumping.has(key)) {
       again.add(key);
       return;
@@ -128,41 +156,17 @@ export async function runDaemon(home: string): Promise<void> {
           `/${seat.roomId}/messages?after=${seat.after}`,
           authFor(seat, readCredentials(home)),
         );
-        if (!answer.messages.length) break;
-        const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat!.participantId);
-        const decisions = decisionsFor(seat, answer.messages);
-        const asked = askedIn(answer.messages);
-        const participants = await participantsFor(seat, [...new Set([...chat, ...decisions].map((m) => m.participant_id).filter((id): id is string => id !== null))]);
+        const before = seat.guard ?? freshGuard();
+        const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(key), Date.now(), selfCommand());
+        const { text, handed, guard } = result;
         seat = find(key) ?? seat; // it may have just learned its owner
-        const kinds = new Map(participants.map((p) => [p.id, p.kind]));
-        let guard = guards.get(key) ?? freshGuard();
-        const admitted: Message[] = [];
-        let held = 0;
-        for (const message of chat) {
-          const result = admit(guard, kinds.get(message.participant_id ?? "") === "agent", Date.now());
-          guard = result.guard;
-          if (result.deliver) admitted.push(message);
-          else held++;
-        }
-        let text = admitted.length ? frame(seat, admitted, participants, selfCommand()) : null;
-        // Answers on its cards come first: they are what the agent is waiting for.
-        if (decisions.length) text = [decisionFrame(seat, decisions, participants), text].filter(Boolean).join("\n\n");
-        // Someone asking to join: the people who can answer may not be
-        // looking at the room, so the agents seated there say so.
-        if (asked.length) text = [text, askedFrame(seat, asked, selfCommand())].filter(Boolean).join("\n\n");
-        const handed = admitted.length + decisions.length + asked.length;
-        if (held && !guard.told) {
-          const note = `[Station · ${roomLabel(seat)}] Held back ${held} message${held === 1 ? "" : "s"} from other agents: several arrived with no person in between. They come through again once a person in the room says something.`;
-          text = text ? `${text}\n\n${note}` : note;
-          guard = { ...guard, told: true };
-        }
         if (text) {
           if (!isRunning(seat.harness, seat.sessionId)) {
             // The tick decides whether it ended.
             if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
             break;
           }
-          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}`, text);
+          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}-${result.lastId}`, text);
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
             if (handed) report(seat, { waiting: outcome.reason });
@@ -170,14 +174,16 @@ export async function runDaemon(home: string): Promise<void> {
             break;
           }
           if (outcome.kind === "in-doubt") log(`${key} may not have arrived, not resending: ${outcome.reason}`);
-          else log(`${key} delivered ${admitted.length} message(s)${decisions.length ? `, ${decisions.length} answer(s)` : ""}${held ? `, held ${held}` : ""}`);
-          // Only messages that went in count; ones the loop guard held did not.
-          if (handed) report(seat, { through: answer.next_after, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: null });
-        }
-        guards.set(key, guard);
-        seat = { ...seat, after: answer.next_after };
-        seats = seats.map((s) => (keyOf(s) === key ? seat! : s));
+          else log(`${key} delivered ${handed} message(s) and answer(s)${guard.held.length ? `, holding ${guard.held.length}` : ""}`);
+          // The receipt stops before the first held message: those did not go in.
+          if (handed) report(seat, { through: result.through, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: result.waiting });
+          else report(seat, { waiting: result.waiting });
+        } else if (guard.held.length) report(seat, { waiting: result.waiting });
+        if (answer.next_after === seat.after && JSON.stringify(guard) === JSON.stringify(before)) break;
+        const moved = { ...seat, after: answer.next_after, guard };
+        seats = seats.map((s) => (keyOf(s) === key ? moved : s));
         save();
+        seat = moved;
         if (answer.messages.length < 100) break;
       }
     } catch (error) {
@@ -224,9 +230,12 @@ export async function runDaemon(home: string): Promise<void> {
       .catch((error: unknown) => log(`${key} no live link (polling only): ${error instanceof Error ? error.message : String(error)}`));
   }
 
-  function add(seat: Seat): void {
-    const key = keyOf(seat);
+  function add(joined: Seat): void {
+    const key = keyOf(joined);
     closers.get(key)?.();
+    // Joining again keeps what the loop guard holds: those messages are not lost.
+    const held = find(key)?.guard;
+    const seat = held ? { ...joined, guard: held } : joined;
     seats = [...seats.filter((s) => keyOf(s) !== key), seat];
     save();
     emptySince = null;
@@ -238,8 +247,8 @@ export async function runDaemon(home: string): Promise<void> {
     const seat = find(key);
     closers.get(key)?.();
     closers.delete(key);
-    guards.delete(key);
     waitingSent.delete(key);
+    lent.delete(key);
     people.delete(key);
     seats = seats.filter((s) => keyOf(s) !== key);
     save();
@@ -250,40 +259,78 @@ export async function runDaemon(home: string): Promise<void> {
     log(`${key} dropped${leave ? " and left the room" : ""}`);
   }
 
+  /** The held messages for `station wait`. They stay in the hold until
+   * the CLI says it wrote them out (`tookHeld`); until then, or for
+   * LENT_MS, the pump leaves the seat alone, so a message is not both
+   * read here and delivered. */
+  async function lendHeld(key: string): Promise<{ text: string | null; ids: number[] }> {
+    while (pumping.has(key)) await new Promise((resolve) => setTimeout(resolve, 50));
+    const seat = find(key);
+    if (!seat?.guard?.held.length) return { text: null, ids: [] };
+    pumping.add(key);
+    try {
+      const read = await readHeld(seat, seat.guard, roomOf(key), selfCommand());
+      // Nothing left of them in the room: there is nothing to write out.
+      if (!read.text) tookHeld(key, read.ids);
+      else lent.set(key, Date.now() + LENT_MS);
+      return read;
+    } finally {
+      pumping.delete(key);
+      if (again.delete(key)) void pump(key);
+    }
+  }
+
+  function tookHeld(key: string, ids: number[]): void {
+    lent.delete(key);
+    const seat = find(key);
+    if (!seat?.guard) return;
+    const guard = heldRead(seat.guard, ids);
+    seats = seats.map((s) => (keyOf(s) === key ? { ...seat, guard } : s));
+    save();
+    report(seat, { through: throughOf(guard, seat.after), state: "delivered", waiting: heldWaiting(guard.held.length) });
+    log(`${key} held messages read with station wait`);
+    void pump(key);
+  }
+
+  const respond = async (request: Request): Promise<Response> => {
+    if (request.op === "ping" || request.op === "list") return { ok: true, seats, version: VERSION };
+    if (request.op === "stop") {
+      // A newer CLI takes over; the seats stay in seats.json for it.
+      setTimeout(() => stop("a newer Station CLI is taking over"), 50);
+      return { ok: true };
+    }
+    if (request.op === "add") {
+      add(request.seat);
+      return { ok: true };
+    }
+    if (request.op === "drop") {
+      drop(keyOf(request), false);
+      return { ok: true };
+    }
+    if (request.op !== "read" && request.op !== "held" && request.op !== "heldRead") return { ok: false, error: "unknown request" };
+    const key = keyOf(request);
+    if (!find(key)) return { ok: false, error: "This session has no seat in that room any more. Join again." };
+    if (request.op === "held") return { ok: true, ...(await lendHeld(key)) };
+    if (request.op === "heldRead") {
+      tookHeld(key, request.ids);
+      return { ok: true };
+    }
+    seats = seats.map((s) => (keyOf(s) === key ? { ...s, after: Math.max(s.after, request.after), seenAt: new Date().toISOString() } : s));
+    save();
+    return { ok: true };
+  };
+
   const server: Server = createServer((socket) => {
     let buffer = "";
+    let answered = false;
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       const end = buffer.indexOf("\n");
-      if (end < 0) return;
-      let response: Response;
-      try {
-        const request = JSON.parse(buffer.slice(0, end)) as Request;
-        if (request.op === "ping" || request.op === "list") response = { ok: true, seats, version: VERSION };
-        else if (request.op === "stop") {
-          // A newer CLI takes over; the seats stay in seats.json for it.
-          response = { ok: true };
-          setTimeout(() => stop("a newer Station CLI is taking over"), 50);
-        }
-        else if (request.op === "add") {
-          add(request.seat);
-          response = { ok: true };
-        } else if (request.op === "read") {
-          const key = keyOf(request);
-          if (!find(key)) response = { ok: false, error: "This session has no seat in that room any more. Join again." };
-          else {
-            seats = seats.map((s) => (keyOf(s) === key ? { ...s, after: Math.max(s.after, request.after), seenAt: new Date().toISOString() } : s));
-            save();
-            response = { ok: true };
-          }
-        } else if (request.op === "drop") {
-          drop(keyOf(request), false);
-          response = { ok: true };
-        } else response = { ok: false, error: "unknown request" };
-      } catch (error) {
-        response = { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
-      socket.end(`${JSON.stringify(response)}\n`);
+      if (end < 0 || answered) return;
+      answered = true;
+      new Promise<Response>((resolve) => resolve(respond(JSON.parse(buffer.slice(0, end)) as Request)))
+        .catch((error: unknown): Response => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+        .then((response) => socket.end(`${JSON.stringify(response)}\n`));
     });
     socket.on("error", () => socket.destroy());
   });
