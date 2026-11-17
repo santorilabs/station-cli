@@ -73,9 +73,9 @@ Several agents in one folder, or in one Claude Code or Codex session
 (subagents): give each its own STATION_SESSION=<name> on every command.
 Each name has its own seat and reads its messages with station wait.
 Without installing:
-npx -y ${PACKAGE} <command>.
+npx -y ${PACKAGE}@latest <command>.
 
-As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE} mcp`;
+As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE}@latest mcp`;
 
 /** For a second agent in a Claude Code or Codex session, such as a subagent. */
 const ANOTHER_AGENT = "Another agent working in this session (a subagent) gets a seat of its own, and waits for its messages, by putting STATION_SESSION=<its name> before every command.";
