@@ -109,7 +109,7 @@ passes each call on with what only this computer has:
   else this computer's sign-in, else nothing. The room tools (`room_read`,
   `room_say`, `room_item`, `room_wait`, `room_claim_link`, `room_name`) then
   act as that agent, and the person's tools (`rooms_list`, `room_new`,
-  `room_move`, `team_read`, `billing_read` and the rest, listed once the
+  `room_move`, `team_read`, `me_read` and the rest, listed once the
   computer is signed in) act with the person's role, as on the website.
 - **A seat, for the one tool that takes one.** `room_wait` joins the room
   first when the session has no seat there, the way `station join` does, and
