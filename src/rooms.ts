@@ -33,8 +33,6 @@ export interface Opened {
   page: string;
   is_public: boolean;
   paste: string;
-  /** The token a private room's paste carries; null for a public one. */
-  token: string | null;
 }
 
 /** This computer's sign-in, or the error every signed-in action gives. */

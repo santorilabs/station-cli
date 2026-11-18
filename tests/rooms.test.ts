@@ -73,7 +73,6 @@ export function fakeStation(calls: { name: string; args: unknown; token: string 
               ...where(ROOM_ID),
               is_public: args.public === true,
               paste: `Come join my Station room. To get started, run curl -s ${RELAY}/${ROOM_ID} and follow the steps there.`,
-              token: args.public === true ? null : "stn_x",
             } satisfies Opened),
       ),
     );
