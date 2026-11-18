@@ -80,6 +80,10 @@ export interface PendingLogin {
   startedAt: number;
   /** The person's browser is on another computer: they bring the code back by hand. */
   remote?: boolean;
+  /** Seats this computer took with no sign-in, in rooms on relayUrl: once
+   * signed in, each is claimed for the person who signed in (docs/teams.md,
+   * "Claiming an agent"). */
+  claims?: { roomId: string; key: string }[];
   /** Set by the helper once it listens. */
   pid?: number;
   port?: number;
@@ -199,8 +203,11 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
     const site = pending.webUrl === DEFAULT_WEB ? {} : { webUrl: pending.webUrl };
     const credentials: Credentials = { relayUrl: pending.relayUrl, ...site, token: answer.token, userId: answer.user_id, name: answer.name };
     if (!mine()) return;
+    // Seats that joined while this link waited were added to it (join.ts).
+    const claims = readPending(home)?.claims ?? [];
     writeJson(files(home).credentials, credentials);
     remove(files(home).login);
+    for (const claim of claims) await claimSeat(pending.relayUrl, claim, answer.token);
   };
   try {
     const { port, done } = await listen(pending.state, waitMs, trade);
@@ -208,6 +215,22 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
     await done;
   } catch (error) {
     report({ error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Makes a seat this computer took with no sign-in the signed-in person's:
+ * the seat asks for its claim link and the person's new token answers it.
+ * One that cannot be claimed (let go, or a private room the person cannot
+ * open) stays as it was. */
+export async function claimSeat(relayUrl: string, claim: { roomId: string; key: string }, token: string): Promise<boolean> {
+  try {
+    const { url } = await call<{ url: string }>(relayUrl, `/${claim.roomId}/claim`, { token: claim.key }, { body: {} });
+    const code = new URL(url).searchParams.get("code");
+    const answer = await call<{ claimed: boolean }>(relayUrl, `/${claim.roomId}/claim/answer`, { token }, { body: { code, confirm: true } });
+    return answer.claimed;
+  } catch (error) {
+    console.error(`Could not claim the seat in room ${claim.roomId}: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
   }
 }
 
@@ -219,10 +242,13 @@ export async function startLogin(
   signUp: boolean,
   launch: (home: string) => void = spawnHelper,
   remote = false,
+  claims: PendingLogin["claims"] = [],
 ): Promise<PendingLogin & { url: string }> {
   // A newer login replaces one still listening.
   const before = readPending(home);
-  if (before?.pid && alive(before.pid)) process.kill(before.pid, "SIGTERM");
+  if (before?.pid && before.pid !== process.pid && alive(before.pid)) process.kill(before.pid, "SIGTERM");
+  // Seats an earlier link was to make the person's stay on the new one.
+  if (before?.relayUrl === relayUrl) claims = [...(before.claims ?? []).filter((one) => !claims.some((it) => it.key === one.key)), ...claims];
   const pending: PendingLogin = {
     relayUrl,
     webUrl,
@@ -232,6 +258,7 @@ export async function startLogin(
     signUp,
     startedAt: Date.now(),
     ...(remote ? { remote } : {}),
+    ...(claims.length ? { claims } : {}),
   };
   writeJson(files(home).login, pending);
   launch(home);
@@ -323,6 +350,17 @@ export function cancelLogin(home: string): void {
   const pending = readPending(home);
   remove(files(home).login);
   if (pending?.pid && pending.pid !== process.pid && alive(pending.pid)) process.kill(pending.pid, "SIGTERM");
+}
+
+/** Adds a seat to a login still waiting for its person, so its link makes
+ * that seat theirs too; the link, or null when none is waiting. */
+export function addClaim(home: string, relayUrl: string, claim: { roomId: string; key: string }): string | null {
+  const pending = readPending(home);
+  const url = waitingAt(home);
+  if (!pending || !url || pending.relayUrl !== relayUrl) return null;
+  const claims = [...(pending.claims ?? []).filter((one) => one.key !== claim.key), claim];
+  writeJson(files(home).login, { ...pending, claims });
+  return url;
 }
 
 /** The link of a login still waiting for the person, if there is one. */

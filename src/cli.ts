@@ -17,7 +17,7 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, ownerLines, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
@@ -137,8 +137,10 @@ async function main(argv: string[]): Promise<number> {
   const out = (line: string) => console.log(line);
   const me = selfCommand();
   // A login still waiting for the browser: a command that may need the
-  // sign-in gives the helper a moment to save it (login.ts).
-  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && readPending(home)) {
+  // sign-in gives the helper a moment to save it (login.ts). Not one a join
+  // started for its seat's person: the seat works without it.
+  const waiting = readPending(home);
+  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && waiting && !waiting.claims) {
     await finishLogin(home, 15_000);
   }
 
@@ -248,6 +250,7 @@ async function main(argv: string[]): Promise<number> {
       if (held && session.harness !== "shell") out(`This session already has a seat in ${roomLabel(held)}, as ${held.name}; this join is the same seat. ${ANOTHER_AGENT}`);
       const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
       for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null)) out(line);
+      for (const line of await ownerLines(home, joined.seat, joined.room, me)) out(line);
       return 0;
     }
 

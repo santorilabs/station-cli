@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { joinedLines, waitIn } from "../src/join.js";
+import { joinedLines, ownerLines, waitIn } from "../src/join.js";
 import { files, installId } from "../src/home.js";
 import type { Message } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
@@ -132,6 +132,35 @@ describe("a session Station cannot put messages into", () => {
     const told = (board: object) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board } as never, owner: null });
     expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");
     expect(told({ title: null }).join("\n")).not.toContain("Then tell");
+  });
+});
+
+describe("a seat the room records nobody for", () => {
+  const room = (forMe: object | null) => ({ participants: [{ ...participants[0], for: forMe }, participants[1]], messages: [], items: [], board: { title: null } }) as never;
+
+  it("gets a sign-in link that also makes the seat its person's", async () => {
+    const asked: unknown[] = [];
+    const start = (async (...args: unknown[]) => {
+      asked.push(args);
+      return { url: "https://station.site/cli/login?challenge=c" };
+    }) as never;
+    const mine = { ...seat(), via: "room" as const, roomToken: "sts_seat-key" };
+    const lines = await ownerLines("/tmp/home", mine, room(null), "station", "https://station.site", start, false);
+    expect(lines[0]).toContain("https://station.site/cli/login?challenge=c");
+    expect(lines.join("\n")).toContain("They need no account.");
+    expect(asked).toEqual([["/tmp/home", mine.relayUrl, "https://station.site", false, undefined, false, [{ roomId: ROOM, key: "sts_seat-key" }]]]);
+    // Claimed already, or joined signed in: nothing to do.
+    expect(await ownerLines("/tmp/home", mine, room({ participant_id: "yut", name: "Yut", you: false }), "station", "https://station.site", start, false)).toEqual([]);
+    expect(await ownerLines("/tmp/home", { ...mine, via: "cli", roomToken: null }, room(null), "station", "https://station.site", start, false)).toEqual([]);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("points at station claim when the sign-in cannot start", async () => {
+    const start = (async () => {
+      throw new Error("no helper");
+    }) as never;
+    const lines = await ownerLines("/tmp/home", { ...seat(), via: "room", roomToken: "sts_seat-key" }, room(null), "station", "https://station.site", start, false);
+    expect(lines).toEqual(["Station does not know whose agent this is. For a link that makes it your person's, run: station claim"]);
   });
 });
 

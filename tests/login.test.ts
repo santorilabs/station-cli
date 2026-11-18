@@ -6,17 +6,22 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { MAX_TRIES, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
+import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
 import { signedIn } from "../src/rooms.js";
 
 let relay: Server;
 let relayUrl = "";
+const seen: { path: string; auth: string | null; body: string }[] = [];
 
 beforeAll(async () => {
   // Refuses a code that starts with "bad", as the relay refuses one it never made.
   relay = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
+    seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body });
+    const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
+    if (room) return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ url: `http://web.local/b/${room}/claim?code=stk_c1` }));
+    if (/^\/r\d\/claim\/answer$/.test(request.url ?? "")) return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ claimed: true }));
     const refused = request.url === "/cli/token" && String(JSON.parse(body || "{}").code).startsWith("bad");
     response.writeHead(refused ? 400 : request.url === "/cli/token" ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(refused ? { error: "That code is not right. Check it with the person and try again." } : { token: "stc_test-token-0123456789abcdef", user_id: "u1", name: "Albert" }));
@@ -31,7 +36,7 @@ const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
 
 /** Starts a login with the helper in this process, the way `station login`
  * starts it in its own. */
-async function start(dir: string, webUrl: string, signUp = false, remote = false) {
+async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = []) {
   let helper: Promise<void> = Promise.resolve();
   const started = await startLogin(
     dir,
@@ -42,6 +47,7 @@ async function start(dir: string, webUrl: string, signUp = false, remote = false
       helper = runHelper(h, 5_000);
     },
     remote,
+    claims,
   );
   return { started, helper: () => helper };
 }
@@ -68,6 +74,42 @@ describe("login", () => {
     expect(credentials.name).toBe("Albert");
     // The secret is gone once it is used.
     expect(readPending(dir)).toBeNull();
+  });
+
+  it("makes a seat that came in with no sign-in the person's who signs in", async () => {
+    const dir = home();
+    const { started, helper } = await start(dir, DEFAULT_WEB, false, false, [{ roomId: "r1", key: "sts_seat-key" }]);
+    seen.length = 0;
+    await connect(started.url);
+    await helper();
+    expect(readCredentials(dir)?.token).toBe("stc_test-token-0123456789abcdef");
+    // The seat asks for its claim link with its own key; the new sign-in answers it.
+    expect(seen.map(({ path, auth }) => [path, auth])).toEqual([
+      ["/cli/token", null],
+      ["/r1/claim", "Bearer sts_seat-key"],
+      ["/r1/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
+    ]);
+    expect(JSON.parse(seen[2].body)).toEqual({ code: "stk_c1", confirm: true });
+  });
+
+  it("a seat that joins while the link waits rides on the same link, and a newer login keeps both", async () => {
+    const dir = home();
+    const first = await start(dir, DEFAULT_WEB, false, false, [{ roomId: "r1", key: "sts_one" }]);
+    expect(addClaim(dir, "http://elsewhere.local", { roomId: "r2", key: "sts_two" })).toBeNull();
+    expect(addClaim(dir, relayUrl, { roomId: "r2", key: "sts_two" })).toBe(first.started.url);
+    // The person runs station login themselves: the seats stay on the new link.
+    const { started, helper } = await start(dir, DEFAULT_WEB);
+    expect(readPending(dir)?.claims).toEqual([{ roomId: "r1", key: "sts_one" }, { roomId: "r2", key: "sts_two" }]);
+    seen.length = 0;
+    await connect(started.url);
+    await helper();
+    expect(seen.map(({ path, auth }) => [path, auth])).toEqual([
+      ["/cli/token", null],
+      ["/r1/claim", "Bearer sts_one"],
+      ["/r1/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
+      ["/r2/claim", "Bearer sts_two"],
+      ["/r2/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
+    ]);
   });
 
   it("saves a website someone chose with --web, and --signup starts at the sign-up page", async () => {
@@ -202,7 +244,6 @@ describe("login", () => {
     // A failed 127.0.0.1 page still signs in with its address: whoami says so.
     expect(() => signedIn(local)).toThrow(/station login --code='<that address>'/);
     await connect(first.started.url);
-    await first.helper();
     const remote = home();
     const second = await start(remote, DEFAULT_WEB, false, true);
     expect(() => signedIn(remote)).toThrow(/station login --code=<the code>/);

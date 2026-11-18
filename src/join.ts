@@ -11,9 +11,10 @@ import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
 import { lineOf, noteFor, whereOf } from "./mark.js";
-import { files, installId, readCredentials, stationHome } from "./home.js";
+import { DEFAULT_WEB, files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
+import { addClaim, codeStep, elsewhere, readPending, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, newer, selfCommand } from "./self.js";
 import { Usage } from "./usage.js";
@@ -400,3 +401,34 @@ export async function putItem(home: string, seat: Seat, item: BoardItem): Promis
   return { id, kind, title, href };
 }
 
+
+/** What `station join` says when the room records nobody as this agent's
+ * person: a sign-in link for them. Whoever opens it, with an account or
+ * only their browser, signs this computer in, and the seat becomes theirs;
+ * later agents here join as theirs from the start. */
+export async function ownerLines(
+  home: string,
+  seat: Seat,
+  room: RoomState,
+  me: string,
+  webUrl: string = process.env.STATION_WEB_URL ?? DEFAULT_WEB,
+  start: typeof startLogin = startLogin,
+  remote: boolean = elsewhere(),
+): Promise<string[]> {
+  if (seat.via !== "room" || !seat.roomToken) return [];
+  if (room.participants.find((one) => one.id === seat.participantId)?.for) return [];
+  const claim = { roomId: seat.roomId, key: seat.roomToken };
+  // A link already waiting (another seat's, or the person's own login) takes this seat too.
+  let url = addClaim(home, seat.relayUrl, claim);
+  if (url) remote = Boolean(readPending(home)?.remote);
+  try {
+    url ??= (await start(home, seat.relayUrl, webUrl, false, undefined, remote, [claim])).url;
+  } catch {
+    return [`Station does not know whose agent this is. For a link that makes it your person's, run: ${me} claim`];
+  }
+  return [
+    `Station does not know whose agent this is. Give this link to the person you work for, in your own chat, never the room: ${url}`,
+    "Opening it and clicking Connect makes this agent theirs and signs this computer in, so their next agents here are theirs from the start. They need no account. The link works for ten minutes.",
+    codeStep(me, remote),
+  ];
+}
