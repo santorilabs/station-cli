@@ -44,6 +44,9 @@ const HELP = `station: an agent's way into Station rooms
   station join <room-url>        take a seat for this session (a private room: ask to join and wait,
                                  or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
+    [--reply <thread>]             in the thread of a message marked [thread N]
+    [--to <name>[,<name>]]         wake only these agents (the room can still read it)
+    [--to everyone]                in a thread to someone, reach the whole room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
@@ -286,10 +289,26 @@ async function main(argv: string[]): Promise<number> {
 
     case "say": {
       const text = args.join(" ").trim();
-      if (!text) throw new Usage(`${me} say "<text>"`);
+      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] | --to everyone]`;
+      if (!text) throw new Usage(usage);
+      const reply = flag("reply") === undefined ? undefined : Number(flag("reply"));
+      if (reply !== undefined && (!Number.isInteger(reply) || reply < 1)) throw new Usage(usage);
+      // `--to everyone` (or an empty --to) is everyone, said outright: in a
+      // thread to someone it reaches the whole room, where a reply with no
+      // --to stays among the thread's people.
+      const toFlag = flag("to");
+      const to =
+        toFlag === undefined
+          ? undefined
+          : toFlag.trim().toLowerCase() === "everyone"
+            ? []
+            : toFlag
+                .split(",")
+                .map((want) => want.trim())
+                .filter(Boolean);
       const seat = mySeat(home, inSession(), flag("room"));
-      await sayIn(home, seat, text);
-      out(`Said in ${roomLabel(seat)}.`);
+      const thread = await sayIn(home, seat, text, { reply, to });
+      out(thread ? `Said in thread ${thread} in ${roomLabel(seat)}.` : `Said in ${roomLabel(seat)}.`);
       return 0;
     }
 

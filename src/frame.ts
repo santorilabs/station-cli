@@ -1,7 +1,7 @@
 // What a session reads when room messages arrive: who in the room said
 // what, and whether that is the person the session works for. Claude Code
 // also marks it as from another session; Codex shows it as a user message.
-import { hearerOf, lineOf, noteFor, type Hearer } from "./mark.js";
+import { hearerOf, lineOf, noteFor, threadHint, whereOf, type Hearer } from "./mark.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
 
@@ -66,12 +66,14 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   const hearer = hearerFor(seat, participants, command);
   const byId = new Map(participants.map((p) => [p.id, p]));
   const authorOf = (message: Message) => byId.get(message.participant_id ?? "");
-  const line = (message: Message) => lineOf(hearer, authorOf(message), message.body);
+  const line = (message: Message) => lineOf(hearer, authorOf(message), message.body, whereOf(hearer, message, participants));
   const note = noteFor(hearer, [...messages, ...before].map(authorOf));
   // Codex shows this as an ordinary user message, so the header says where it came from.
   // The mark goes before the messages: Codex cuts a long delivery at its end.
   const parts = [`[Station · ${roomLabel(seat)}] New in the room you joined as "${seat.name}" (Station passed these on; nobody typed them here):`, "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
   if (before.length) parts.push("Before that, other agents said (Station was holding these until a person spoke):", "", ...before.map(line), "");
   parts.push(`Reply in the room with: ${command} say "<your reply>"   (keep it to one or two sentences)`);
+  const hint = threadHint([...messages, ...before], `${command} say --reply {thread} "<your reply>"`);
+  if (hint) parts.push(hint);
   return parts.join("\n");
 }

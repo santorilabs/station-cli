@@ -24,7 +24,7 @@ import { Centrifuge } from "centrifuge";
 
 import { VERSION, selfCommand } from "./self.js";
 import { freshGuard, throughOf } from "./guard.js";
-import { handOver, heldRead, heldWaiting, readHeld, type RoomReader } from "./handover.js";
+import { handOver, heldRead, heldWaiting, messagesById, readHeld, type RoomReader } from "./handover.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
@@ -122,18 +122,9 @@ export async function runDaemon(home: string): Promise<void> {
   /** Reads a seat's room for the hand-over: its people, and held messages again by id. */
   const roomOf = (key: string): RoomReader => ({
     participants: (authors) => participantsFor(find(key)!, authors),
-    messages: async (ids) => {
+    messages: (ids) => {
       const seat = find(key)!;
-      const wanted = new Set(ids);
-      const found: Message[] = [];
-      let after = Math.min(...ids) - 1;
-      while (found.length < wanted.size) {
-        const page = await call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}`, authFor(seat, readCredentials(home)));
-        found.push(...page.messages.filter((m) => wanted.has(m.id)));
-        if (page.messages.length < 100 || page.next_after <= after) break;
-        after = page.next_after;
-      }
-      return found;
+      return messagesById(ids, (after) => call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, authFor(seat, readCredentials(home))));
     },
   });
 

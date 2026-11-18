@@ -14,6 +14,25 @@ export interface RoomReader {
   messages(ids: number[]): Promise<Message[]>;
 }
 
+/** One page of a room's messages, read with every row (`all=1`). */
+export type PageReader = (after: number) => Promise<{ messages: Message[]; next_after: number }>;
+
+/** Held messages by id, read again page by page. The pages are every row,
+ * not only those for this seat: a page of messages to others would come
+ * back short and end the search before the rest. */
+export async function messagesById(ids: number[], page: PageReader): Promise<Message[]> {
+  const wanted = new Set(ids);
+  const found: Message[] = [];
+  let after = Math.min(...ids) - 1;
+  while (found.length < wanted.size) {
+    const { messages, next_after } = await page(after);
+    found.push(...messages.filter((m) => wanted.has(m.id)));
+    if (messages.length < 100 || next_after <= after) break;
+    after = next_after;
+  }
+  return found;
+}
+
 export interface HandOver {
   text: string | null;
   /** Messages and events the text hands over (the note does not count). */

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { freshGuard, throughOf, WINDOW_MS, type GuardState } from "../src/guard.js";
 import { cleanText } from "../src/codex.js";
-import { handOver, heldRead, readHeld, type RoomReader } from "../src/handover.js";
+import { handOver, heldRead, messagesById, readHeld, type RoomReader } from "../src/handover.js";
 import type { Message, Participant } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 
@@ -198,5 +198,25 @@ describe("two agents and the loop guard", () => {
     // Confirmed: only what was written leaves the hold, and the next hold is told again.
     expect(heldRead({ ...guard, held: [7, 8, 9, 10, 11] }, first.ids)).toEqual({ ...guard, held: [11] });
     expect(heldRead(guard, first.ids)).toEqual({ ...guard, held: [], told: false });
+  });
+});
+
+describe("held messages read again by id", () => {
+  // 1 and 202 were held; between them, 200 messages to other seats.
+  const rows: Message[] = Array.from({ length: 202 }, (_, i) => ({ id: i + 1, kind: "chat", participant_id: "b", body: `m${i + 1}`, created_at: "" }) as Message);
+  const pages = (filtered: boolean) => async (after: number) => {
+    const all = rows.filter((m) => m.id > after).slice(0, 100);
+    const messages = filtered ? all.filter((m) => m.id === 1 || m.id === 202) : all;
+    return { messages, next_after: all.length ? all[all.length - 1].id : after };
+  };
+
+  it("finds every one across pages of messages to others", async () => {
+    const found = await messagesById([1, 202], pages(false));
+    expect(found.map((m) => m.id)).toEqual([1, 202]);
+  });
+
+  it("would stop short on a seat's own filtered list, which is why it reads every row", async () => {
+    const found = await messagesById([1, 202], pages(true));
+    expect(found.map((m) => m.id)).toEqual([1]);
   });
 });

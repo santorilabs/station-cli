@@ -10,7 +10,7 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { lineOf, noteFor } from "./mark.js";
+import { lineOf, noteFor, whereOf } from "./mark.js";
 import { files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
@@ -207,7 +207,7 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
   const chat = room.messages.filter((m) => m.kind === "chat");
   const recent = chat.slice(-last);
   const authors = recent.map((m) => byId.get(m.participant_id ?? ""));
-  const lines = recent.map((m, i) => lineOf(hearer, authors[i], m.body));
+  const lines = recent.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants)));
   const older = chat.length - recent.length;
   if (older > 0) lines.unshift(`(${older} older message${older === 1 ? "" : "s"} not shown here. Read them with: ${me} read --after 0)`);
   const note = noteFor(hearer, authors);
@@ -329,7 +329,7 @@ export async function waitIn(
 export async function readIn(home: string, seat: Seat, after: number, me: string): Promise<string> {
   const auth = authFor(seat, readCredentials(home));
   const [answer, room] = await Promise.all([
-    call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}`, auth),
+    call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, auth),
     call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
   ]);
   const hearer = hearerFor(seat, room.participants, me);
@@ -337,13 +337,40 @@ export async function readIn(home: string, seat: Seat, after: number, me: string
   const chat = answer.messages.filter((m) => m.kind === "chat");
   const authors = chat.map((m) => byId.get(m.participant_id ?? ""));
   const note = noteFor(hearer, authors);
-  const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body)) : ["(none)"]), ""];
+  const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants))) : ["(none)"]), ""];
   lines.push(answer.messages.length === 100 ? `There are more. Read on with: ${me} read --after ${answer.next_after}` : "That is everything up to now.");
   return lines.join("\n");
 }
 
-export async function sayIn(home: string, seat: Seat, text: string): Promise<void> {
-  await call(seat.relayUrl, `/${seat.roomId}/messages`, authFor(seat, readCredentials(home)), { body: { body: text } });
+const SEAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Seats by id or by name, as `station say --to` takes them. A name must
+ * be one seat's, any case. */
+export function seatsNamed(wanted: string[], participants: Pick<Participant, "id" | "name">[]): string[] {
+  return wanted.map((want) => {
+    if (SEAT_ID.test(want)) return want;
+    const found = participants.filter((p) => p.name.toLowerCase() === want.toLowerCase());
+    if (found.length === 1) return found[0].id;
+    const names = participants.map((p) => p.name).join(", ");
+    throw new Usage(found.length ? `More than one seat here is called ${want}. Give its seat id instead.` : `Nobody here is called ${want}. In the room: ${names}.`);
+  });
+}
+
+/** Says something in the room. `reply`: the thread to say it in. `to`:
+ * seat ids or names; only those agents are woken by it. The answer's
+ * thread, when it went in one. */
+export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[] } = {}): Promise<number | null> {
+  const auth = authFor(seat, readCredentials(home));
+  // An empty list is sent as it is: everyone, said outright.
+  const to = !options.to
+    ? undefined
+    : !options.to.length || options.to.every((want) => SEAT_ID.test(want))
+      ? options.to
+      : seatsNamed(options.to, (await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth)).participants);
+  const said = await call<{ message?: { reply_to?: number | null } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, {
+    body: { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}) },
+  });
+  return said?.message?.reply_to ?? null;
 }
 
 /** Give the room a name. The relay refuses when a person already named it. */

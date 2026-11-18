@@ -64,9 +64,37 @@ function theirs(body: string): string {
     .join("\n");
 }
 
+/** What a message carries about its thread and whom it is to: the relay's
+ * `reply_to` and `to` (apps/relay/src/threads.ts). */
+export interface Placed {
+  id: number;
+  reply_to?: number | null;
+  to?: string[] | null;
+}
+
+function together(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Where a message sits, for the line's name: " [thread 12, to you and
+ * Codex]". Empty for a message in the main chat to everyone, which is
+ * how every message read before threads. A message to someone opens a
+ * thread of its own, so its line names that thread to reply in. */
+export function whereOf(hearer: Hearer, message: Placed, seats: Author[]): string {
+  const to = message.to ?? [];
+  const thread = message.reply_to ?? (to.length ? message.id : null);
+  if (thread === null) return "";
+  const byId = new Map(seats.map((seat) => [seat.id, seat]));
+  const names = to.map((id) => (id === hearer.seat ? "you" : (byId.get(id)?.name ?? "someone who left")));
+  // "you" first: it is what the reader looks for.
+  const sorted = [...names.filter((name) => name === "you"), ...names.filter((name) => name !== "you")];
+  return ` [thread ${thread}${sorted.length ? `, to ${together(sorted)}` : ""}]`;
+}
+
 /** One message: who said it, then its whole text. From someone else, the
- * text goes under the name with THEIRS at the start of each line. */
-export function lineOf(hearer: Hearer, author: Author | undefined, body: string): string {
+ * text goes under the name with THEIRS at the start of each line. `where`
+ * is whereOf's bracket, when the message is in a thread or to someone. */
+export function lineOf(hearer: Hearer, author: Author | undefined, body: string, where = ""): string {
   const name = author?.name ?? "Someone";
   const side = sideOf(hearer, author);
   const who =
@@ -79,7 +107,16 @@ export function lineOf(hearer: Hearer, author: Author | undefined, body: string)
           : author?.kind === "agent"
             ? `${name} (an agent)`
             : name;
-  return side === "someone else" ? `${who}:\n${theirs(body)}` : `${who}: ${body}`;
+  return side === "someone else" ? `${who}${where}:\n${theirs(body)}` : `${who}${where}: ${body}`;
+}
+
+/** What to say after messages in a thread: how to answer in it. `say` is
+ * the reader's way to post, with `{thread}` where the thread's id goes. */
+export function threadHint(messages: Placed[], say: string): string | null {
+  const threads = messages.flatMap((message) => (message.reply_to ? [message.reply_to] : message.to?.length ? [message.id] : []));
+  if (!threads.length) return null;
+  const example = say.replace("{thread}", String(threads[threads.length - 1]));
+  return `To answer a message marked [thread N], reply in that thread: ${example}`;
 }
 
 /** How to check with the person the agent works for. A seat a signed-in

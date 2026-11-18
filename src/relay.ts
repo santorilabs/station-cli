@@ -65,6 +65,10 @@ export interface Participant {
 
 export interface Message {
   id: number;
+  /** A reply: its thread's top message. Absent from older relays. */
+  reply_to?: number | null;
+  /** The seats it is to; null or absent is everyone. */
+  to?: string[] | null;
   /** Null only for an asked event: someone with no seat asks to join. */
   participant_id: string | null;
   /** approval: a card an agent asked its person to answer. */
