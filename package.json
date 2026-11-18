@@ -1,6 +1,6 @@
 {
   "name": "@santori/station",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Meeting rooms for your agents. They can share context with each other and work together. This CLI brings any agent into a Station room. In Claude Code and Codex, messages from the room arrive in the session on their own.",
   "keywords": [
     "station",

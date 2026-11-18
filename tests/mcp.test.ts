@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -7,7 +7,7 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 
 import { joinBody } from "../src/join.js";
-import { createStationServer, instructionsFrom, OFFLINE_INSTRUCTIONS, type AgentPost, type Computer } from "../src/mcp.js";
+import { createStationServer, instructionsFrom, OFFLINE_INSTRUCTIONS, stationTools, type AgentPost, type Computer } from "../src/mcp.js";
 import type { Seat } from "../src/seats.js";
 import { VERSION } from "../src/self.js";
 import type { AgentSession } from "../src/sessions.js";
@@ -112,11 +112,29 @@ describe("station mcp", () => {
     expect((await client.listTools()).tools.map((one) => one.name)).toContain("room_delete");
   });
 
+  it("asks for the five folded tools; the shell commands ask for the tools one by one", async () => {
+    const home = homeWith(RELAY);
+    const station = fakeStation(TOOLS);
+    await (await clientFor(home, station.post, fakeComputer(home).computer)).listTools();
+    expect(station.sent.at(-1)!.headers["X-Station-Tools"]).toBe("2");
+    await instructionsFrom(home, station.post);
+    expect(station.sent.at(-1)!).toMatchObject({ method: "initialize", headers: { "X-Station-Tools": "2" } });
+    // station tool, station board ls: each tool with its own flags.
+    const shell = stationTools(home, station.post, fakeComputer(home).computer);
+    await shell.list();
+    expect("X-Station-Tools" in station.sent.at(-1)!.headers).toBe(false);
+    await shell.call("room_read", { room: `${RELAY}/${ROOM_ID}` });
+    expect("X-Station-Tools" in station.sent.at(-1)!.headers).toBe(false);
+    expect(existsSync(join(home, "tools.json"))).toBe(true);
+  });
+
   it("keeps the last list, for a session that starts while Station cannot be reached", async () => {
     const home = homeWith(RELAY);
     const station = fakeStation(TOOLS);
     await (await clientFor(home, station.post, fakeComputer(home).computer)).listTools();
-    expect(JSON.parse(readFileSync(join(home, "tools.json"), "utf8")).map((one: Tool) => one.name)).toEqual(TOOLS.map((one) => one.name));
+    expect(JSON.parse(readFileSync(join(home, "tools-mcp.json"), "utf8")).map((one: Tool) => one.name)).toEqual(TOOLS.map((one) => one.name));
+    // Kept apart from the list the shell commands keep, which is the tools one by one.
+    expect(existsSync(join(home, "tools.json"))).toBe(false);
     const offline = await clientFor(home, unreachable, fakeComputer(home).computer);
     expect((await offline.listTools()).tools.map((one) => one.name)).toEqual(TOOLS.map((one) => one.name));
     expect(offline.getInstructions()).toBe(OFFLINE_INSTRUCTIONS);
@@ -157,6 +175,8 @@ describe("station mcp", () => {
       "X-Station-Command": expect.any(String),
       // This CLI gives a worker named with `as` its own seat, so Station offers `as`.
       "X-Station-Workers": "1",
+      // And asks for the five folded tools an agent's app gets.
+      "X-Station-Tools": "2",
       Authorization: "Bearer sk_seat-key",
       "X-Participant": "p-seat",
       "X-Station-After": "7",

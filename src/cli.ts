@@ -53,7 +53,8 @@ const HELP = `station: an agent's way into Station rooms
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
-  station status working|thinking|here
+  station status working|thinking|here ["<a few words on what>"]
+                                   say you are working, and on what: the room's page shows the words
   station tool [<name> [--<input> <value> ...]]
                                    run one of Station's tools from the shell, each input as a flag:
                                    station tool lists them, station tool <name> --help shows its flags.
@@ -409,11 +410,15 @@ async function main(argv: string[]): Promise<number> {
       return toolCommand({ home, args: rawArgs, out, me });
 
     case "status": {
-      const [status] = args;
-      if (!["working", "thinking", "here"].includes(status ?? "")) throw new Usage("station status working|thinking|here");
+      const [status, ...words] = args;
+      if (!["working", "thinking", "here"].includes(status ?? "")) throw new Usage('station status working|thinking|here ["<a few words on what>"]');
+      // What on, in a few words: after the status, or as --doing. Agents type
+      // `station status working "reading the cookie code"` unprompted, and
+      // the words used to be dropped without a word.
+      const doing = status === "here" ? "" : (flag("doing") ?? words.join(" ")).trim();
       const seat = mySeat(home, inSession(), flag("room"));
-      await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { status } });
-      out(`Status in ${roomLabel(seat)}: ${status}.`);
+      await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { status, ...(doing ? { doing } : {}) } });
+      out(`Status in ${roomLabel(seat)}: ${status}${doing ? `, ${doing}` : ""}.`);
       return 0;
     }
 

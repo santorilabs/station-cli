@@ -22,6 +22,11 @@
 //
 // The last list Station gave is kept, so a session that starts while
 // Station cannot be reached still has its tools.
+//
+// Station has two lists. An agent's app gets five folded tools (wait, send,
+// get, list, mutate), which this server asks for. The shell commands
+// (`station tool`, `station board ls`) get the tools one by one, each with
+// its own flags, by not asking.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -63,7 +68,7 @@ export const postToAgent: AgentPost = async (relayUrl, headers, method, params) 
 /** What every request to Station says about this CLI: how to run it on
  * this computer, and that it gives a worker named with `as` its own seat
  * (the relay offers `as` only then; 0.7.0 and before ignored it). */
-const ours = (): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1" });
+const ours = (folded = false): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1", ...(folded ? { "X-Station-Tools": "2" } : {}) });
 
 function failed(error: unknown): CallToolResult {
   return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true };
@@ -107,8 +112,7 @@ export const thisComputer: Computer = {
   },
 };
 
-function cached(home: string): Tool[] {
-  const path = files(home).tools;
+function cached(path: string): Tool[] {
   if (!existsSync(path)) return [];
   try {
     return JSON.parse(readFileSync(path, "utf8")) as Tool[];
@@ -117,12 +121,13 @@ function cached(home: string): Tool[] {
   }
 }
 
-/** Station's rules for its tools, as it gives them; null when it cannot be reached. */
+/** Station's rules for its five folded tools, as it gives them to
+ * `station mcp`; null when it cannot be reached. */
 export async function instructionsFrom(home: string, post: AgentPost = postToAgent): Promise<string | null> {
   const credentials = await settled(home);
   const relayUrl = relayOf(credentials);
   try {
-    const result = (await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours() }, "initialize", {
+    const result = (await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours(true) }, "initialize", {
       protocolVersion: LATEST_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: { name: "station-cli", version: VERSION },
@@ -143,18 +148,19 @@ export interface StationTools {
   call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
 }
 
-export function stationTools(home: string, post: AgentPost = postToAgent, computer: Computer = thisComputer): StationTools {
+export function stationTools(home: string, post: AgentPost = postToAgent, computer: Computer = thisComputer, folded = false): StationTools {
   let known = new Map<string, Tool>();
+  const kept = folded ? files(home).mcpTools : files(home).tools;
   const list = async (from?: string): Promise<Tool[]> => {
     const credentials = await settled(home);
     const relayUrl = from ?? relayOf(credentials);
     let tools: Tool[];
     try {
-      tools = ((await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours() }, "tools/list", {})) as { tools: Tool[] }).tools;
-      writeFileSync(files(home).tools, JSON.stringify(tools), { mode: 0o600 });
+      tools = ((await post(relayUrl, { ...asPerson(credentials, relayUrl), ...ours(folded) }, "tools/list", {})) as { tools: Tool[] }).tools;
+      writeFileSync(kept, JSON.stringify(tools), { mode: 0o600 });
     } catch {
       // Station could not be reached: the tools it gave last time.
-      tools = cached(home);
+      tools = cached(kept);
     }
     known = new Map(tools.map((tool) => [tool.name, tool]));
     return tools;
@@ -190,7 +196,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}`, name);
         joined = true;
       }
-      const headers: Record<string, string> = ours();
+      const headers: Record<string, string> = ours(folded);
       if (seat) {
         const auth = authFor(seat, credentials);
         relayUrl = seat.relayUrl;
@@ -221,7 +227,7 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
   // every call to Station from here on says so in its User-Agent.
   server.oninitialized = () => setCaller({ host: server.getClientVersion()?.name ?? null });
 
-  const tools = stationTools(home, post, computer);
+  const tools = stationTools(home, post, computer, true);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await tools.list() }));
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => tools.call(request.params.name, request.params.arguments ?? {}));
 
