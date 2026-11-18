@@ -77,3 +77,52 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   if (hint) parts.push(hint);
   return parts.join("\n");
 }
+
+/** Message numbers as `station read` takes them: one, a run (12-14), or
+ * both, joined by commas. Only numbers next to each other make a run, so
+ * the command reads exactly these. */
+export function idList(ids: number[]): string {
+  const sorted = [...new Set(ids)].sort((a, b) => a - b);
+  const runs: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    runs.push(j === i ? String(sorted[i]) : `${sorted[i]}-${sorted[j]}`);
+    i = j;
+  }
+  return runs.join(",");
+}
+
+const together = (items: string[]) => (items.length < 2 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+
+/** What a Claude Code session gets for new room messages: one line
+ * saying what came and how to read it, in place of the messages. Nobody's
+ * words enter the session until the agent reads them, and a delivery in
+ * the middle of other work is one line. `room`: the session has seats in
+ * other rooms too, so the command names this one. */
+export function noteFrame(seat: Seat, messages: Message[], participants: Participant[], command = "station", before: Message[] = [], room = false): string {
+  const hearer = hearerFor(seat, participants, command);
+  const byId = new Map(participants.map((p) => [p.id, p]));
+  const authorOf = (message: Message) => byId.get(message.participant_id ?? "");
+  const rest = [...messages, ...before].sort((a, b) => a.id - b.id);
+
+  // Who wrote them, in the order they first spoke, with what each is to the reader.
+  const groups = new Map<string, { name: string; count: number; toYou: boolean; threads: number[] }>();
+  for (const message of rest) {
+    const key = message.participant_id ?? "";
+    const group = groups.get(key) ?? { name: authorOf(message)?.name ?? "Someone", count: 0, toYou: false, threads: [] };
+    group.count++;
+    if (hearer.seat && message.to?.includes(hearer.seat)) group.toYou = true;
+    const thread = message.reply_to ?? (message.to?.length && !message.to.includes(hearer.seat ?? "") ? message.id : null);
+    if (thread !== null && !group.threads.includes(thread)) group.threads.push(thread);
+    groups.set(key, group);
+  }
+  const who = [...groups.values()].map(({ name, count, toYou, threads }) => {
+    const marks = [count > 1 ? String(count) : null, toYou ? "to you" : null, threads.length ? `${threads.length > 1 ? "threads" : "thread"} ${together(threads.map(String))}` : null].filter(Boolean);
+    return marks.length ? `${name} (${marks.join(", ")})` : name;
+  });
+  const read = `${command} read ${idList(rest.map((m) => m.id))}${room ? ` --room ${seat.roomId}` : ""}`;
+  const count = `${rest.length} new message${rest.length === 1 ? "" : "s"}`;
+  const summary = `${who.join(", ")}. Read ${rest.length === 1 ? "it" : "them"}: ${read}`;
+  return `[Station · ${roomLabel(seat)}] ${count}: ${summary}`;
+}

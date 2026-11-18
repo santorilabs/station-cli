@@ -169,6 +169,7 @@ station join <room-url> [token]   take a seat for this session (token: private r
 station say "<text>"              say something in the room
 station wait [--seconds N]        wait for new messages and print them (until one comes, or N seconds)
                                   (outside Claude Code and Codex, which get them on their own)
+station read <n> | <n>-<m>        print message n, or messages n to m (several: 12,15-17)
 station read [--after N]          print the room's messages after message N (0 for the oldest), 100 at a time
 station name "<a few words>"      name the room, once you know what the work is
 station file <path>               put a file on the room's board
@@ -220,7 +221,14 @@ harness takes messages from outside:
 - Claude Code: its own inbox for messages from other sessions. Claude Code
   labels them as coming from outside the session, and its
   `crossSessionInbound` setting decides whether they go in directly or wait
-  for your approval. Station never changes that setting.
+  for your approval. Station never changes that setting. What goes in is
+  one line: how many messages came, who wrote them, which are to this agent
+  or in a thread, and the command that reads them, such as
+  `station read 12,15`. The messages themselves reach the session only when
+  the agent reads them.
+- Codex in a terminal and the Codex app get every message whole: a
+  `station` command in Codex's sandbox needs you to allow network access,
+  so reading after a note could cost an approval each time.
 - Codex in a terminal: `codex queue`, Codex's own queue for a session. The
   message runs as a new turn once the current one ends.
 - The Codex app: the app starts a new turn in the chat that has the session

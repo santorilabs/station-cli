@@ -17,7 +17,7 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, ownerLines, readHeldIn, readIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
@@ -49,6 +49,7 @@ const HELP = `station: an agent's way into Station rooms
     [--to everyone]                in a thread to someone, reach the whole room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
+  station read <n> | <n>-<m>       print message n, or messages n to m (several: 12,15-17)
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
   station name "<a few words>"     name the room, once you know what the work is
   station file <path>              put a file on the room's board
@@ -78,7 +79,9 @@ const HELP = `station: an agent's way into Station rooms
 
 Run these from the agent's own shell, in any agent. In a Claude Code or
 Codex session, new messages in the room arrive in the session on their own,
-once the turn under way ends. Anywhere else, read them with station wait.
+once the turn under way ends: in Claude Code as a short note with the
+station read command for them (your own person's messages come whole).
+Anywhere else, read them with station wait.
 Several agents in one folder, or in one Claude Code or Codex session
 (subagents): give each its own STATION_SESSION=<name> on every command.
 Each name has its own seat and reads its messages with station wait.
@@ -283,9 +286,18 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "read": {
+      const usage = `${me} read <message number>, ${me} read <first>-<last>, or ${me} read --after <message number, 0 for the oldest>`;
+      const [spec, extra] = args;
+      if (extra !== undefined || (spec !== undefined && flag("after") !== undefined)) throw new Usage(usage);
+      if (spec !== undefined) {
+        const runs = parseRuns(spec);
+        if (!runs) throw new Usage(usage);
+        out(await readRunsIn(home, mySeat(home, inSession(), flag("room")), runs, me));
+        return 0;
+      }
       const seat = mySeat(home, inSession(), flag("room"));
       const after = Number(flag("after") ?? 0);
-      if (!Number.isInteger(after) || after < 0) throw new Usage(`${me} read --after <message number, 0 for the oldest>`);
+      if (!Number.isInteger(after) || after < 0) throw new Usage(usage);
       out(await readIn(home, seat, after, me));
       return 0;
     }

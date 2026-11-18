@@ -2,7 +2,7 @@
 // guard lets through, held messages it releases, answers on the seat's
 // cards, people asking to join, and the note about held messages. The
 // daemon does the delivery; this decides what goes in it.
-import { askedFrame, askedIn, decisionFrame, decisionsFor, frame } from "./frame.js";
+import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, noteFrame } from "./frame.js";
 import { AGENT_LIMIT, sift, throughOf, WINDOW_MS, type GuardState } from "./guard.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
@@ -69,6 +69,8 @@ export async function handOver(
   room: RoomReader,
   now: number,
   command: string,
+  /** The session has seats in other rooms too: the note's read command names this room. */
+  otherRooms = false,
 ): Promise<HandOver> {
   const chat = batch.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat().participantId);
   const decisions = decisionsFor(seat(), batch.messages);
@@ -92,11 +94,15 @@ export async function handOver(
   const person = earlier.length ? chat.find((m) => kinds.get(m.participant_id ?? "") !== "agent") : undefined;
   const before = person ? admitted.filter((m) => m.id < person.id) : [];
   const said = admitted.slice(before.length);
+  // Claude Code gets a one-line note and reads the messages with station read. Codex still gets every message
+  // whole: a station command in Codex's sandbox needs its person to allow
+  // network access, so reading after a note could cost an approval each time.
+  const chatFrame = seat().harness === "claude-code" ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before);
 
   const parts = [
     // Answers on its cards come first: they are what the agent is waiting for.
     decisions.length ? decisionFrame(seat(), decisions, participants) : null,
-    admitted.length ? frame(seat(), said, participants, command, before) : null,
+    admitted.length ? chatFrame : null,
     // Someone asking to join: the people who can answer may not be looking
     // at the room, so the agents seated there say so.
     asked.length ? askedFrame(seat(), asked, command) : null,

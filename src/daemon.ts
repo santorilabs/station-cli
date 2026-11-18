@@ -4,8 +4,9 @@
 // keeps the seat present while the agent works. When the room says its
 // messages changed (and every 30 s in case a notice was missed) it reads the
 // messages after the seat's position and puts the new chat into the agent's
-// session (Claude Code or Codex) as one message. The position moves only once the message was
-// handed to the session, or might have been: a delivery that may have
+// session (Claude Code or Codex) as one message. Claude Code gets a
+// one-line note and reads the messages with `station read` (frame.ts). The position moves only once the message
+// was handed to the session, or might have been: a delivery that may have
 // landed is never sent again. Each outcome goes to the relay too
 // (`/delivery`), and the board shows it under the newest message.
 //
@@ -148,7 +149,8 @@ export async function runDaemon(home: string): Promise<void> {
           authFor(seat, readCredentials(home)),
         );
         const before = seat.guard ?? freshGuard();
-        const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(key), Date.now(), selfCommand());
+        const otherRooms = seats.some((s) => s.sessionId === seat!.sessionId && s.roomId !== seat!.roomId);
+        const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(key), Date.now(), selfCommand(), otherRooms);
         const { text, handed, guard } = result;
         seat = find(key) ?? seat; // it may have just learned its owner
         if (text) {

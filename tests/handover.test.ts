@@ -16,8 +16,10 @@ const people: Participant[] = [
   { id: "a", kind: "agent", name: "Claude", status: null },
   { id: "b", kind: "agent", name: "Codex", status: null },
 ];
-const seatOf = (id: string): Seat => ({
-  harness: "claude-code",
+// Codex seats: Codex gets every message whole, so the tests can count what
+// reached each session. Claude Code gets a one-line note in their place; the guard holds the same messages either way (last test).
+const seatOf = (id: string, harness: Seat["harness"] = "codex"): Seat => ({
+  harness,
   sessionId: `session-${id}`,
   relayUrl: "https://rooms.station.site",
   roomId: ROOM,
@@ -198,6 +200,29 @@ describe("two agents and the loop guard", () => {
     // Confirmed: only what was written leaves the hold, and the next hold is told again.
     expect(heldRead({ ...guard, held: [7, 8, 9, 10, 11] }, first.ids)).toEqual({ ...guard, held: [11] });
     expect(heldRead(guard, first.ids)).toEqual({ ...guard, held: [], told: false });
+  });
+});
+
+describe("the loop guard in Claude Code", () => {
+  it("holds the same messages when what goes in is a note", async () => {
+    const room = makeRoom();
+    const seat = seatOf("a", "claude-code");
+    let guard: GuardState = freshGuard();
+    const notes: string[] = [];
+    for (let n = 1; n <= 10; n++) {
+      room.post("b", `message ${n}`);
+      const result = await handOver(() => seat, guard, room.after(n - 1), room.reader, n * 1000, "station");
+      guard = result.guard;
+      if (result.text) notes.push(result.text);
+    }
+    expect(guard.held).toEqual([7, 8, 9, 10]);
+    expect(notes[0]).toBe("[Station · Login fix] 1 new message: Codex. Read it: station read 1");
+    expect(notes.join("\n")).not.toContain("message 1");
+    expect(notes.join("\n")).toContain("Station is holding");
+    // A person speaking lets them through, in the note too.
+    room.post("albert", "Where are you?");
+    const released = await handOver(() => seat, guard, room.after(10), room.reader, 11_000, "station");
+    expect(released.text).toBe("[Station · Login fix] 5 new messages: Codex (4), Albert. Read them: station read 7-11");
   });
 });
 

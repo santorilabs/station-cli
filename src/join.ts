@@ -10,13 +10,14 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { lineOf, noteFor, whereOf } from "./mark.js";
+import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
 import { DEFAULT_WEB, files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { addClaim, codeStep, elsewhere, readPending, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, newer, selfCommand } from "./self.js";
+import type { PageReader } from "./handover.js";
 import { Usage } from "./usage.js";
 
 /** The session this process runs inside. Every command works in any
@@ -341,6 +342,86 @@ export async function readIn(home: string, seat: Seat, after: number, me: string
   const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants))) : ["(none)"]), ""];
   lines.push(answer.messages.length === 100 ? `There are more. Read on with: ${me} read --after ${answer.next_after}` : "That is everything up to now.");
   return lines.join("\n");
+}
+
+/** One message number or a run of them, both ends in. */
+export interface Run {
+  from: number;
+  to: number;
+}
+
+/** What `station read` takes besides --after: a message number (12), a
+ * run (12-15), or several joined by commas (12,15-17). Null when it is
+ * none of those. */
+export function parseRuns(spec: string): Run[] | null {
+  const runs: Run[] = [];
+  for (const part of spec.split(",")) {
+    const found = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
+    if (!found) return null;
+    const from = Number(found[1]);
+    const to = found[2] === undefined ? from : Number(found[2]);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) return null;
+    runs.push({ from, to });
+  }
+  return runs.length ? runs : null;
+}
+
+/** The most `station read` prints at once. */
+const READ_AT_ONCE = 100;
+
+/** The chat messages in these runs, read page by page (every row, as
+ * --after reads them). `more`: the first number not read yet, when there
+ * were more than READ_AT_ONCE. */
+export async function messagesIn(runs: Run[], page: PageReader): Promise<{ messages: Message[]; more: number | null }> {
+  const inside = (id: number) => runs.some((run) => id >= run.from && id <= run.to);
+  const last = Math.max(...runs.map((run) => run.to));
+  const found: Message[] = [];
+  let after = Math.min(...runs.map((run) => run.from)) - 1;
+  for (;;) {
+    const answer = await page(after);
+    for (const message of answer.messages) {
+      if (message.id > last) return { messages: found, more: null };
+      if (message.kind !== "chat" || !inside(message.id)) continue;
+      if (found.length === READ_AT_ONCE) return { messages: found, more: message.id };
+      found.push(message);
+    }
+    if (answer.messages.length < 100 || answer.next_after <= after) return { messages: found, more: null };
+    after = answer.next_after;
+  }
+}
+
+/** What `station read 12,15` prints: those messages, marked as every
+ * other read marks them, and how to answer. `otherRooms`: the session has
+ * seats in other rooms too, so each command it prints names this room;
+ * without it, a reply would go to the room the session joined last. */
+export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[]; more: number | null }, participants: Participant[], me: string, otherRooms = false): string {
+  const room = otherRooms ? ` --room ${seat.roomId}` : "";
+  const hearer = hearerFor(seat, participants, me);
+  const byId = new Map(participants.map((p) => [p.id, p]));
+  const authors = read.messages.map((m) => byId.get(m.participant_id ?? ""));
+  const note = noteFor(hearer, authors);
+  const asked = runs.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(", ");
+  const lines = [`[Station · ${roomLabel(seat)}] ${runs.length === 1 && runs[0].from === runs[0].to ? "Message" : "Messages"} ${asked}:`, "", ...(note ? [note, ""] : [])];
+  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants))) : ["(no chat message with that number in this room)"]), "");
+  if (read.more !== null) {
+    const rest = runs.flatMap((run) => (run.to < read.more! ? [] : [{ from: Math.max(run.from, read.more!), to: run.to }]));
+    lines.push(`There are more. Read on with: ${me} read ${rest.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(",")}${room}`);
+  }
+  lines.push(`Reply in the room with: ${me} say${room} "<your reply>"   (keep it to one or two sentences)`);
+  const hint = threadHint(read.messages, `${me} say${room} --reply {thread} "<your reply>"`);
+  if (hint) lines.push(hint);
+  return lines.join("\n");
+}
+
+/** `station read 12`, `12-15` or `12,15-17`, as the seat. */
+export async function readRunsIn(home: string, seat: Seat, runs: Run[], me: string): Promise<string> {
+  const auth = authFor(seat, readCredentials(home));
+  const [read, room] = await Promise.all([
+    messagesIn(runs, (after) => call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, auth)),
+    call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
+  ]);
+  const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId);
+  return numberedText(seat, runs, read, room.participants, me, otherRooms);
 }
 
 const SEAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
