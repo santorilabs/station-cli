@@ -128,6 +128,16 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).toContain("end of the message.");
   });
 
+  it("lists only seats that have not left, but keeps departed authors in recent messages", () => {
+    const old = { ...participants[0], id: "old", left_at: "2026-11-19T00:00:00Z" };
+    const room = { participants: [old, { ...participants[0], left_at: null }, participants[1]], messages: [chat(1, "old", "Earlier hello.")], items: [], board: { title: "Login fix" } };
+    const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
+    expect(lines[1]).toBe("People here: Cursor · app, Yut");
+    expect(lines.join("\n")).toContain("Earlier hello.");
+    const empty = joinedLines("station", { seat: seat(), room: { ...room, participants: [old], messages: [] } as never, owner: null });
+    expect(empty[1]).toBe("People here: ");
+  });
+
   it("passes on what the room says comes after the opener, when it says so", () => {
     const told = (board: object) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board } as never, owner: null });
     expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");

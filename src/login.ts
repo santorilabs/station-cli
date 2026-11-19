@@ -88,6 +88,8 @@ export interface PendingLogin {
   pid?: number;
   port?: number;
   url?: string;
+  /** The helper is exchanging a code for the new sign-in. */
+  trading?: boolean;
   /** Set by the helper when the sign-in failed. */
   error?: string;
 }
@@ -196,9 +198,16 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
   const trade = async (code: string) => {
     // Logged out, or a newer login, since this one started: save nothing.
     if (!mine()) return;
-    const answer = await call<{ token: string; user_id: string; name: string }>(pending.relayUrl, "/cli/token", null, {
-      body: { code, verifier: pending.verifier },
-    });
+    report({ trading: true });
+    let answer: { token: string; user_id: string; name: string };
+    try {
+      answer = await call<typeof answer>(pending.relayUrl, "/cli/token", null, {
+        body: { code, verifier: pending.verifier },
+      });
+    } catch (error) {
+      report({ trading: false });
+      throw error;
+    }
     // Station's own site is not saved, so a sign-in follows DEFAULT_WEB when the domain moves.
     const site = pending.webUrl === DEFAULT_WEB ? {} : { webUrl: pending.webUrl };
     const credentials: Credentials = { relayUrl: pending.relayUrl, ...site, token: answer.token, userId: answer.user_id, name: answer.name };
@@ -289,8 +298,9 @@ function spawnHelper(home: string): void {
  * up to `waitMs` for it to end, even when an older sign-in is saved (the
  * login may be switching accounts). The sign-in on disk once no login is
  * under way, or null while one still is. A failed login is cleared and
- * says why. */
-export async function finishLogin(home: string, waitMs: number): Promise<Credentials | null> {
+ * says why. With `waitForCode` false, only an exchange already under way
+ * gets time to finish, not a link still waiting for the person. */
+export async function finishLogin(home: string, waitMs: number, waitForCode = true): Promise<Credentials | null> {
   const deadline = Date.now() + waitMs;
   for (;;) {
     const pending = readPending(home);
@@ -305,7 +315,7 @@ export async function finishLogin(home: string, waitMs: number): Promise<Credent
       if (readPending(home)?.verifier === pending.verifier) remove(files(home).login);
       continue;
     }
-    if (Date.now() >= deadline) return null;
+    if ((!waitForCode && !pending.trading) || Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }

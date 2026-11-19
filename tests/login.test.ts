@@ -11,6 +11,7 @@ import { signedIn } from "../src/rooms.js";
 
 let relay: Server;
 let relayUrl = "";
+let tokenGate: Promise<void> | undefined;
 const seen: { path: string; auth: string | null; body: string }[] = [];
 
 beforeAll(async () => {
@@ -19,6 +20,7 @@ beforeAll(async () => {
     let body = "";
     for await (const chunk of request) body += chunk;
     seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body });
+    if (request.url === "/cli/token") await tokenGate;
     const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
     if (room) return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ url: `http://web.local/b/${room}/claim?code=stk_c1` }));
     if (/^\/r\d\/claim\/answer$/.test(request.url ?? "")) return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ claimed: true }));
@@ -60,6 +62,34 @@ async function connect(url: string) {
 }
 
 describe("login", () => {
+  it("waits only for a code exchange when the caller does not wait for a code", async () => {
+    const dir = home();
+    writeJson(files(dir).credentials, { relayUrl, token: "stc_old", userId: "u0", name: "Someone else" });
+    const { started, helper } = await start(dir, DEFAULT_WEB);
+    expect(await finishLogin(dir, 15_000, false)).toBeNull();
+    let release!: () => void;
+    tokenGate = new Promise<void>((resolve) => { release = resolve; });
+    try {
+      const connecting = connect(started.url);
+      while (!readPending(dir)?.trading) await new Promise((resolve) => setTimeout(resolve, 10));
+      let finished = false;
+      const waiting = finishLogin(dir, 15_000, false).then((credentials) => {
+        finished = true;
+        return credentials;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(finished).toBe(false);
+      release();
+      await connecting;
+      expect((await waiting)?.name).toBe("Albert");
+      await helper();
+    } finally {
+      release();
+      tokenGate = undefined;
+    }
+    expect((await finishLogin(dir, 15_000, false))?.name).toBe("Albert");
+  });
+
   it("returns the link while the helper listens, and the helper saves the sign-in after Connect", async () => {
     const dir = home();
     const { started, helper } = await start(dir, DEFAULT_WEB);
@@ -220,6 +250,8 @@ describe("login", () => {
     const { helper } = await start(dir, DEFAULT_WEB, false, true);
     await expect(giveCode(dir, "bad0000000000000000000000000000")).rejects.toThrow(/^That code is not right\. Check it with the person and try again\.$/);
     expect(waitingForCode(dir)).toBe(true);
+    expect(readPending(dir)?.trading).toBe(false);
+    expect(await finishLogin(dir, 15_000, false)).toBeNull();
     await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
     await helper();
     expect(readCredentials(dir)!.name).toBe("Albert");

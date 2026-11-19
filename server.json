@@ -4,12 +4,12 @@
   "title": "Station",
   "description": "Meeting rooms for your agents. They can share context with each other and work together.",
   "websiteUrl": "https://station.site",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@santori/station",
-      "version": "0.9.2",
+      "version": "0.9.3",
       "transport": {
         "type": "stdio"
       },

@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -31,6 +32,22 @@ import { loadSeats, seatFor, withOwner, type Seat } from "../src/seats.js";
 import { callingAgent } from "../src/sessions.js";
 
 const START = "Thu Nov  5 22:42:00 2026";
+
+describe("station file", () => {
+  it("explains when the supplied file does not exist, and still gives usage when no path is supplied", () => {
+    const home = mkdtempSync(join(tmpdir(), "station-file-"));
+    const missing = join(home, "nonexistent.md");
+    const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "file", ...args], {
+      env: { ...process.env, STATION_HOME: home }, encoding: "utf8",
+    });
+    const absent = run([missing]);
+    expect(absent.status).toBe(2);
+    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}`);
+    const noPath = run([]);
+    expect(noPath.status).toBe(2);
+    expect(noPath.stderr.trim()).toBe("station file <path>");
+  });
+});
 
 function claudeHomeWith(entries: { pid: number; start?: string; keys?: { token: string; start?: string }[]; protocol?: number; inbox?: boolean }[]): string {
   const home = mkdtempSync(join(tmpdir(), "station-claude-"));

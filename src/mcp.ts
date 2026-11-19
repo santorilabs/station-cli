@@ -86,10 +86,10 @@ function asPerson(credentials: Credentials | null, relayUrl: string): Record<str
   return credentials && credentials.relayUrl === relayUrl ? { Authorization: `Bearer ${credentials.token}` } : {};
 }
 
-/** A login still waiting for the browser gets a moment to finish
+/** A login exchanging a code gets a moment to finish
  * (login.ts), so no call goes out as nobody, or as the account it replaces. */
 async function settled(home: string): Promise<Credentials | null> {
-  if (readPending(home)) await finishLogin(home, 15_000).catch(() => null);
+  if (readPending(home)) await finishLogin(home, 15_000, false).catch(() => null);
   return readPending(home) ? null : readCredentials(home);
 }
 

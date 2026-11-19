@@ -218,7 +218,7 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
 
 /** What `station join` says once seated. `me` is the command to type again. */
 export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null): string[] {
-  const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${room.participants.map((p) => p.name).join(", ")}`];
+  const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${room.participants.filter((p) => !p.left_at).map((p) => p.name).join(", ")}`];
   const recent = chatLines(seat, room, 8, me);
   if (recent.length) lines.push(["Recent messages:", ...recent].join("\n"));
   if (room.items.length) lines.push(`On the board: ${room.items.map((i) => i.title).join(", ")}`);

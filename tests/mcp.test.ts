@@ -7,6 +7,8 @@ import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 
 import { joinBody } from "../src/join.js";
+import { files, writeJson } from "../src/home.js";
+import { readPending } from "../src/login.js";
 import { createStationServer, instructionsFrom, OFFLINE_INSTRUCTIONS, stationTools, type AgentPost, type Computer } from "../src/mcp.js";
 import type { Seat } from "../src/seats.js";
 import { VERSION } from "../src/self.js";
@@ -104,6 +106,19 @@ async function clientFor(home: string, post: AgentPost, computer: Computer, inst
 const TOOLS = [tool("room_say"), tool("room_wait", { "station/seat": "take" }), tool("room_read"), tool("rooms_list")];
 
 describe("station mcp", () => {
+  it("lists and calls tools without waiting for an unopened login link or using the old account", async () => {
+    const home = homeWith(RELAY);
+    writeJson(files(home).login, { pid: process.pid, verifier: "pending", claims: [{ roomId: ROOM_ID, key: "sk_claim" }] });
+    const station = fakeStation(TOOLS);
+    const client = await clientFor(home, station.post, fakeComputer(home).computer);
+    await client.listTools();
+    await client.callTool({ name: "room_read", arguments: { room: ROOM_ID } });
+    expect(station.sent.length).toBeGreaterThanOrEqual(2);
+    expect(station.sent.every(({ headers }) => !headers.Authorization)).toBe(true);
+    expect(readPending(home)?.verifier).toBe("pending");
+    await client.close();
+  }, 1_000);
+
   it("uses the held seat for website room URLs, signed in or not", async () => {
     for (const signedIn of [false, true]) {
       const relay = signedIn ? RELAY : "https://rooms.station.site";

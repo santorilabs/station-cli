@@ -339,7 +339,8 @@ async function main(argv: string[]): Promise<number> {
 
     case "file": {
       const [path] = args;
-      if (!path || !existsSync(path)) throw new Usage("station file <path>");
+      if (!path) throw new Usage("station file <path>");
+      if (!existsSync(path)) throw new Usage(`The file does not exist: ${path}`);
       const seat = mySeat(home, inSession(), flag("room"));
       const name = flag("name") ?? basename(path);
       await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
