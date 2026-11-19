@@ -32,6 +32,7 @@ import { hostname } from "node:os";
 
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
 import { callingAgentName } from "./caller.js";
+import { carryGuest } from "./guest.js";
 import { call } from "./relay.js";
 
 /** How long the helper listens for the website's answer. */
@@ -223,6 +224,8 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
     writeJson(files(home).credentials, credentials);
     remove(files(home).login);
     for (const claim of claims) await claimSeat(pending.relayUrl, claim, answer.token);
+    // Rooms this computer opened with no sign-in become the person's.
+    await carryGuest(home, pending.relayUrl, answer.token);
   };
   try {
     const { port, done } = await listen(pending.state, waitMs, trade);

@@ -31,6 +31,7 @@ import { signUp } from "./signup.js";
 import { useTool } from "./station.js";
 import { toolCommand } from "./tool.js";
 import { webhookCommand } from "./webhooks.js";
+import { guestFor } from "./guest.js";
 import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
@@ -251,8 +252,22 @@ async function main(argv: string[]): Promise<number> {
       return webhookCommand(signedIn(home), args, flag, out, me);
 
     case "new": {
-      const credentials = signedIn(home);
       const title = flag("title") ?? args.join(" ").trim();
+      // No sign-in, and none the person was asked for: a public room, as this computer's own identity (guest.ts).
+      if (!readCredentials(home) && (!waiting || waiting.claims)) {
+        if (flag("team") !== undefined) throw new Usage(`A room in a team needs this computer signed in. Run ${me} login and give your person the link.`);
+        // Asked for a private room: never open a public one in its place.
+        if (flag("public") === "false") throw new Usage(`A private room needs this computer signed in. Run ${me} login and give your person the link. Without that, leave --public=false off and the room is public: anyone with its link can read it.`);
+        const relayUrl = (process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
+        const guest = await guestFor(home, relayUrl);
+        const opened = await call<{ board: { id: string; is_public: boolean; room_url: string }; paste: string; note?: string }>(relayUrl, "/", { token: guest.token }, { body: { ...(title ? { title } : {}), is_public: true } });
+        const webUrl = (process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
+        for (const line of openedLines({ url: opened.board.room_url, page: `${webUrl}/b/${opened.board.id}`, is_public: opened.board.is_public, paste: opened.paste })) out(line);
+        out(`This computer is not signed in, so the room is public: anyone with its link can read it. A private room needs ${me} login first.`);
+        if (opened.note) out(opened.note);
+        return 0;
+      }
+      const credentials = signedIn(home);
       const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true", team: flag("team") });
       for (const line of openedLines(opened)) out(line);
       return 0;

@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,18 @@ describe("station signup --email", () => {
     expect(lines[1]).toContain("by November 26");
     expect(lines[2]).toContain("signup --email");
     expect(lines.join(" ")).not.toContain("—");
+  });
+
+  it("signs up as the identity this computer opened rooms with, so those rooms are the person's", async () => {
+    const dir = home();
+    writeJson(files(dir).guest, { relayUrl, token: "stc_guest-token-0123456789abcdef", userId: "g1" });
+    // The relay makes no new sign-in for an identity it already knows.
+    answer = { status: 201, body: { user_id: "g1", name: "lee", email: "lee@example.test", locks_at: LOCKS } };
+    const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook");
+    expect(seen[0].auth).toBe("Bearer stc_guest-token-0123456789abcdef");
+    expect(readCredentials(dir)).toEqual({ relayUrl, webUrl: "http://web.local", token: "stc_guest-token-0123456789abcdef", userId: "g1", name: "lee" });
+    expect(existsSync(files(dir).guest)).toBe(false);
+    expect(lines[0]).toContain("This computer is signed in");
   });
 
   it("sends the email again with this computer's sign-in, and keeps that sign-in", async () => {

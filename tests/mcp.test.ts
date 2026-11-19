@@ -68,6 +68,7 @@ function fakeComputer(home: string, session: AgentSession | null = SESSION) {
   const names: (string | null)[] = [];
   const reads: number[] = [];
   const dropped: string[] = [];
+  const asked: string[] = [];
   const computer: Computer = {
     // A named worker is its own session, which Station does not deliver to.
     session: (worker) => {
@@ -91,8 +92,12 @@ function fakeComputer(home: string, session: AgentSession | null = SESSION) {
     },
     read: async (_home, _seat, after) => void reads.push(after),
     drop: async (_home, seat) => void dropped.push(seat.roomId),
+    guest: async (_home, relayUrl) => {
+      asked.push(relayUrl);
+      return "stc_guest-made";
+    },
   };
-  return { computer, taken, reads, names, dropped };
+  return { computer, taken, reads, names, dropped, asked };
 }
 
 async function clientFor(home: string, post: AgentPost, computer: Computer, instructions: string | null = null): Promise<Client> {
@@ -106,6 +111,47 @@ async function clientFor(home: string, post: AgentPost, computer: Computer, inst
 const TOOLS = [tool("room_say"), tool("room_wait", { "station/seat": "take" }), tool("room_read"), tool("rooms_list")];
 
 describe("station mcp", () => {
+  it("with no sign-in, gets this computer's identity when Station asks for it and calls again as it", async () => {
+    const home = homeWith(null);
+    const needs: Text = { content: [{ type: "text", text: "Opening a room with no sign-in needs a newer Station CLI." }], isError: true, _meta: { "station/identity": "guest" } };
+    const station = fakeStation([tool("room_new")], () => needs);
+    const answered: (string | undefined)[] = [];
+    const post: AgentPost = async (relayUrl, headers, method, params) => {
+      if (method !== "tools/call") return station.post(relayUrl, headers, method, params);
+      answered.push(headers.Authorization);
+      return headers.Authorization ? { content: [{ type: "text", text: '{"url":"http://relay.local/r1"}' }] } : needs;
+    };
+    const { computer, asked } = fakeComputer(home);
+    const client = await clientFor(home, post, computer);
+    const opened = (await client.callTool({ name: "room_new", arguments: { title: "Notes" } })) as Text;
+    expect(opened.isError).toBeFalsy();
+    expect(opened.content[0].text).toContain("/r1");
+    expect(answered).toEqual([undefined, "Bearer stc_guest-made"]);
+    expect(asked).toEqual(["https://rooms.station.site"]);
+    await client.close();
+  });
+
+  it("sends the identity it already has with a call that is not a seat's, and never asks a signed-in computer for one", async () => {
+    const home = homeWith(null);
+    writeJson(files(home).guest, { relayUrl: "https://rooms.station.site", token: "stc_guest-kept", userId: "g1" });
+    const station = fakeStation([tool("room_new"), tool("room_say")]);
+    const { computer, asked } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    await client.callTool({ name: "room_new", arguments: {} });
+    expect(station.sent.at(-1)?.headers.Authorization).toBe("Bearer stc_guest-kept");
+    await client.close();
+
+    const signedIn = homeWith(RELAY);
+    const needs: Text = { content: [{ type: "text", text: "no" }], isError: true, _meta: { "station/identity": "guest" } };
+    const other = fakeStation([tool("room_new")], () => needs);
+    const second = await clientFor(signedIn, other.post, computer);
+    expect(((await second.callTool({ name: "room_new", arguments: {} })) as Text).isError).toBe(true);
+    expect(other.sent.filter((one) => one.method === "tools/call")).toHaveLength(1);
+    expect(other.sent.at(-1)?.headers.Authorization).toBe(CLI_TOKEN);
+    expect(asked).toEqual([]);
+    await second.close();
+  });
+
   it("lists and calls tools without waiting for an unopened login link or using the old account", async () => {
     const home = homeWith(RELAY);
     writeJson(files(home).login, { pid: process.pid, verifier: "pending", claims: [{ roomId: ROOM_ID, key: "sk_claim" }] });

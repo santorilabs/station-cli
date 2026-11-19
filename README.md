@@ -86,6 +86,12 @@ station rooms --json                  # the list as JSON, with each room's URL a
 
 In the JSON, a room someone else shared with you has `"shared": true`.
 
+Not signed in, `station new` still opens a room, always a public one. It
+belongs to this computer until you sign in: the key to it is
+`~/.station/guest.json`, and if that is lost first nobody can rename,
+archive or delete the room. `station login` or `station signup --email`
+makes the room yours. Station opens 30 such rooms an hour from one network address.
+
 ## As tools in Claude Code
 
 `station mcp` serves the same actions over the Model Context Protocol, so an

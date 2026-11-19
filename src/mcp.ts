@@ -37,6 +37,7 @@ import { CallToolRequestSchema, LATEST_PROTOCOL_VERSION, ListToolsRequestSchema,
 
 import { fetchAsCaller, setCaller } from "./caller.js";
 import { ask } from "./daemon.js";
+import { guestFor, readGuest } from "./guest.js";
 import { DEFAULT_RELAY, files, readCredentials, type Credentials } from "./home.js";
 import { ensureDaemon, inSession, takeSeat } from "./join.js";
 import { finishLogin, readPending } from "./login.js";
@@ -105,6 +106,9 @@ export interface Computer {
   read(home: string, seat: Seat, after: number): Promise<void>;
   /** Lets go of a seat that left its room, as `station leave` does. */
   drop(home: string, seat: Seat): Promise<void>;
+  /** The token of this computer's own identity on a relay, for a computer
+   * with no sign-in (guest.ts): asked for the first time it is needed. */
+  guest(home: string, relayUrl: string): Promise<string>;
 }
 
 export const thisComputer: Computer = {
@@ -119,6 +123,7 @@ export const thisComputer: Computer = {
     const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
     if (!dropped.ok) throw new Error(dropped.error);
   },
+  guest: async (home, relayUrl) => (await guestFor(home, relayUrl)).token,
 };
 
 function cached(path: string): Tool[] {
@@ -220,7 +225,17 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         if (!seat.left && delivers(seat.harness)) headers["X-Station-Delivered"] = "1";
         if (joined) headers["X-Station-Joined"] = "1";
       } else Object.assign(headers, asPerson(credentials, relayUrl));
-      const result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
+      // Not signed in: a call that is not a seat's goes as this computer's
+      // own identity, once it has one.
+      const unsigned = !seat && !headers.Authorization;
+      const guest = unsigned ? readGuest(home, relayUrl) : null;
+      if (guest) headers.Authorization = `Bearer ${guest.token}`;
+      let result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
+      // Station says the call needs that identity (opening a room): get one and call again.
+      if (unsigned && !guest && result._meta?.["station/identity"] === "guest") {
+        headers.Authorization = `Bearer ${await computer.guest(home, relayUrl)}`;
+        result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
+      }
       const after = result._meta?.["station/after"];
       if (seat && !seat.left && typeof after === "number" && after > seat.after) {
         // The seat's place moves, so the next read starts after these.
