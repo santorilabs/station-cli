@@ -113,9 +113,9 @@ passes each call on with what only this computer has:
   with the person's role, as on the website.
 - **A seat, for the one tool that takes one.** `wait` joins the room
   first when the session has no seat there, the way `station join` does, and
-  hands the seat to the daemon. In Claude Code and Codex the room's messages
-  then arrive in the session on their own; in any other agent, `wait`
-  waits for them. `send` needs that seat and says so without it.
+  hands the seat to the daemon. Its answer says how the room's messages
+  reach the session: on their own where Station can put them in, else
+  by calling `wait` again after each reply. `send` needs that seat and says so without it.
 - **Letting a seat go.** `mutate` with the action `room.leave` leaves the
   room as the session's seat, and the CLI stops holding it, as
   `station leave` does. From Station CLI 0.9.1.
