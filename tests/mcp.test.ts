@@ -65,6 +65,7 @@ function fakeComputer(home: string, session: AgentSession | null = SESSION) {
   const taken: string[] = [];
   const names: (string | null)[] = [];
   const reads: number[] = [];
+  const dropped: string[] = [];
   const computer: Computer = {
     // A named worker is its own session, which Station does not deliver to.
     session: (worker) => {
@@ -87,8 +88,9 @@ function fakeComputer(home: string, session: AgentSession | null = SESSION) {
       return seat;
     },
     read: async (_home, _seat, after) => void reads.push(after),
+    drop: async (_home, seat) => void dropped.push(seat.roomId),
   };
-  return { computer, taken, reads, names };
+  return { computer, taken, reads, names, dropped };
 }
 
 async function clientFor(home: string, post: AgentPost, computer: Computer, instructions: string | null = null): Promise<Client> {
@@ -205,6 +207,21 @@ describe("station mcp", () => {
     await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
     expect(taken).toHaveLength(1);
     expect(station.sent.at(-1)!.headers["X-Station-Joined"]).toBeUndefined();
+  });
+
+  it("lets go of the seat when Station says it left the room, as station leave does", async () => {
+    const home = homeWith(RELAY);
+    writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID)]));
+    const station = fakeStation(TOOLS, (name) => ({ content: [{ type: "text", text: `${name} done` }], ...(name === "mutate" ? { _meta: { "station/seat": "drop" } } : {}) }));
+    const { computer, dropped } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    await client.callTool({ name: "room_read", arguments: { room: ROOM_ID } });
+    expect(dropped).toEqual([]);
+    await client.callTool({ name: "mutate", arguments: { action: "room.leave", room: ROOM_ID } });
+    expect(dropped).toEqual([ROOM_ID]);
+    // As the person, nothing is let go: there was no seat.
+    await client.callTool({ name: "mutate", arguments: { action: "room.leave", room: "d0000000-0000-0000-0000-000000000009" } });
+    expect(dropped).toEqual([ROOM_ID]);
   });
 
   it("gives each worker named with `as` its own seat, which waits: several agents in one Claude Code session (subagents)", async () => {

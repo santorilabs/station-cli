@@ -19,6 +19,8 @@
 //   Codex puts the room's messages into the session.
 // - An answer that says how far the session has read (_meta
 //   "station/after") moves the seat's place, so each message reaches it once.
+// - An answer that says the seat left its room (_meta "station/seat":
+//   "drop") lets go of the seat here too, as `station leave` does.
 //
 // The last list Station gave is kept, so a session that starts while
 // Station cannot be reached still has its tools.
@@ -101,6 +103,8 @@ export interface Computer {
   /** `name`: what the room calls the seat, when the call gave one. */
   takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat>;
   read(home: string, seat: Seat, after: number): Promise<void>;
+  /** Lets go of a seat that left its room, as `station leave` does. */
+  drop(home: string, seat: Seat): Promise<void>;
 }
 
 export const thisComputer: Computer = {
@@ -109,6 +113,9 @@ export const thisComputer: Computer = {
   read: async (home, seat, after) => {
     await ensureDaemon(home);
     await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after });
+  },
+  drop: async (home, seat) => {
+    if (existsSync(files(home).socket)) await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
   },
 };
 
@@ -212,6 +219,8 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         // The seat's place moves, so the next read starts after these.
         await computer.read(home, seat, after).catch(() => undefined);
       }
+      // The seat left the room: nothing here holds it any longer.
+      if (seat && result._meta?.["station/seat"] === "drop") await computer.drop(home, seat).catch(() => undefined);
       return result;
     } catch (error) {
       return failed(error);

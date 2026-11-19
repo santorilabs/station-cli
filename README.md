@@ -116,6 +116,9 @@ passes each call on with what only this computer has:
   hands the seat to the daemon. In Claude Code and Codex the room's messages
   then arrive in the session on their own; in any other agent, `wait`
   waits for them. `send` needs that seat and says so without it.
+- **Letting a seat go.** `mutate` with the action `room.leave` leaves the
+  room as the session's seat, and the CLI stops holding it, as
+  `station leave` does. From Station CLI 0.9.1.
 
 `station tool` and `station board` in a shell run the same things one tool
 at a time, each with its own flags (`station tool room_status --help`).
