@@ -49,6 +49,7 @@ export type Request =
   | { op: "list" }
   | { op: "add"; seat: Seat }
   | { op: "drop"; sessionId: string; roomId: string }
+  | { op: "forget"; sessionId: string; roomId: string }
   /** `station wait` read through `after`. */
   | { op: "read"; sessionId: string; roomId: string; after: number }
   /** `station wait` in a session the daemon delivers to: the held messages. */
@@ -99,10 +100,10 @@ export async function runDaemon(home: string): Promise<void> {
       log(`${key} receipt not sent: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
-  let emptySince = seats.length ? null : Date.now();
+  let emptySince = seats.some((s) => !s.left) ? null : Date.now();
 
   const save = () => writeJson(paths.seats, seats);
-  const find = (key: string) => seats.find((seat) => keyOf(seat) === key) ?? null;
+  const find = (key: string) => seats.find((seat) => keyOf(seat) === key && !seat.left) ?? null;
 
   const participantsFor = async (seat: Seat, authors: string[]): Promise<Participant[]> => {
     const key = keyOf(seat);
@@ -113,7 +114,7 @@ export async function runDaemon(home: string): Promise<void> {
     // Someone new spoke: maybe the person this seat works for, come in late.
     const learned = withOwner(seat, room.owner);
     if (learned !== seat) {
-      seats = seats.map((s) => (keyOf(s) === key ? learned : s));
+      seats = seats.map((s) => (keyOf(s) === key ? withOwner(s, room.owner) : s));
       save();
       log(`${key} now knows who it works for`);
     }
@@ -148,11 +149,13 @@ export async function runDaemon(home: string): Promise<void> {
           `/${seat.roomId}/messages?after=${seat.after}`,
           authFor(seat, readCredentials(home)),
         );
+        if (!find(key)) break;
         const before = seat.guard ?? freshGuard();
         const otherRooms = seats.some((s) => s.sessionId === seat!.sessionId && s.roomId !== seat!.roomId);
         const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(key), Date.now(), selfCommand(), otherRooms);
         const { text, handed, guard } = result;
-        seat = find(key) ?? seat; // it may have just learned its owner
+        seat = find(key);
+        if (!seat) break;
         if (text) {
           if (!isRunning(seat.harness, seat.sessionId)) {
             // The tick decides whether it ended.
@@ -173,6 +176,7 @@ export async function runDaemon(home: string): Promise<void> {
           else report(seat, { waiting: result.waiting });
         } else if (guard.held.length) report(seat, { waiting: result.waiting });
         if (answer.next_after === seat.after && JSON.stringify(guard) === JSON.stringify(before)) break;
+        if (!find(key)) break;
         const moved = { ...seat, after: answer.next_after, guard };
         seats = seats.map((s) => (keyOf(s) === key ? moved : s));
         save();
@@ -243,9 +247,9 @@ export async function runDaemon(home: string): Promise<void> {
     waitingSent.delete(key);
     lent.delete(key);
     people.delete(key);
-    seats = seats.filter((s) => keyOf(s) !== key);
+    seats = seats.map((s) => keyOf(s) === key ? { ...s, left: true } : s);
     save();
-    if (!seats.length) emptySince = Date.now();
+    if (!seats.some((s) => !s.left)) emptySince = Date.now();
     if (seat && leave) {
       void call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } }).catch(() => {});
     }
@@ -300,6 +304,12 @@ export async function runDaemon(home: string): Promise<void> {
       drop(keyOf(request), false);
       return { ok: true };
     }
+    if (request.op === "forget") {
+      drop(keyOf(request), false);
+      seats = seats.filter((s) => keyOf(s) !== keyOf(request));
+      save();
+      return { ok: true };
+    }
     if (request.op !== "read" && request.op !== "held" && request.op !== "heldRead") return { ok: false, error: "unknown request" };
     const key = keyOf(request);
     if (!find(key)) return { ok: false, error: "This session has no seat in that room any more. Join again." };
@@ -335,10 +345,10 @@ export async function runDaemon(home: string): Promise<void> {
   // their sessions.
   chmodSync(paths.socket, 0o600);
   log(`daemon ${process.pid} (Station ${VERSION}) listening; ${seats.length} seat(s)`);
-  for (const seat of seats) connectLive(seat);
+  for (const seat of seats.filter((s) => !s.left)) connectLive(seat);
 
   const tick = setInterval(() => {
-    for (const seat of [...seats]) {
+    for (const seat of seats.filter((s) => !s.left)) {
       const key = keyOf(seat);
       if (!delivers(seat.harness)) {
         if (Date.now() - Date.parse(seat.seenAt ?? seat.joinedAt) > SHELL_GONE_MS) drop(key, true);

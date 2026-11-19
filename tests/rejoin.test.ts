@@ -1,0 +1,137 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { ask } from "../src/daemon.js";
+import { files } from "../src/home.js";
+import { mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
+import type { Message } from "../src/relay.js";
+import { loadSeats, seatFor, type Seat } from "../src/seats.js";
+import { shellSession } from "../src/sessions.js";
+
+const ROOM = "b0000000-0000-0000-0000-000000000001";
+let home: string;
+let daemon: ChildProcess | null = null;
+let relay: Server | null = null;
+afterEach(async () => {
+  if (daemon) {
+    const exited = new Promise((resolve) => daemon!.once("exit", resolve));
+    daemon.kill();
+    await exited;
+    daemon = null;
+  }
+  relay?.close();
+  if (home) rmSync(home, { recursive: true, force: true });
+});
+
+async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<Seat>; participantId?: string } = {}) {
+  home = mkdtempSync(join(tmpdir(), "st-rejoin-"));
+  const calls: { key: string | undefined; name: string }[] = [];
+  const polls: number[] = [];
+  const messages = options.messages ?? [];
+  relay = createServer(async (req, res) => {
+    const path = new URL(req.url!, "http://localhost");
+    res.setHeader("Content-Type", "application/json");
+    if (path.pathname === `/${ROOM}/messages`) {
+      const after = Number(path.searchParams.get("after"));
+      polls.push(after);
+      res.end(JSON.stringify({ messages: messages.filter((m) => m.id > after), next_after: Math.max(after, ...messages.map((m) => m.id)) }));
+      return;
+    }
+    if (path.pathname === `/${ROOM}`) {
+      res.end(JSON.stringify({ participants: [{ id: "other", kind: "person", name: "Person" }], owner: null }));
+      return;
+    }
+    if (!req.url?.endsWith("/join")) { res.writeHead(503); res.end("{}"); return; }
+    let raw = "";
+    for await (const part of req) raw += part;
+    const body = JSON.parse(raw);
+    calls.push({ key: req.headers.authorization, name: body.name });
+    res.setHeader("Content-Type", "application/json");
+    if (stale && req.headers.authorization) { res.writeHead(stale); res.end(JSON.stringify({ error: "old key" })); return; }
+    res.writeHead(201);
+    res.end(JSON.stringify({ participant: { id: options.participantId ?? "p1", name: body.name }, key: "sts_new", board: { title: "Room" }, messages, participants: [], items: [] }));
+  });
+  await new Promise<void>((resolve) => relay!.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
+  const session = shellSession("install", {}, "/work/app");
+  const seat: Seat = { harness: "shell", sessionId: session.id, relayUrl: url, roomId: ROOM, roomTitle: "Room", participantId: "p1", name: "Chosen name", via: "room", roomToken: "sts_kept", ownerSeat: "owner", after: 3, joinedAt: new Date().toISOString(), left: true, ...options.seat };
+  writeFileSync(files(home).seats, JSON.stringify([seat]));
+  if (seat.via === "cli") writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "stc_signed_in", userId: "person", name: "Person" }));
+  daemon = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "daemon"], { env: { ...process.env, STATION_HOME: home }, stdio: "ignore" });
+  for (let i = 0; i < 100; i++) {
+    if (await ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false)) return { calls, polls, url, session, seat };
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("daemon did not start");
+}
+
+describe("a session coming back after leaving", () => {
+  const awayMessage: Message = { id: 7, participant_id: "other", kind: "chat", body: "Posted while you were away", created_at: new Date().toISOString() };
+
+  it("wait returns messages posted while away after rejoining the same seat", async () => {
+    const { session, url, seat, polls } = await setup(0, { messages: [awayMessage] });
+    const joined = await takeSeat(home, session, `${url}/${ROOM}`);
+    expect(joined.seat.after).toBe(seat.after);
+    expect(loadSeats(files(home).seats)[0].after).toBe(seat.after);
+    expect(await waitIn(home, joined.seat, 0, "station")).toContain(awayMessage.body);
+    expect(polls).toEqual([seat.after]);
+    expect(loadSeats(files(home).seats)[0].after).toBe(awayMessage.id);
+  });
+
+  it("starts a fresh participant after the join's newest message", async () => {
+    const { session, url } = await setup(0, { messages: [awayMessage], participantId: "fresh" });
+    const joined = await takeSeat(home, session, `${url}/${ROOM}`);
+    expect(joined.seat.after).toBe(awayMessage.id);
+  });
+
+  it("registers a room-key seat when a signed-in seat rejoins after leave and logout", async () => {
+    const { session, url, calls, seat } = await setup(0, { seat: { via: "cli", roomToken: null, left: false } });
+    await ask(files(home).socket, { op: "drop", sessionId: session.id, roomId: ROOM });
+    rmSync(files(home).credentials);
+    const joined = await takeSeat(home, session, `${url}/${ROOM}`);
+    expect(calls).toEqual([{ key: undefined, name: seat.name }]);
+    expect(joined.seat).toMatchObject({ via: "room", roomToken: "sts_new" });
+    expect(seatFor(loadSeats(files(home).seats), session.id)).toMatchObject({ via: "room", roomToken: "sts_new" });
+  });
+
+  it("loads an old seat file as current and excludes a left seat with a helpful error", async () => {
+    const { session, seat, url } = await setup();
+    expect(seatFor(loadSeats(files(home).seats), session.id)).toBeNull();
+    expect(() => mySeat(home, session, ROOM)).toThrow(`join ${url}/${ROOM}`);
+    expect(seatFor([{ ...seat, left: undefined }], session.id)?.participantId).toBe("p1");
+  });
+
+  it("wait rejoins with the kept key and name, and drop retains that seat", async () => {
+    const { session, calls, url } = await setup();
+    const joined = await seatOrJoin(home, session, url, ROOM);
+    expect(calls).toEqual([{ key: "Bearer sts_kept", name: "Chosen name" }]);
+    expect(joined.seat.participantId).toBe("p1");
+    await ask(files(home).socket, { op: "drop", sessionId: session.id, roomId: ROOM });
+    expect(loadSeats(files(home).seats)[0]).toMatchObject({ left: true, participantId: "p1", roomToken: "sts_new", name: "Chosen name", via: "room", sessionId: session.id });
+    expect(seatFor(loadSeats(files(home).seats), session.id)).toBeNull();
+    await takeSeat(home, session, `${url}/${ROOM}`, { name: "Explicit" });
+    expect(calls.at(-1)).toEqual({ key: "Bearer sts_new", name: "Explicit" });
+    expect(loadSeats(files(home).seats)).toHaveLength(1);
+    expect(loadSeats(files(home).seats)[0].left).toBeUndefined();
+  });
+
+  it.each([401, 403, 404])("forgets a refused key (%s) and joins fresh", async (status) => {
+    const { session, calls, url } = await setup(status);
+    await takeSeat(home, session, `${url}/${ROOM}`);
+    expect(calls.map((c) => c.key)).toEqual(["Bearer sts_kept", undefined]);
+    expect(loadSeats(files(home).seats)).toHaveLength(1);
+    expect(loadSeats(files(home).seats)[0].roomToken).toBe("sts_new");
+  });
+
+  it("does not discard a seat on a transient error", async () => {
+    const { session, calls, url } = await setup(500);
+    await expect(takeSeat(home, session, `${url}/${ROOM}`)).rejects.toThrow("old key");
+    expect(calls).toHaveLength(1);
+    expect(loadSeats(files(home).seats)[0].roomToken).toBe("sts_kept");
+  });
+});

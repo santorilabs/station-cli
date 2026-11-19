@@ -249,6 +249,24 @@ describe("station mcp", () => {
     expect(station.sent.at(-1)!.headers["X-Station-Joined"]).toBeUndefined();
   });
 
+  it("passes calls from a left seat with its kept credential until a marked tool rejoins it", async () => {
+    const home = homeWith(RELAY);
+    writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID, { left: true })]));
+    const refusal = { content: [{ type: "text", text: "This seat left the room. Join again to come back as the same seat." }], isError: true, _meta: { "station/after": 12 } };
+    const station = fakeStation(TOOLS, () => refusal);
+    const { computer, taken, reads } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    expect(await client.callTool({ name: "room_say", arguments: { room: ROOM_ID, text: "after leave" } })).toMatchObject(refusal);
+    expect(station.sent.at(-1)!.headers).toMatchObject({ Authorization: "Bearer sk_seat-key", "X-Participant": "p-seat" });
+    expect(station.sent.at(-1)!.headers["X-Station-Delivered"]).toBeUndefined();
+    expect(station.sent.at(-1)!.headers["X-Station-Joined"]).toBeUndefined();
+    expect(taken).toEqual([]);
+    expect(reads).toEqual([]);
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
+    expect(station.sent.at(-1)!.headers).toMatchObject({ Authorization: "Bearer sk_s1", "X-Participant": "p-s1", "X-Station-Joined": "1" });
+  });
+
   it("lets go of the seat when Station says it left the room, as station leave does", async () => {
     const home = homeWith(RELAY);
     writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID)]));

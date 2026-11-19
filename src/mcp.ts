@@ -115,7 +115,9 @@ export const thisComputer: Computer = {
     await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after });
   },
   drop: async (home, seat) => {
-    if (existsSync(files(home).socket)) await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
+    await ensureDaemon(home);
+    const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
+    if (!dropped.ok) throw new Error(dropped.error);
   },
 };
 
@@ -205,6 +207,9 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}${invite}`, name);
         joined = true;
       }
+      if (!seat && roomId && caller) {
+        seat = loadSeats(files(home).seats).find((s) => s.left && s.sessionId === caller.id && s.roomId === roomId && s.relayUrl === relayUrl) ?? null;
+      }
       const headers: Record<string, string> = ours(folded);
       if (seat) {
         const auth = authFor(seat, credentials);
@@ -212,12 +217,12 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         headers.Authorization = `Bearer ${auth.token}`;
         if (auth.participant) headers["X-Participant"] = auth.participant;
         headers["X-Station-After"] = String(seat.after);
-        if (delivers(seat.harness)) headers["X-Station-Delivered"] = "1";
+        if (!seat.left && delivers(seat.harness)) headers["X-Station-Delivered"] = "1";
         if (joined) headers["X-Station-Joined"] = "1";
       } else Object.assign(headers, asPerson(credentials, relayUrl));
       const result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
       const after = result._meta?.["station/after"];
-      if (seat && typeof after === "number" && after > seat.after) {
+      if (seat && !seat.left && typeof after === "number" && after > seat.after) {
         // The seat's place moves, so the next read starts after these.
         await computer.read(home, seat, after).catch(() => undefined);
       }

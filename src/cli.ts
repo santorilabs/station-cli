@@ -260,7 +260,12 @@ async function main(argv: string[]): Promise<number> {
 
     case "wait": {
       const session = inSession();
-      const seat = mySeat(home, session, flag("room"));
+      const room = flag("room");
+      const seats = loadSeats(files(home).seats);
+      const left = seats.filter((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room))).sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0];
+      const seat = !seatFor(seats, session.id, room) && left
+        ? (await takeSeat(home, session, `${left.relayUrl}/${left.roomId}`)).seat
+        : mySeat(home, session, room);
       // Written out in full before the position moves: an exit right after
       // console.log can cut a long batch short on a pipe.
       const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
@@ -447,8 +452,10 @@ async function main(argv: string[]): Promise<number> {
     case "leave": {
       const session = inSession();
       const seat = mySeat(home, session, flag("room"));
+      await ensureDaemon(home);
       await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } });
-      if (existsSync(files(home).socket)) await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId }).catch(() => {});
+      const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
+      if (!dropped.ok) throw new Error(dropped.error);
       out(`Left ${roomLabel(seat)}.`);
       return 0;
     }

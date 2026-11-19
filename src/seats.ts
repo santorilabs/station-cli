@@ -7,6 +7,7 @@ import type { GuardState } from "./guard.js";
 import type { Harness } from "./sessions.js";
 
 export interface Seat {
+  left?: boolean;
   /** What runs the session: seats saved before Codex read as Claude Code. */
   harness: Harness;
   /** The Claude Code session id, the Codex thread id, or for any other agent a hash of this install and its folder (or STATION_SESSION). */
@@ -48,7 +49,7 @@ export function authFor(seat: Seat, credentials: Credentials | null): Auth {
 /** The calling session's seat: the one in `room` when given (a room URL,
  * an id, or the start of one), else the one it joined last. */
 export function seatFor(seats: Seat[], sessionId: string, room?: string): Seat | null {
-  const mine = seats.filter((seat) => seat.sessionId === sessionId);
+  const mine = seats.filter((seat) => seat.sessionId === sessionId && !seat.left);
   if (room) return mine.find((seat) => room.includes(seat.roomId) || seat.roomId.startsWith(room)) ?? null;
   return mine.sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0] ?? null;
 }

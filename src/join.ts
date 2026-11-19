@@ -12,7 +12,7 @@ import { answers, ask } from "./daemon.js";
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
 import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
 import { DEFAULT_WEB, files, installId, readCredentials, stationHome } from "./home.js";
-import { call, parseRoomUrl, type Message, type Participant, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { addClaim, codeStep, elsewhere, readPending, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
@@ -84,7 +84,11 @@ export async function ensureDaemon(home: string): Promise<void> {
 /** The calling session's seat, in `room` when given. */
 export function mySeat(home: string, session: AgentSession, room?: string): Seat {
   const seat = seatFor(loadSeats(files(home).seats), session.id, room);
-  if (!seat) throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
+  if (!seat) {
+    const left = loadSeats(files(home).seats).find((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room)));
+    if (left) throw new Usage(`This session left the room. Come back with: ${selfCommand()} join ${left.relayUrl}/${left.roomId}`);
+    throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
+  }
   return seat;
 }
 
@@ -169,10 +173,21 @@ export async function takeSeat(
     via = "room";
     token = null;
   }
-  const name = (options.name ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
+  const kept = loadSeats(files(home).seats).find((s) => s.sessionId === session.id && s.roomId === roomId && s.relayUrl === relayUrl);
+  const name = (options.name ?? kept?.name ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
-  const joined = await joinOrAsk(relayUrl, roomId, token, body, options);
+  let joined: JoinAnswer;
+  try {
+    joined = await joinOrAsk(relayUrl, roomId, kept?.roomToken ?? token, body, options);
+    if (kept?.roomToken) via = kept.via;
+  } catch (error) {
+    if (!kept?.roomToken || !(error instanceof RelayError) || ![401, 403, 404].includes(error.status)) throw error;
+    await ensureDaemon(home);
+    const forgotten = await ask(files(home).socket, { op: "forget", sessionId: session.id, roomId });
+    if (!forgotten.ok) throw new Error(forgotten.error);
+    joined = await joinOrAsk(relayUrl, roomId, token, body, options);
+  }
   const participantId = joined.participant.id;
   // From now on the seat calls with its own key, when the room gave one.
   const seatToken = joined.key ?? token;
@@ -190,7 +205,7 @@ export async function takeSeat(
     // The join answers as the seat: the seat of the person it works for,
     // when they have one here.
     ownerSeat: joined.owner ?? null,
-    after: Math.max(0, ...joined.messages.map((m) => m.id)),
+    after: kept?.participantId === participantId ? kept.after : Math.max(0, ...joined.messages.map((m) => m.id)),
     joinedAt: new Date().toISOString(),
     seenAt: new Date().toISOString(),
   };
