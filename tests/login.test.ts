@@ -38,7 +38,7 @@ const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
 
 /** Starts a login with the helper in this process, the way `station login`
  * starts it in its own. */
-async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = []) {
+async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = [], agent: string | null = null) {
   let helper: Promise<void> = Promise.resolve();
   const started = await startLogin(
     dir,
@@ -50,6 +50,7 @@ async function start(dir: string, webUrl: string, signUp = false, remote = false
     },
     remote,
     claims,
+    agent,
   );
   return { started, helper: () => helper };
 }
@@ -104,6 +105,14 @@ describe("login", () => {
     expect(credentials.name).toBe("Albert");
     // The secret is gone once it is used.
     expect(readPending(dir)).toBeNull();
+  });
+
+  it("names the agent that ran station login in the link the helper makes", async () => {
+    const dir = home();
+    const { started } = await start(dir, DEFAULT_WEB, false, false, [], "codex");
+    expect(new URL(started.url).searchParams.get("agent")).toBe("codex");
+    const none = await start(home(), DEFAULT_WEB);
+    expect(new URL(none.started.url).searchParams.has("agent")).toBe(false);
   });
 
   it("makes a seat that came in with no sign-in the person's who signs in", async () => {

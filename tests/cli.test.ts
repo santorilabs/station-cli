@@ -316,6 +316,8 @@ describe("signing in and finding rooms", () => {
     const up = new URL(loginUrl("https://station.site", 51234, "st", "ch", "laptop", true));
     expect(up.pathname).toBe("/signup");
     expect(up.searchParams.get("next")).toBe(`${url.pathname}${url.search}`);
+    // The agent that asked rides along, so the page can show its mark.
+    expect(new URL(loginUrl("https://station.site", null, "st", "ch", "devin-box", false, "devin")).searchParams.get("agent")).toBe("devin");
   });
 
   it("reads a room URL and picks the session's seat", () => {

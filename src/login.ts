@@ -31,6 +31,7 @@ import { createServer } from "node:http";
 import { hostname } from "node:os";
 
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
+import { callingAgentName } from "./caller.js";
 import { call } from "./relay.js";
 
 /** How long the helper listens for the website's answer. */
@@ -53,15 +54,17 @@ export function elsewhere(env: NodeJS.ProcessEnv = process.env, platform: string
 }
 
 /** The link the person opens. With no port, the website shows them the
- * code to give the agent instead of sending the browser to 127.0.0.1. */
-export function loginUrl(webUrl: string, port: number | null, state: string, challenge: string, label: string, signUp = false): string {
+ * code to give the agent instead of sending the browser to 127.0.0.1.
+ * `agent` names the agent that asked, so the page can show its mark. */
+export function loginUrl(webUrl: string, port: number | null, state: string, challenge: string, label: string, signUp = false, agent: string | null = null): string {
   const params = new URLSearchParams(port === null ? { challenge, host: label } : { port: String(port), state, challenge, host: label });
+  if (agent) params.set("agent", agent);
   const connect = `/cli/login?${params}`;
   // Someone with no account yet: the sign-up page, which comes back here.
   return signUp ? `${webUrl}/signup?next=${encodeURIComponent(connect)}` : `${webUrl}${connect}`;
 }
 
-/** The computer's name on the page ("Connect the Station CLI on <label>?").
+/** The computer's name on the page ("Codex on <label> wants to connect").
  * Elsewhere it is often a container's random id, which the person cannot
  * place, so the page says it is another computer than theirs. */
 export function loginLabel(host: string, remote: boolean): string {
@@ -78,6 +81,9 @@ export interface PendingLogin {
   label: string;
   signUp: boolean;
   startedAt: number;
+  /** The agent that ran `station login` (callingAgentName). The helper
+   * runs detached, so it cannot look this up itself. */
+  agent?: string;
   /** The person's browser is on another computer: they bring the code back by hand. */
   remote?: boolean;
   /** Seats this computer took with no sign-in, in rooms on relayUrl: once
@@ -220,7 +226,7 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
   };
   try {
     const { port, done } = await listen(pending.state, waitMs, trade);
-    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, pending.remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp) });
+    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, pending.remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp, pending.agent ?? null) });
     await done;
   } catch (error) {
     report({ error: error instanceof Error ? error.message : String(error) });
@@ -252,6 +258,7 @@ export async function startLogin(
   launch: (home: string) => void = spawnHelper,
   remote = false,
   claims: PendingLogin["claims"] = [],
+  agent: string | null = callingAgentName(),
 ): Promise<PendingLogin & { url: string }> {
   // A newer login replaces one still listening.
   const before = readPending(home);
@@ -267,6 +274,7 @@ export async function startLogin(
     signUp,
     startedAt: Date.now(),
     ...(remote ? { remote } : {}),
+    ...(agent ? { agent } : {}),
     ...(claims.length ? { claims } : {}),
   };
   writeJson(files(home).login, pending);

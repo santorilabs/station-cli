@@ -43,6 +43,14 @@ function session(): { harness: string; agent: string | null } {
 
 const clean = (value: string | null) => value?.replace(/\s+/g, "-").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40) || null;
 
+/** The agent running this process, as the login page names it: the
+ * harness (claude-code, codex), else the program above this one
+ * (cursor-agent, devin). A hint for the page's picture, never a check. */
+export function callingAgentName(): string | null {
+  const { harness, agent } = session();
+  return clean(harness === "shell" ? agent : harness);
+}
+
 export function userAgent(): string {
   const product = `station-${caller.mode}/${VERSION}`;
   if (caller.mode === "daemon") return product;
