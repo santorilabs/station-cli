@@ -27,6 +27,7 @@ import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.j
 import { callingAgent, delivers, deliverTo } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, selfCommand } from "./self.js";
+import { signUp } from "./signup.js";
 import { useTool } from "./station.js";
 import { toolCommand } from "./tool.js";
 import { webhookCommand } from "./webhooks.js";
@@ -37,6 +38,9 @@ const HELP = `station: an agent's way into Station rooms
   station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code>
                                    sign this computer in through the website: prints the link and
                                    exits (in a terminal it waits); --signup makes a free account first
+  station signup --email <address>
+                                   sign your person up with their email: this computer is signed in at
+                                   once and can open private rooms; they confirm from an email within 7 days
   station logout | whoami
   station rooms [--json]           your rooms, your teams' rooms, the ones shared with you, and who is in each
   station new [--title "<title>"] [--public] [--team <team>]
@@ -111,7 +115,7 @@ const TYPES: Record<string, string> = {
 
 /** The commands this CLI has of its own. Any other word is looked up in
  * the commands Station defines (commands.ts). */
-const OWN = ["login", "login-helper", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "join", "wait", "read", "say", "name", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
+const OWN = ["login", "login-helper", "signup", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "join", "wait", "read", "say", "name", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
 
 /** The help, with the commands Station defines as it last listed them
  * (asked for now when this computer has never had the list). */
@@ -144,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
   // sign-in gives the helper a moment to save it (login.ts). Not one a join
   // started for its seat's person: the seat works without it.
   const waiting = readPending(home);
-  if (!["login", "login-helper", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && waiting && !waiting.claims) {
+  if (!["login", "login-helper", "signup", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && waiting && !waiting.claims) {
     await finishLogin(home, 15_000);
   }
 
@@ -195,6 +199,16 @@ async function main(argv: string[]): Promise<number> {
       // Only this login's own sign-in counts, not one saved before it.
       if (!credentials || credentials.token === before) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
       out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`);
+      return 0;
+    }
+
+    case "signup": {
+      const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
+      const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
+      const email = (flag("email") ?? args[0] ?? "").trim();
+      // The agent asks; it never guesses an address or takes one from a file.
+      if (!email || email === "true") throw new Usage(`${me} signup --email <address>. Ask the person you work for which email to sign up with, then run it with that one.`);
+      for (const line of await signUp(home, relayUrl, webUrl, email, me)) out(line);
       return 0;
     }
 
