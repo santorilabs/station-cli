@@ -179,9 +179,10 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       const credentials = await settled(home);
       let relayUrl = relayOf(credentials);
       let roomId: string | null = null;
+      let inviteToken: string | undefined;
       if (typeof args.room === "string") {
         try {
-          ({ relayUrl, roomId } = roomRef(credentials, args.room));
+          ({ relayUrl, roomId, inviteToken } = roomRef(credentials, args.room));
         } catch {
           // Not a room this computer can read; the tool says what is wrong with it.
         }
@@ -200,7 +201,8 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         // Says why when this is not an agent's session that can hold a seat.
         // The seat's name, when the call gives one (room_wait's `name`), as station join --name.
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
-        seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}`, name);
+        const invite = inviteToken ? `?${new URLSearchParams({ invite_token: inviteToken })}` : "";
+        seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}${invite}`, name);
         joined = true;
       }
       const headers: Record<string, string> = ours(folded);

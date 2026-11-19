@@ -250,7 +250,7 @@ async function main(argv: string[]): Promise<number> {
       // Prompts from before carried a token. Rooms take none now.
       if (extra !== undefined && /^stn_/.test(extra)) out("Room tokens are gone; joining with the room's address.");
       const session = inSession();
-      const held = seatFor(loadSeats(files(home).seats), session.id, parseRoomUrl(url).roomId);
+      const held = seatFor(loadSeats(files(home).seats), session.id, parseRoomUrl(url, readCredentials(home)).roomId);
       if (held && session.harness !== "shell") out(`This session already has a seat in ${roomLabel(held)}, as ${held.name}; this join is the same seat. ${ANOTHER_AGENT}`);
       const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
       for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null)) out(line);

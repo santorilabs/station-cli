@@ -157,9 +157,9 @@ export async function takeSeat(
   // This computer's sign-in; else nothing. A public room takes nothing; a
   // private one then has the agent ask to join, and it waits here until
   // someone in the room lets it in.
-  const { relayUrl, roomId, inviteToken } = parseRoomUrl(url);
-  const invite = options.invite || inviteToken;
   const credentials = readCredentials(home);
+  const { relayUrl, roomId, inviteToken } = parseRoomUrl(url, credentials);
+  const invite = options.invite || inviteToken;
   let via: Seat["via"];
   let token: string | null;
   if (credentials && credentials.relayUrl === relayUrl) {

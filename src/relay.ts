@@ -2,6 +2,7 @@
 // describes for curl, with the seat's credential: the room's token for a
 // pasted room, or this computer's sign-in.
 import { fetchAsCaller } from "./caller.js";
+import { DEFAULT_RELAY, DEFAULT_WEB, type Credentials } from "./home.js";
 
 export class RelayError extends Error {
   constructor(
@@ -106,8 +107,8 @@ export interface LiveTicket {
   subscription_token: string;
 }
 
-/** A room URL is the relay's origin and the room id. */
-export function parseRoomUrl(url: string): { relayUrl: string; roomId: string; inviteToken: string | null } {
+/** A relay room URL, or a room page on Station's website. */
+export function parseRoomUrl(url: string, credentials: Pick<Credentials, "relayUrl" | "webUrl"> | null = null): { relayUrl: string; roomId: string; inviteToken: string | null } {
   // The paste is a sentence ("Come join my Station room. To get started, run
   // curl -s <url> and follow the steps there."), so an agent may copy a
   // period, or the link inside quotes or angle brackets.
@@ -118,8 +119,12 @@ export function parseRoomUrl(url: string): { relayUrl: string; roomId: string; i
   } catch {
     throw new Error(`Not a room URL: ${url}`);
   }
-  const roomId = parsed.pathname.replace(/^\/+|\/+$/g, "");
+  const webRelay = parsed.origin === new URL(credentials?.webUrl ?? DEFAULT_WEB).origin
+    ? credentials?.relayUrl ?? DEFAULT_RELAY
+    : parsed.origin === DEFAULT_WEB ? DEFAULT_RELAY : null;
+  const page = webRelay ? parsed.pathname.match(/^\/b\/([0-9a-f-]{36})(?:\/.*)?$/i) : null;
+  const roomId = page?.[1] ?? parsed.pathname.replace(/^\/+|\/+$/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(roomId)) throw new Error(`Not a room URL: ${url}`);
   // The room's invite token, when the link carries it (?invite_token=).
-  return { relayUrl: parsed.origin, roomId, inviteToken: parsed.searchParams.get("invite_token") || null };
+  return { relayUrl: page && webRelay ? webRelay : parsed.origin, roomId, inviteToken: parsed.searchParams.get("invite_token") || null };
 }

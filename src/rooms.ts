@@ -104,11 +104,11 @@ export function openedLines(opened: Opened): string[] {
 
 /** A room named by its URL or its id. An id alone is on this computer's
  * relay (the one it signed in to), else Station's. */
-export function roomRef(credentials: Credentials | null, room: string): { relayUrl: string; roomId: string } {
+export function roomRef(credentials: Credentials | null, room: string): { relayUrl: string; roomId: string; inviteToken?: string } {
   const trimmed = room.trim();
   if (/^https?:\/\//i.test(trimmed)) {
-    const { relayUrl, roomId } = parseRoomUrl(trimmed);
-    return { relayUrl, roomId };
+    const { relayUrl, roomId, inviteToken } = parseRoomUrl(trimmed, credentials);
+    return { relayUrl, roomId, ...(inviteToken ? { inviteToken } : {}) };
   }
   const id = trimmed.replace(/^[<("'`]+|[>)"'`.,;:!?]+$/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Usage(`Not a room URL or id: ${room}`);

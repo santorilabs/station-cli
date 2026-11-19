@@ -310,6 +310,19 @@ describe("signing in and finding rooms", () => {
     // The room's invite token rides along, also with the paste's quotes.
     expect(parseRoomUrl('"https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b?invite_token=sti_abcdefghijklmnopqrstuv"').inviteToken).toBe("sti_abcdefghijklmnopqrstuv");
     expect(() => parseRoomUrl("https://rooms.station.site/not-a-room")).toThrow();
+    const id = "c5293b1c-60e3-4033-93a8-33269867842b";
+    for (const suffix of ["", "/", "/claim", "/claim?code=example", "?invite_token=sti_example"]) {
+      expect(parseRoomUrl(`https://station.site/b/${id}${suffix}`)).toEqual({
+        relayUrl: "https://rooms.station.site", roomId: id,
+        inviteToken: suffix.includes("invite_token") ? "sti_example" : null,
+      });
+    }
+    expect(parseRoomUrl(`http://web.local/b/${id}/claim?invite_token=sti_example`, { webUrl: "http://web.local", relayUrl: "http://relay.local" })).toEqual({
+      relayUrl: "http://relay.local", roomId: id, inviteToken: "sti_example",
+    });
+    expect(() => parseRoomUrl(`https://unknown.example/b/${id}`)).toThrow("Not a room URL");
+    expect(() => parseRoomUrl("https://station.site/b/")).toThrow("Not a room URL");
+    expect(() => parseRoomUrl("https://station.site/b/not-a-room")).toThrow("Not a room URL");
     const older = seat({ roomId: "aaaaaaaa-0000-0000-0000-000000000000", joinedAt: "2026-11-06T00:00:00Z" });
     const newer = seat();
     expect(seatFor([older, newer], "s1")?.roomId).toBe(newer.roomId);

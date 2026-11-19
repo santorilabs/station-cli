@@ -104,6 +104,31 @@ async function clientFor(home: string, post: AgentPost, computer: Computer, inst
 const TOOLS = [tool("room_say"), tool("room_wait", { "station/seat": "take" }), tool("room_read"), tool("rooms_list")];
 
 describe("station mcp", () => {
+  it("uses the held seat for website room URLs, signed in or not", async () => {
+    for (const signedIn of [false, true]) {
+      const relay = signedIn ? RELAY : "https://rooms.station.site";
+      const home = homeWith(signedIn ? RELAY : null);
+      writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID, { relayUrl: relay })]));
+      const station = fakeStation(TOOLS);
+      const client = await clientFor(home, station.post, fakeComputer(home).computer);
+      const web = signedIn ? "http://web.local" : "https://station.site";
+      await client.callTool({ name: "room_read", arguments: { room: `${web}/b/${ROOM_ID}/claim?code=example` } });
+      expect(station.sent.at(-1)).toMatchObject({ relayUrl: relay, headers: { Authorization: "Bearer sk_seat-key" } });
+      await client.close();
+    }
+  });
+
+  it.each([`${RELAY}/${ROOM_ID}`, `http://web.local/b/${ROOM_ID}`])("keeps the invite token when taking a seat from %s", async (url) => {
+    const home = homeWith(RELAY);
+    const station = fakeStation([tool("wait", { "station/seat": "take" })]);
+    const { computer, taken } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    await client.listTools();
+    await client.callTool({ name: "wait", arguments: { room: `${url}?invite_token=sti_example&other=ignored` } });
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}?invite_token=sti_example`]);
+    await client.close();
+  });
+
   it("lists Station's tools as Station gives them, asking each time, so a new tool needs no new CLI", async () => {
     const home = homeWith(RELAY);
     const station = fakeStation([...TOOLS]);

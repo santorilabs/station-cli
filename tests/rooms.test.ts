@@ -257,6 +257,8 @@ describe("the signed-in person's rooms", () => {
     expect(roomRef(credentials, ROOM_ID)).toEqual({ relayUrl: relay.url, roomId: ROOM_ID });
     expect(roomRef(credentials, `"${ROOM_ID}".`)).toEqual({ relayUrl: relay.url, roomId: ROOM_ID });
     expect(roomRef(null, ROOM_ID).relayUrl).toBe("https://rooms.station.site");
+    expect(roomRef(null, `https://station.site/b/${ROOM_ID}/claim?code=example`)).toEqual({ relayUrl: "https://rooms.station.site", roomId: ROOM_ID });
+    expect(roomRef({ ...credentials, webUrl: "http://web.local" }, `http://web.local/b/${ROOM_ID}?invite_token=sti_example`)).toEqual({ relayUrl: relay.url, roomId: ROOM_ID, inviteToken: "sti_example" });
     expect(() => roomRef(credentials, "login-fix")).toThrow(/Not a room URL or id/);
   });
 
