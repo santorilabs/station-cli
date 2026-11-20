@@ -86,7 +86,7 @@ function makeReader(id: string, room: ReturnType<typeof makeRoom>) {
 const linesFrom = (texts: string[], who: string) =>
   texts.flatMap((text) => {
     const lines = text.split("\n");
-    return lines.flatMap((line, i) => (line === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
+    return lines.flatMap((line, i) => (line.replace(/ \[thread \d+\]:$/, ":") === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
   });
 
 describe("two agents and the loop guard", () => {
@@ -107,7 +107,7 @@ describe("two agents and the loop guard", () => {
     // The board is told what went in: never past message 6 while 7 to 10 wait.
     expect(Math.max(...claude.receipts)).toBe(6);
 
-    expect(await claude.waitForHeld()).toContain("Codex (an agent):\n| message 7");
+    expect(await claude.waitForHeld()).toMatch(/Codex \(an agent\) \[thread \d+\]:\n\| message 7/);
     const all = linesFrom(claude.got, "Codex");
     expect(all).toEqual(Array.from({ length: 10 }, (_, i) => `message ${i + 1}`));
     expect(claude.receipts.at(-1)).toBe(10);
@@ -159,7 +159,7 @@ describe("two agents and the loop guard", () => {
     }
     expect(claude.guard.held).toHaveLength(10);
     room.post("albert", "Stop and tell me where you got to.");
-    const text = (await claude.pump(20_000))!;
+    const text = (await claude.pump(20_000))!.replace(/ \[thread \d+\]:/g, ":");
     const person = text.indexOf("Albert (the person you work for): Stop and tell me where you got to.");
     const label = text.indexOf("Before that, other agents said");
     const firstHeld = text.indexOf("Codex (an agent):\n| message 7 ");
@@ -179,7 +179,7 @@ describe("two agents and the loop guard", () => {
     const claude = makeReader("a", room);
     room.post("b", "first");
     room.post("albert", "second");
-    const text = (await claude.pump(1000))!;
+    const text = (await claude.pump(1000))!.replace(/ \[thread \d+\]:/g, ":");
     expect(text.indexOf("Codex (an agent):\n| first")).toBeLessThan(text.indexOf("Albert (the person you work for): second"));
     expect(text).not.toContain("Before that");
   });

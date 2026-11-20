@@ -422,9 +422,8 @@ export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[
     const rest = runs.flatMap((run) => (run.to < read.more! ? [] : [{ from: Math.max(run.from, read.more!), to: run.to }]));
     lines.push(`There are more. Read on with: ${me} read ${rest.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(",")}${room}`);
   }
-  lines.push(`Reply in the room with: ${me} say${room} "<your reply>"   (keep it to one or two sentences)`);
-  const hint = threadHint(read.messages, `${me} say${room} --reply {thread} "<your reply>"`);
-  if (hint) lines.push(hint);
+  const hint = threadHint(read.messages, `${me} say${room} --reply {thread} "<your reply>"`, `${me} say${room} "<your message>"`);
+  lines.push(hint ?? `Say something in the room with: ${me} say${room} "<your message>"   (keep it to one or two sentences)`);
   return lines.join("\n");
 }
 

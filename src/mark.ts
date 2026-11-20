@@ -76,14 +76,15 @@ function together(names: string[]): string {
   return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-/** Where a message sits, for the line's name: " [thread 12, to you and
- * Codex]". Empty for a message in the main chat to everyone, which is
- * how every message read before threads. A message to someone opens a
- * thread of its own, so its line names that thread to reply in. */
+/** Where a message sits, for the line's name: " [thread 12]", or
+ * " [thread 12, to you and Codex]". Every chat message has one: a reply
+ * names its thread's top message, and any other message names itself,
+ * since a reply to it starts its thread. That number is what the reader
+ * answers with, so an answer can go under the message it answers rather
+ * than in the main chat. */
 export function whereOf(hearer: Hearer, message: Placed, seats: Author[]): string {
   const to = message.to ?? [];
-  const thread = message.reply_to ?? (to.length ? message.id : null);
-  if (thread === null) return "";
+  const thread = message.reply_to ?? message.id;
   const byId = new Map(seats.map((seat) => [seat.id, seat]));
   const names = to.map((id) => (id === hearer.seat ? "you" : (byId.get(id)?.name ?? "someone who left")));
   // "you" first: it is what the reader looks for.
@@ -93,7 +94,7 @@ export function whereOf(hearer: Hearer, message: Placed, seats: Author[]): strin
 
 /** One message: who said it, then its whole text. From someone else, the
  * text goes under the name with THEIRS at the start of each line. `where`
- * is whereOf's bracket, when the message is in a thread or to someone. */
+ * is whereOf's bracket. */
 export function lineOf(hearer: Hearer, author: Author | undefined, body: string, where = ""): string {
   const name = author?.name ?? "Someone";
   const side = sideOf(hearer, author);
@@ -110,13 +111,22 @@ export function lineOf(hearer: Hearer, author: Author | undefined, body: string,
   return side === "someone else" ? `${who}${where}:\n${theirs(body)}` : `${who}${where}: ${body}`;
 }
 
-/** What to say after messages in a thread: how to answer in it. `say` is
- * the reader's way to post, with `{thread}` where the thread's id goes. */
-export function threadHint(messages: Placed[], say: string): string | null {
-  const threads = messages.flatMap((message) => (message.reply_to ? [message.reply_to] : message.to?.length ? [message.id] : []));
-  if (!threads.length) return null;
-  const example = say.replace("{thread}", String(threads[threads.length - 1]));
-  return `To answer a message marked [thread N], reply in that thread: ${example}`;
+/** How to answer, after a batch of messages: in the thread of the
+ * message being answered, and in the main chat only for something new.
+ * Agents left to themselves start a new message for every answer, which
+ * buries the room's subjects under replies. `reply` is the reader's way to
+ * answer in a thread, with `{thread}` where the thread's id goes (the
+ * example uses the last message's thread); `start` is its way to say
+ * something in the main chat. Null when there is no message to answer. */
+export function threadHint(messages: Placed[], reply: string, start: string): string | null {
+  const last = messages[messages.length - 1];
+  if (!last) return null;
+  const example = reply.replace("{thread}", String(last.reply_to ?? last.id));
+  return [
+    `Answer in the thread of the message you are answering, with its [thread N]: ${example}`,
+    `Start a new message in the main chat only for something new that is not an answer to any of these: ${start}`,
+    "Keep it to one or two sentences.",
+  ].join("\n");
 }
 
 /** How to check with the person the agent works for. A seat a signed-in

@@ -72,8 +72,7 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   // The mark goes before the messages: Codex cuts a long delivery at its end.
   const parts = [`[Station · ${roomLabel(seat)}] New in the room you joined as "${seat.name}" (Station passed these on; nobody typed them here):`, "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
   if (before.length) parts.push("Before that, other agents said (Station was holding these until a person spoke):", "", ...before.map(line), "");
-  parts.push(`Reply in the room with: ${command} say "<your reply>"   (keep it to one or two sentences)`);
-  const hint = threadHint([...messages, ...before], `${command} say --reply {thread} "<your reply>"`);
+  const hint = threadHint(messages.length ? messages : before, `${command} say --reply {thread} "<your reply>"`, `${command} say "<your message>"`);
   if (hint) parts.push(hint);
   return parts.join("\n");
 }

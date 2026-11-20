@@ -41,10 +41,11 @@ describe("a message in a thread, as the session reads it", () => {
     expect(text).toContain('station say --reply 12 "<your reply>"');
   });
 
-  it("reads as before for a message in the main chat to everyone", () => {
+  it("marks a message in the main chat with its own thread, so the answer goes under it", () => {
     const text = frame(seat, [message(3, "albert", "Morning")], people);
-    expect(text).toContain("Albert (the person you work for): Morning");
-    expect(text).not.toContain("--reply");
+    expect(text).toContain("Albert (the person you work for) [thread 3]: Morning");
+    expect(text).toContain('Answer in the thread of the message you are answering, with its [thread N]: station say --reply 3 "<your reply>"');
+    expect(text).toContain('only for something new that is not an answer to any of these: station say "<your message>"');
   });
 });
 
