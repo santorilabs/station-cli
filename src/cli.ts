@@ -18,7 +18,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
-import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, openBrowser, readPending, runHelper, startLogin } from "./login.js";
+import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin } from "./login.js";
 import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
 import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
@@ -186,7 +186,7 @@ async function main(argv: string[]): Promise<number> {
       if (!remote && flag("no-browser") !== "true") openBrowser(url);
       out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${url}`);
       if (remote) {
-        out(`The link works for ten minutes. Post it to the person you work for. Their browser is not on this computer. ${codeStep(me, true)}`);
+        out(`The link works for ${linkLasts(true)}. Post it to the person you work for. Their browser is not on this computer. ${codeStep(me, true)}`);
         return 0;
       }
       // A terminal waits and says who signed in; an agent's shell moves on.

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
+import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, linkLasts, listenFor, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
 import { signedIn } from "../src/rooms.js";
 
 let relay: Server;
@@ -290,6 +290,24 @@ describe("login", () => {
     expect(() => signedIn(remote)).toThrow(/station login --code=<the code>/);
     await giveCode(remote, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
     await second.helper();
+  });
+
+  it("keeps a link for a person on another computer for a day, since they bring the code back by hand", async () => {
+    expect(listenFor(true)).toBe(24 * 60 * 60_000);
+    expect(listenFor(false)).toBe(10 * 60_000);
+    expect(linkLasts(true)).toBe("a day");
+    expect(linkLasts(false)).toBe("ten minutes");
+    const dir = home();
+    // The helper with its own wait, as `station login-helper` runs it.
+    const started = await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => void runHelper(h), true);
+    expect(waitingForCode(dir)).toBe(true);
+    expect(new URL(started.url).searchParams.get("port")).toBeNull();
+    await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
+    expect((await finishLogin(dir, 5_000))!.name).toBe("Albert");
+  });
+
+  it("says why no sign-in is waiting for a code", async () => {
+    await expect(giveCode(home(), "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG")).rejects.toThrow(/^No sign-in is waiting for a code here: its link ran out or a newer one replaced it\. Run station login again\.$/);
   });
 
   it("names a computer the person cannot recognize as another computer", () => {

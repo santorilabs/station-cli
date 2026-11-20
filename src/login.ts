@@ -37,6 +37,19 @@ import { call } from "./relay.js";
 
 /** How long the helper listens for the website's answer. */
 export const LISTEN_MS = 10 * 60_000;
+/** A person on another computer brings the code back by hand, often long
+ * after the agent posted the link, so that helper listens for a day. */
+export const REMOTE_LISTEN_MS = 24 * 60 * 60_000;
+
+/** How long the helper listens, and so how long a sign-in link works. */
+export function listenFor(remote: boolean): number {
+  return remote ? REMOTE_LISTEN_MS : LISTEN_MS;
+}
+
+/** The same, in words. */
+export function linkLasts(remote: boolean): string {
+  return remote ? "a day" : "ten minutes";
+}
 
 export function newVerifier(): string {
   return randomBytes(32).toString("base64url");
@@ -132,7 +145,7 @@ export const MAX_TRIES = 5;
  * A refused code is answered with why, and the helper keeps listening for
  * the right one, up to MAX_TRIES. `--code` asks for JSON; a browser gets a
  * page. */
-function listen(state: string, waitMs: number, trade: (code: string) => Promise<void>): Promise<{ port: number; done: Promise<void> }> {
+function listen(state: string, waitMs: number, lasts: string, trade: (code: string) => Promise<void>): Promise<{ port: number; done: Promise<void> }> {
   return new Promise((resolveStart, rejectStart) => {
     let settle: { resolve: () => void; reject: (error: Error) => void };
     const done = new Promise<void>((resolve, reject) => {
@@ -181,7 +194,7 @@ function listen(state: string, waitMs: number, trade: (code: string) => Promise<
         }
       });
     });
-    const timer = setTimeout(() => end(new Error("Nobody finished signing in within ten minutes. Run station login again.")), waitMs);
+    const timer = setTimeout(() => end(new Error(`Nobody finished signing in within ${lasts}. Run station login again.`)), waitMs);
     server.on("error", rejectStart);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
@@ -194,9 +207,10 @@ function listen(state: string, waitMs: number, trade: (code: string) => Promise<
 /** The helper: listens, then trades each code it gets for a token and
  * saves it. `station login-helper` runs it in its own process; tests call
  * it here. */
-export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void> {
+export async function runHelper(home: string, waitMs?: number): Promise<void> {
   const pending = readPending(home);
   if (!pending) return;
+  const remote = Boolean(pending.remote);
   const mine = () => readPending(home)?.verifier === pending.verifier;
   // Only while the file is still this sign-in's: a newer login replaces it.
   const report = (more: Partial<PendingLogin>) => {
@@ -228,8 +242,8 @@ export async function runHelper(home: string, waitMs = LISTEN_MS): Promise<void>
     await carryGuest(home, pending.relayUrl, answer.token);
   };
   try {
-    const { port, done } = await listen(pending.state, waitMs, trade);
-    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, pending.remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp, pending.agent ?? null) });
+    const { port, done } = await listen(pending.state, waitMs ?? listenFor(remote), linkLasts(remote), trade);
+    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp, pending.agent ?? null) });
     await done;
   } catch (error) {
     report({ error: error instanceof Error ? error.message : String(error) });
@@ -343,7 +357,7 @@ export function codeIn(given: string): string | null {
  * back from the website. The helper trades it, as if the browser had come. */
 export async function giveCode(home: string, given: string, command = "station"): Promise<void> {
   const pending = readPending(home);
-  if (!pending || pending.error || !pending.port || !alive(pending.pid)) throw new Error(`No sign-in is waiting for a code here (a link works for ten minutes). Run ${command} login again.`);
+  if (!pending || pending.error || !pending.port || !alive(pending.pid)) throw new Error(`No sign-in is waiting for a code here: its link ran out or a newer one replaced it. Run ${command} login again.`);
   const code = codeIn(given);
   if (!code) throw new Error("That is not a Station sign-in code. Give the code from the page, or the whole address the browser ended on.");
   const response = await fetch(`http://127.0.0.1:${pending.port}/callback?${new URLSearchParams({ code, state: pending.state })}`, {
