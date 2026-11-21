@@ -22,8 +22,9 @@ export type AgentSession =
    * Codex included: several agents can share one folder or one session
    * (subagents), and each name has its own seat. `why` says why Station
    * cannot put messages into it, when a known harness was found but cannot
-   * take them. */
-  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null };
+   * take them. `host`: the Claude Code or Codex session a named worker
+   * runs in, which names its seat ("Claude Code · reviewer"). */
+  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null; host?: "claude-code" | "codex" };
 
 /** Whether Station puts room messages into this kind of session itself.
  * Every other session reads them with `station wait`. */
@@ -35,7 +36,7 @@ export function workerName(given: unknown): string | null {
 }
 
 /** The session for an agent Station cannot put messages into. */
-export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null, within: string | null = null): AgentSession {
+export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null, within: string | null = null, host?: "claude-code" | "codex"): AgentSession {
   const named = workerName(env.STATION_SESSION);
   // Hashed: the join sends the session id to the room, which may be public,
   // and the folder's whole path is not the room's business. A worker in a
@@ -43,7 +44,7 @@ export function shellSession(install: string, env: NodeJS.ProcessEnv = process.e
   // two sessions' workers of one name are two seats.
   const key = named && within ? `${within}\n${named}` : named || cwd;
   const id = `shell-${createHash("sha256").update(`${install}\n${key}`).digest("hex").slice(0, 32)}`;
-  return { harness: "shell", id, cwd, name: named, why };
+  return { harness: "shell", id, cwd, name: named, why, ...(host ? { host } : {}) };
 }
 
 const fromClaude = (claude: ClaudeSession): AgentSession => ({ harness: "claude-code", id: claude.sessionId, cwd: claude.cwd, name: claude.name, claude });

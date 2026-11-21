@@ -5,6 +5,7 @@
 // never disagree.
 import { DEFAULT_RELAY, DEFAULT_WEB, readCredentials, type Credentials } from "./home.js";
 import { codeStep, waitingAt, waitingForCode } from "./login.js";
+import { agentCommand } from "./self.js";
 import { call, parseRoomUrl, type Auth, type RoomState } from "./relay.js";
 import { connectTo, useTool, type Connect } from "./station.js";
 import { NOT_SIGNED_IN, Usage } from "./usage.js";
@@ -36,12 +37,12 @@ export interface Opened {
 }
 
 /** This computer's sign-in, or the error every signed-in action gives. */
-export function signedIn(home: string): Credentials {
+export function signedIn(home: string, me: string = agentCommand()): Credentials {
   const credentials = readCredentials(home);
   // A login under way may be switching accounts: no acting as the old one meanwhile.
   const url = waitingAt(home);
-  if (url && waitingForCode(home)) throw new Usage(`Not signed in yet: the person has not finished at ${url}. ${codeStep("station", true)}`);
-  if (url) throw new Usage(`Not signed in yet: the person has not finished at ${url}. Run this again once they have clicked Connect. ${codeStep("station", false)}`);
+  if (url && waitingForCode(home)) throw new Usage(`Not signed in yet: the person has not finished at ${url}. ${codeStep(me, true)}`);
+  if (url) throw new Usage(`Not signed in yet: the person has not finished at ${url}. Run this again once they have clicked Connect. ${codeStep(me, false)}`);
   if (!credentials) throw new Usage(NOT_SIGNED_IN);
   return credentials;
 }

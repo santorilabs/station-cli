@@ -16,7 +16,7 @@ import { call, parseRoomUrl, RelayError, type Message, type Participant, type Ro
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { addClaim, codeStep, elsewhere, readPending, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
-import { VERSION, newer, selfCommand } from "./self.js";
+import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
 import { Usage } from "./usage.js";
 
@@ -34,7 +34,8 @@ export function inSession(worker: string | null = workerName(process.env.STATION
     // Within the session it works in, when there is one: another session's
     // worker of the same name is another seat.
     const parent = callingAgent();
-    return shellSession(installId(stationHome()), { STATION_SESSION: worker }, process.cwd(), null, parent ? `${parent.harness}:${parent.id}` : null);
+    const host = parent && parent.harness !== "shell" ? parent.harness : undefined;
+    return shellSession(installId(stationHome()), { STATION_SESSION: worker }, process.cwd(), null, parent ? `${parent.harness}:${parent.id}` : null, host);
   }
   const session = callingAgent();
   if (!session) {
@@ -82,14 +83,22 @@ export async function ensureDaemon(home: string): Promise<void> {
 }
 
 /** The calling session's seat, in `room` when given. */
-export function mySeat(home: string, session: AgentSession, room?: string): Seat {
-  const seat = seatFor(loadSeats(files(home).seats), session.id, room);
+export function mySeat(home: string, session: AgentSession, room?: string, me: string = agentCommand()): Seat {
+  const seats = loadSeats(files(home).seats);
+  const seat = seatFor(seats, session.id, room);
   if (!seat) {
-    const left = loadSeats(files(home).seats).find((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room)));
-    if (left) throw new Usage(`This session left the room. Come back with: ${selfCommand()} join ${left.relayUrl}/${left.roomId}`);
-    throw new Usage(`This session has no seat in a room. Run ${selfCommand()} join <room-url> first.`);
+    const left = seats.find((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room)));
+    if (left) throw new Usage(`This session left the room. Come back with: ${me} join ${left.relayUrl}/${left.roomId}`);
+    const elsewhere = room ? seatFor(seats, session.id) : null;
+    if (elsewhere) throw new Usage(`This session has no seat in room ${room}. Its seats: ${seatsOf(seats, session.id).map((s) => `${roomLabel(s)} (--room ${s.roomId})`).join(", ")}.`);
+    throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.`);
   }
   return seat;
+}
+
+/** The session's seats it has not left, newest first. */
+export function seatsOf(seats: Seat[], sessionId: string): Seat[] {
+  return seats.filter((s) => s.sessionId === sessionId && !s.left).sort((a, b) => b.joinedAt.localeCompare(a.joinedAt));
 }
 
 export interface Joined {
@@ -174,7 +183,9 @@ export async function takeSeat(
     token = null;
   }
   const kept = loadSeats(files(home).seats).find((s) => s.sessionId === session.id && s.roomId === roomId && s.relayUrl === relayUrl);
-  const name = (options.name ?? kept?.name ?? `${HARNESS_NAMES[session.harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
+  // A named worker in a Claude Code or Codex session is called after it, so the room shows which agent it is.
+  const harness = session.harness === "shell" && session.host ? session.host : session.harness;
+  const name = (options.name ?? kept?.name ?? `${HARNESS_NAMES[harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
   let joined: JoinAnswer;

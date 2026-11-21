@@ -11,6 +11,16 @@ export function selfCommand(script: string = process.argv[1] ?? ""): string {
   return script.includes("/_npx/") ? `npx -y ${PACKAGE}@latest` : "station";
 }
 
+/** The command a seat types to run Station again as itself. A worker named
+ * with STATION_SESSION keeps the name in front: without it the command acts
+ * for another seat, or for none. */
+export function agentCommand(script: string = process.argv[1] ?? "", env: NodeJS.ProcessEnv = process.env): string {
+  const name = env.STATION_SESSION?.trim().slice(0, 80);
+  if (!name) return selfCommand(script);
+  const quoted = /^[A-Za-z0-9._@:+-]+$/.test(name) ? name : `'${name.replace(/'/g, `'\\''`)}'`;
+  return `STATION_SESSION=${quoted} ${selfCommand(script)}`;
+}
+
 /** This CLI's version, from its package.json (npm always ships it). */
 export const VERSION: string = (() => {
   try {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { flags } from "../src/args.js";
-import { newer, selfCommand } from "../src/self.js";
+import { agentCommand, newer, selfCommand } from "../src/self.js";
 import { callingSession, peerFrames, peerToken, readSession, whyNoInbox, type Ps } from "../src/claude.js";
 import {
   callingThread,
@@ -282,6 +282,13 @@ describe("the command an agent types again", () => {
     expect(selfCommand("/Users/a/.npm/_npx/1a2b3c/node_modules/.bin/station")).toBe("npx -y @santori/station@latest");
     expect(selfCommand("/Users/a/.local/bin/station")).toBe("station");
     expect(selfCommand("/usr/local/lib/node_modules/@santori/station/dist/cli.js")).toBe("station");
+  });
+
+  it("keeps a worker's STATION_SESSION name in front, so the command acts as the same seat", () => {
+    const npx = "/Users/a/.npm/_npx/1a2b3c/node_modules/.bin/station";
+    expect(agentCommand(npx, {})).toBe("npx -y @santori/station@latest");
+    expect(agentCommand(npx, { STATION_SESSION: " reviewer " })).toBe("STATION_SESSION=reviewer npx -y @santori/station@latest");
+    expect(agentCommand("/usr/local/bin/station", { STATION_SESSION: "Sam's agent" })).toBe("STATION_SESSION='Sam'\\''s agent' station");
   });
 });
 

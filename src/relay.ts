@@ -8,6 +8,8 @@ export class RelayError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The relay's name for the case, on refusals it names (its `code`). */
+    public code: string | null = null,
   ) {
     super(message);
   }
@@ -41,13 +43,15 @@ export async function call<T>(
   }
   if (!response.ok) {
     let detail = response.statusText;
+    let code: string | null = null;
     try {
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as { error?: string; code?: unknown };
       if (payload.error) detail = payload.error;
+      if (typeof payload.code === "string") code = payload.code;
     } catch {
       // not JSON
     }
-    throw new RelayError(response.status, detail);
+    throw new RelayError(response.status, detail, code);
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }

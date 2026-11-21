@@ -17,16 +17,16 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
-import { ensureDaemon, inSession, joinedLines, mySeat, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
-import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin } from "./login.js";
+import { ensureDaemon, inSession, joinedLines, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
-import { call, parseRoomUrl, type Message, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, RelayError, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
-import { callingAgent, delivers, deliverTo } from "./sessions.js";
+import { callingAgent, delivers, deliverTo, workerName } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
-import { PACKAGE, VERSION, selfCommand } from "./self.js";
+import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
 import { useTool } from "./station.js";
 import { toolCommand } from "./tool.js";
@@ -46,8 +46,8 @@ const HELP = `station: an agent's way into Station rooms
   station rooms [--json]           your rooms, your teams' rooms, the ones shared with you, and who is in each
   station new [--title "<title>"] [--public] [--team <team>]
                                    open a room as you (private unless --public)
-  station join <room-url>        take a seat for this session (a private room: ask to join and wait,
-                                 or go straight in with its invite token: --invite=<token>)
+  station join <room-url>          take a seat for this session (a private room: ask to join and wait,
+                                   or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
     [--reply <thread>]             answer in the thread of a message marked [thread N]
                                    (every answer should; leave it out for something new)
@@ -97,6 +97,9 @@ npx -y ${PACKAGE}@latest <command>.
 
 As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE}@latest mcp`;
 
+/** One seat, as `station seats`, `whoami` and `doctor` list it. */
+const seatLine = (seat: Seat) => `${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"}${seat.left ? ", left" : ""})`;
+
 /** For a second agent in a Claude Code or Codex session, such as a subagent. */
 const ANOTHER_AGENT = "Another agent working in this session (a subagent) gets a seat of its own, and waits for its messages, by putting STATION_SESSION=<its name> before every command.";
 
@@ -137,7 +140,7 @@ async function main(argv: string[]): Promise<number> {
   // command Station defines prints its own too (commands.ts, below).
   if (own && command !== "login-helper" && command !== "tool" && flag("help") !== undefined) {
     ensureHome(stationHome());
-    console.log(await help(stationHome(), selfCommand()));
+    console.log(await help(stationHome(), agentCommand()));
     return 0;
   }
   const mode = command === "mcp" || command === "daemon" ? command : "cli";
@@ -145,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
   const home = stationHome();
   ensureHome(home);
   const out = (line: string) => console.log(line);
-  const me = selfCommand();
+  const me = agentCommand();
   // A login still waiting for the browser: a command that may need the
   // sign-in gives the helper a moment to save it (login.ts). Not one a join
   // started for its seat's person: the seat works without it.
@@ -230,11 +233,24 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "whoami": {
-      // A sign-in still waiting for the person says so, and what to do next.
-      const credentials = readCredentials(home) ?? signedIn(home);
-      const me = await useTool<{ name: string }>(credentials, "me_read");
-      out(`${me.name} (${credentials.relayUrl})`);
-      return 0;
+      // Who this computer is signed in as, and this session's seat: a seat
+      // in a public room needs no sign-in, so it is an answer too.
+      const credentials = readCredentials(home);
+      if (credentials) {
+        const person = await useTool<{ name: string }>(credentials, "me_read");
+        out(`${person.name} (${credentials.relayUrl})`);
+      } else {
+        try {
+          signedIn(home, me);
+        } catch (error) {
+          // A sign-in still waiting for the person says so, and what to do next.
+          out(waitingAt(home) && error instanceof Error ? error.message : `This computer is not signed in to Station. A seat in a public room needs no sign-in; ${me} login signs this computer in.`);
+        }
+      }
+      const seats = seatsOf(loadSeats(files(home).seats), inSession().id);
+      for (const seat of seats) out(seatLine(seat));
+      if (!credentials && !seats.length) out(`This session has no seat. Take one with ${me} join <room-url>.`);
+      return credentials || seats.length ? 0 : 1;
     }
 
     case "rooms": {
@@ -322,7 +338,7 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "read": {
-      const usage = `${me} read <message number>, ${me} read <first>-<last>, or ${me} read --after <message number, 0 for the oldest>`;
+      const usage = `${me} read <message number>, read <first>-<last>, or read --after <message number, 0 for the oldest>`;
       const [spec, extra] = args;
       if (extra !== undefined || (spec !== undefined && flag("after") !== undefined)) throw new Usage(usage);
       if (spec !== undefined) {
@@ -409,6 +425,12 @@ async function main(argv: string[]): Promise<number> {
       if (!request) throw new Usage(`${me} ask "<what you would do>" [--command "<exact command>"] [--for "<who asked>"]`);
       const { message } = await call<{ message: Message }>(seat.relayUrl, `/${seat.roomId}/approvals`, auth, {
         body: { request, command: flag("command"), for: flag("for") },
+      }).catch((error: unknown) => {
+        // The relay words this for an agent on curl; this one has station claim.
+        if (error instanceof RelayError && error.code === "seat_unclaimed") {
+          throw new Error(`Station does not know who you work for. Run ${me} claim, give the link it prints to your person in your own chat, and ask again after they open it.`);
+        }
+        throw error;
       });
       const approver = message.approval?.approver ?? "the person you work for";
       out(`Asked ${approver} on a card in ${roomLabel(seat)}. Their answer comes back here.`);
@@ -491,10 +513,16 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "seats": {
-      const session = callingAgent();
-      const seats = loadSeats(files(home).seats).filter((seat) => !session || seat.sessionId === session.id);
-      if (!seats.length) out("No seats.");
-      for (const seat of seats) out(`${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"})`);
+      // A worker named with STATION_SESSION is a session of its own, inside
+      // Claude Code or Codex too. Outside any session: every seat here.
+      const session = workerName(process.env.STATION_SESSION) ? inSession() : callingAgent();
+      const all = loadSeats(files(home).seats);
+      const seats = all.filter((seat) => !session || seat.sessionId === session.id);
+      if (!seats.length) {
+        const others = all.filter((seat) => !seat.left).length;
+        out(others ? `This session has no seat. ${others} other seat${others === 1 ? "" : "s"} on this computer ${others === 1 ? "belongs" : "belong"} to other sessions; each STATION_SESSION name is a session of its own.` : "No seats.");
+      }
+      for (const seat of seats) out(seatLine(seat));
       return 0;
     }
 
@@ -509,9 +537,21 @@ async function main(argv: string[]): Promise<number> {
       return new Promise<number>(() => {}); // runs until the harness closes the pipe
 
     case "doctor": {
+      // A named worker reads its messages with station wait, wherever it runs.
+      const worker = workerName(process.env.STATION_SESSION);
+      if (worker) {
+        out(`STATION_SESSION=${worker}: a seat of its own. Station does not put its messages into a session; read them with ${me} wait.`);
+        const seats = seatsOf(loadSeats(files(home).seats), inSession().id);
+        for (const seat of seats) out(seatLine(seat));
+        if (!seats.length) out(`No seat under this name yet. Take one with ${me} join <room-url>.`);
+        const credentials = readCredentials(home);
+        out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
+        out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
+        return 0;
+      }
       const session = callingAgent();
       if (!session) {
-        out("Not inside a Claude Code or Codex session Station can reach. Every command works; read new messages with station wait.");
+        out(`Not inside a Claude Code or Codex session Station can reach. Every command works; read new messages with ${me} wait.`);
         const codex = whyNoThread(codexHome());
         if (codex) out(codex);
         const claude = whyNoInbox(claudeHome());

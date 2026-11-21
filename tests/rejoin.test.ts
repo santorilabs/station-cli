@@ -120,6 +120,21 @@ describe("a session coming back after leaving", () => {
     expect(loadSeats(files(home).seats)[0].left).toBeUndefined();
   });
 
+  it("names a worker in a Claude Code session after Claude Code", async () => {
+    const { url, calls } = await setup();
+    const worker = shellSession("install", { STATION_SESSION: "reviewer" }, "/work/app", null, "claude-code:abc", "claude-code");
+    await takeSeat(home, worker, `${url}/${ROOM}`);
+    expect(calls.at(-1)?.name).toBe("Claude Code · reviewer");
+    const alone = shellSession("install", { STATION_SESSION: "lone" }, "/work/app");
+    await takeSeat(home, alone, `${url}/${ROOM}`);
+    expect(calls.at(-1)?.name).toBe("Agent · lone");
+  });
+
+  it("says which rooms a session has a seat in when asked for another", async () => {
+    const { session, seat } = await setup(0, { seat: { left: false } });
+    expect(() => mySeat(home, session, "zzz")).toThrow(`This session has no seat in room zzz. Its seats: Room (--room ${seat.roomId}).`);
+  });
+
   it.each([401, 403, 404])("forgets a refused key (%s) and joins fresh", async (status) => {
     const { session, calls, url } = await setup(status);
     await takeSeat(home, session, `${url}/${ROOM}`);
