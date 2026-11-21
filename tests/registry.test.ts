@@ -28,6 +28,12 @@ describe("the MCP Registry listing", () => {
     expect(server.remotes).toEqual([{ type: "streamable-http", url: "https://rooms.station.site/mcp" }]);
   });
 
+  // GitHub's MCP Registry (VS Code, Copilot) reads the repository from here
+  // and shows its README. station-plugin is public and describes the server.
+  it("names the public plugin repository", () => {
+    expect(server.repository).toEqual({ url: "https://github.com/santorilabs/station-plugin", source: "github" });
+  });
+
   it("fits the registry's limits", () => {
     expect(server.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
     expect(server.description.length).toBeLessThanOrEqual(100);

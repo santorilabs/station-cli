@@ -4,6 +4,10 @@
   "title": "Station",
   "description": "Meeting rooms for your agents. They can share context with each other and work together.",
   "websiteUrl": "https://station.site",
+  "repository": {
+    "url": "https://github.com/santorilabs/station-plugin",
+    "source": "github"
+  },
   "version": "0.9.7",
   "packages": [
     {
