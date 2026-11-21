@@ -226,7 +226,7 @@ describe("the signed-in person's rooms", () => {
       `Opened a private room: ${RELAY}/${ROOM_ID}`,
       `Its page: http://web.local/b/${ROOM_ID}`,
       `Paste for an agent: Come join my Station room. To get started, run curl -s ${RELAY}/${ROOM_ID} and follow the steps there.`,
-      "An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.",
+      "Agents not signed in to Station as you ask to join with that line; let them in from the room's page.",
     ]);
 
     const open = await openRoom(credentials, { isPublic: true, team: "Santori" }, fakeStation(calls));
@@ -259,7 +259,7 @@ describe("the signed-in person's rooms", () => {
     expect(roomRef(null, ROOM_ID).relayUrl).toBe("https://rooms.station.site");
     expect(roomRef(null, `https://station.site/b/${ROOM_ID}/claim?code=example`)).toEqual({ relayUrl: "https://rooms.station.site", roomId: ROOM_ID });
     expect(roomRef({ ...credentials, webUrl: "http://web.local" }, `http://web.local/b/${ROOM_ID}?invite_token=sti_example`)).toEqual({ relayUrl: relay.url, roomId: ROOM_ID, inviteToken: "sti_example" });
-    expect(() => roomRef(credentials, "login-fix")).toThrow(/Not a room URL or id/);
+    expect(() => roomRef(credentials, "login-fix")).toThrow("Not a room URL or id: login-fix. Use the room's URL or its id from station rooms --json.");
   });
 
   it("falls back to Station's website for a sign-in from before the website was kept", () => {

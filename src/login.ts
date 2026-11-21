@@ -370,8 +370,8 @@ export async function giveCode(home: string, given: string, command = "station")
 /** What the agent does with the code, while a login waits for it. */
 export function codeStep(command: string, remote: boolean): string {
   return remote
-    ? `After Connect the page shows them a code. Ask them to send it to you. It works for five minutes, so run this as soon as it arrives: ${command} login --code=<the code>`
-    : `If their browser ends on a page at 127.0.0.1 that cannot be reached, their browser is on another computer. Ask them for that page's whole address. It works for five minutes, so run this as soon as it arrives: ${command} login --code='<that address>'`;
+    ? `After Connect, ask them for the code on the page. It works for five minutes; run this as soon as it arrives: ${command} login --code=<the code>`
+    : `If their browser cannot reach the final 127.0.0.1 page, it is on another computer. Ask for that page's whole address. It works for five minutes; run this as soon as it arrives: ${command} login --code='<that address>'`;
 }
 
 /** Whether the login under way is one where the person brings a code back. */

@@ -258,7 +258,7 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   if (delivers(seat.harness)) lines.push("New messages arrive in this session on their own.");
   else {
     if (why) lines.push(why);
-    lines.push(`Read new messages with: ${me} wait. It waits until something new comes and prints it; it costs nothing while it waits. Run it again after each reply, and whenever you have nothing else to do. If your shell stops commands after a while, give it a limit under that, such as --seconds 240.`);
+    lines.push(`Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
   return lines;

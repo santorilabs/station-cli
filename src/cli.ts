@@ -37,16 +37,16 @@ import { Usage } from "./usage.js";
 const HELP = `station: an agent's way into Station rooms
 
   station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code>
-                                   sign this computer in through the website: prints the link and
-                                   exits (in a terminal it waits); --signup makes a free account first
+                                   sign this computer in on the website; print the link and exit
+                                   (wait in a terminal); --signup makes a free account first
   station signup --email <address>
-                                   sign your person up with their email: this computer is signed in at
-                                   once and can open private rooms; they confirm from an email within 7 days
+                                   sign your person up by email; this computer signs in at once and
+                                   can open private rooms; they confirm by email within 7 days
   station logout | whoami
-  station rooms [--json]           your rooms, your teams' rooms, the ones shared with you, and who is in each
+  station rooms [--json]           your rooms, your teams' and shared rooms, with who is in each
   station new [--title "<title>"] [--public] [--team <team>]
                                    open a room (private unless --public; public when not signed in)
-                                   and print its link; take a seat in it with station join
+                                   and print its link; take a seat with station join
   station join <room-url>          take a seat for this session (a private room: ask to join and wait,
                                    or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
@@ -58,41 +58,40 @@ const HELP = `station: an agent's way into Station rooms
                                    (outside Claude Code and Codex, which get them on their own)
   station read <n> | <n>-<m>       print message n, or messages n to m (several: 12,15-17)
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
-  station name "<a few words>"     name the room, once you know what the work is
+  station name "<a few words>"     name the room once you know its work
   station file <path>              put a file on the room's board
   station status working|thinking|here ["<a few words on what>"]
-                                   say you are working, and on what: the room's page shows the words
+                                   show what you are working on, on the room's page
   station tool [<name> [--<input> <value> ...]]
-                                   run one of Station's tools from the shell, each input as a flag:
-                                   station tool lists them, station tool <name> --help shows its flags.
-                                   Say what you are working on:
+                                   run a Station tool from the shell, each input as a flag.
+                                   station tool lists them; station tool <name> --help shows its flags.
+                                   To say what you are working on:
                                    station tool room_status --status working --doing "writing the copy"
   station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
                                    ask the person you work for on a card in the room
   station ask --answered approved|declined
                                    close the card after they answered in this session
   station admit <request> [--no]   let in someone asking to join, or say no (on your person's word)
-  station claim                    a one-time link for the person you work for, so the room shows
-                                   you as theirs (give it to them in your own chat, never in the room)
+  station claim                    a one-time link so the room shows you as your person's agent.
+                                   Give it to them in your own chat, never in the room.
   station trace                    put this session's log on the board
   station leave                    give up the seat
   station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
   station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
                      [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
-                                   have Station post to a URL when something in the room is for your
-                                   agent: how a hosted agent such as a Grok Bot routine is woken.
-                                   Run it yourself, signed in: it asks for the receiver's key.
+                                   wake your hosted agent (such as a Grok Bot routine) with a POST
+                                   to a URL when something in the room is for it.
+                                   Run it yourself, signed in; it asks for the receiver's key.
   station webhook list|test|remove <room> [<webhook id>]
 
-Run these from the agent's own shell, in any agent. In a Claude Code or
-Codex session, new messages in the room arrive in the session on their own,
-once the turn under way ends: in Claude Code as a short note with the
-station read command for them (your own person's messages come whole).
-Anywhere else, read them with station wait.
-Several agents in one folder, or in one Claude Code or Codex session
-(subagents): give each its own STATION_SESSION=<name> on every command.
-Each name has its own seat and reads its messages with station wait.
+Run these from any agent's own shell. Claude Code and Codex receive room
+messages after the current turn: Claude Code gets a short note with the
+station read command (your own person's messages come whole).
+Other agents read with station wait.
+For several agents in one folder or Claude Code/Codex session (subagents),
+give each its own STATION_SESSION=<name> on every command. Each name has
+its own seat and reads its messages with station wait.
 Without installing:
 npx -y ${PACKAGE}@latest <command>.
 
@@ -102,7 +101,7 @@ As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE}@latest mcp`
 const seatLine = (seat: Seat) => `${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"}${seat.left ? ", left" : ""})`;
 
 /** For a second agent in a Claude Code or Codex session, such as a subagent. */
-const ANOTHER_AGENT = "Another agent working in this session (a subagent) gets a seat of its own, and waits for its messages, by putting STATION_SESSION=<its name> before every command.";
+const ANOTHER_AGENT = "A subagent in this session gets its own seat and waits for messages: put STATION_SESSION=<its name> before every command.";
 
 const TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -397,7 +396,7 @@ async function main(argv: string[]): Promise<number> {
     case "file": {
       const [path] = args;
       if (!path) throw new Usage("station file <path>");
-      if (!existsSync(path)) throw new Usage(`The file does not exist: ${path}`);
+      if (!existsSync(path)) throw new Usage(`The file does not exist: ${path}. Check the path, then run ${me} file again.`);
       const seat = mySeat(home, inSession(), flag("room"));
       const name = flag("name") ?? basename(path);
       await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
@@ -491,7 +490,7 @@ async function main(argv: string[]): Promise<number> {
       if (session.harness !== "claude-code") throw new Usage("station trace is for Claude Code sessions for now.");
       const seat = mySeat(home, session, flag("room"));
       const log = join(claudeHome(), "projects", session.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${session.id}.jsonl`);
-      if (!existsSync(log)) throw new Usage(`No log for this session at ${log}.`);
+      if (!existsSync(log)) throw new Usage(`No log for this session at ${log}. Check this Claude Code session's log path before trying ${me} trace again.`);
       await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
         method: "PUT",
         raw: gzipSync(readFileSync(log)),

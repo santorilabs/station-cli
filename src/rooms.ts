@@ -99,7 +99,7 @@ export function roomPage(credentials: Pick<Credentials, "webUrl"> | null, roomId
  * and for a private room how an agent gets in. */
 export function openedLines(opened: Opened): string[] {
   const lines = [`Opened a ${opened.is_public ? "public" : "private"} room: ${opened.url}`, `Its page: ${opened.page}`, `Paste for an agent: ${opened.paste}`];
-  if (!opened.is_public) lines.push("An agent that isn't signed in to Station as you asks to join with that line; let it in from the room's page.");
+  if (!opened.is_public) lines.push("Agents not signed in to Station as you ask to join with that line; let them in from the room's page.");
   return lines;
 }
 
@@ -112,7 +112,7 @@ export function roomRef(credentials: Credentials | null, room: string): { relayU
     return { relayUrl, roomId, ...(inviteToken ? { inviteToken } : {}) };
   }
   const id = trimmed.replace(/^[<("'`]+|[>)"'`.,;:!?]+$/g, "");
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Usage(`Not a room URL or id: ${room}`);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Usage(`Not a room URL or id: ${room}. Use the room's URL or its id from ${agentCommand()} rooms --json.`);
   return { relayUrl: credentials?.relayUrl ?? DEFAULT_RELAY, roomId: id };
 }
 

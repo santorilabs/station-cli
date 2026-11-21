@@ -39,7 +39,7 @@ export async function call<T>(
   try {
     response = await fetchAsCaller(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body });
   } catch (error) {
-    throw new RelayError(0, `Could not reach ${base}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new RelayError(0, `Could not reach ${base}: ${error instanceof Error ? error.message : String(error)}. Check the address and connection, then try again.`);
   }
   if (!response.ok) {
     let detail = response.statusText;
@@ -122,14 +122,14 @@ export function parseRoomUrl(url: string, credentials: Pick<Credentials, "relayU
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error(`Not a room URL: ${url}`);
+    throw new Error(`Not a room URL: ${url}. Copy the room's link and try again.`);
   }
   const webRelay = parsed.origin === new URL(credentials?.webUrl ?? DEFAULT_WEB).origin
     ? credentials?.relayUrl ?? DEFAULT_RELAY
     : parsed.origin === DEFAULT_WEB ? DEFAULT_RELAY : null;
   const page = webRelay ? parsed.pathname.match(/^\/b\/([0-9a-f-]{36})(?:\/.*)?$/i) : null;
   const roomId = page?.[1] ?? parsed.pathname.replace(/^\/+|\/+$/g, "");
-  if (!/^[0-9a-f-]{36}$/i.test(roomId)) throw new Error(`Not a room URL: ${url}`);
+  if (!/^[0-9a-f-]{36}$/i.test(roomId)) throw new Error(`Not a room URL: ${url}. Copy the room's link and try again.`);
   // The room's invite token, when the link carries it (?invite_token=).
   return { relayUrl: page && webRelay ? webRelay : parsed.origin, roomId, inviteToken: parsed.searchParams.get("invite_token") || null };
 }

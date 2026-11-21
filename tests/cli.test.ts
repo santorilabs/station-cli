@@ -42,10 +42,32 @@ describe("station file", () => {
     });
     const absent = run([missing]);
     expect(absent.status).toBe(2);
-    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}`);
+    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station file again.`);
     const noPath = run([]);
     expect(noPath.status).toBe(2);
     expect(noPath.stderr.trim()).toBe("station file <path>");
+  });
+});
+
+describe("station help", () => {
+  it("keeps command flags, delivery timing, privacy and separate-seat guidance", () => {
+    const home = mkdtempSync(join(tmpdir(), "station-help-"));
+    writeFileSync(join(home, "tools.json"), JSON.stringify([{ name: "local", inputSchema: { type: "object" } }]));
+    const answer = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "--help"], {
+      env: { ...process.env, STATION_HOME: home }, encoding: "utf8",
+    });
+    expect(answer.status).toBe(0);
+    expect(answer.stderr).toBe("");
+    for (const fact of [
+      "--signup makes a free account first", "confirm by email within 7 days",
+      "private unless --public; public when not signed in", "--invite=<token>",
+      "[thread N]", "--reply <thread>", "--to everyone", "the room can still read it",
+      "--seconds N", "100 at a time", "--answered approved|declined", "on your person's word",
+      "a one-time link", "in your own chat, never in the room", "--wakes-per-day 60",
+      "after the current turn", "your own person's messages come whole", "station read command",
+      "STATION_SESSION=<name> on every command", "its own seat", "station wait",
+      "npx -y @santori/station@latest <command>", "claude mcp add station --",
+    ]) expect(answer.stdout).toContain(fact);
   });
 });
 

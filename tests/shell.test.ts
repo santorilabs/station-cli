@@ -118,6 +118,9 @@ describe("a session Station cannot put messages into", () => {
     const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, "codex exec runs one task.");
     expect(lines).toContain("codex exec runs one task.");
     expect(lines.join("\n")).toContain("Read new messages with: station wait.");
+    expect(lines.join("\n")).toContain("It prints new messages when they arrive; waiting costs nothing.");
+    expect(lines.join("\n")).toContain("Run it again after each reply and whenever idle.");
+    expect(lines.join("\n")).toContain("If your shell limits command time, use a shorter limit, such as --seconds 240.");
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
   });
 

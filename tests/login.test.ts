@@ -277,8 +277,8 @@ describe("login", () => {
   });
 
   it("tells an agent waiting on a login how to use the code, and that it lasts five minutes", async () => {
-    expect(codeStep("station", true)).toContain("five minutes");
-    expect(codeStep("station", false)).toContain("five minutes");
+    expect(codeStep("station", true)).toBe("After Connect, ask them for the code on the page. It works for five minutes; run this as soon as it arrives: station login --code=<the code>");
+    expect(codeStep("station", false)).toBe("If their browser cannot reach the final 127.0.0.1 page, it is on another computer. Ask for that page's whole address. It works for five minutes; run this as soon as it arrives: station login --code='<that address>'");
     const local = home();
     writeJson(files(local).credentials, { relayUrl, token: "stc_old", userId: "u0", name: "Someone else" });
     const first = await start(local, DEFAULT_WEB);
