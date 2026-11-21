@@ -14,7 +14,7 @@ import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
 import { DEFAULT_WEB, files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
-import { addClaim, codeStep, elsewhere, readPending, startLogin } from "./login.js";
+import { addClaim, codeStep, elsewhere, linkLasts, readPending, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
@@ -538,7 +538,7 @@ export async function ownerLines(
   }
   return [
     `Station does not know whose agent this is. Give this link to the person you work for, in your own chat, never the room: ${url}`,
-    "Opening it and clicking Connect makes this agent theirs and signs this computer in, so their next agents here are theirs from the start. They need no account. The link works for ten minutes.",
+    `Opening it and clicking Connect makes this agent theirs and signs this computer in, so their next agents here are theirs from the start. They need no account. The link works for ${linkLasts(remote)}.`,
     codeStep(me, remote),
   ];
 }

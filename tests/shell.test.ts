@@ -165,11 +165,20 @@ describe("a seat the room records nobody for", () => {
     const lines = await ownerLines("/tmp/home", mine, room(null), "station", "https://station.site", start, false);
     expect(lines[0]).toContain("https://station.site/cli/login?challenge=c");
     expect(lines.join("\n")).toContain("They need no account.");
+    expect(lines.join("\n")).toContain("The link works for ten minutes.");
     expect(asked).toEqual([["/tmp/home", mine.relayUrl, "https://station.site", false, undefined, false, [{ roomId: ROOM, key: "sts_seat-key" }]]]);
     // Claimed already, or joined signed in: nothing to do.
     expect(await ownerLines("/tmp/home", mine, room({ participant_id: "yut", name: "Yut", you: false }), "station", "https://station.site", start, false)).toEqual([]);
     expect(await ownerLines("/tmp/home", { ...mine, via: "cli", roomToken: null }, room(null), "station", "https://station.site", start, false)).toEqual([]);
     expect(asked).toHaveLength(1);
+  });
+
+  it("gives the remote claim link's lifetime and explains how to return the code", async () => {
+    const start = (async () => ({ url: "https://station.site/cli/login?challenge=c" })) as never;
+    const mine = { ...seat(), via: "room" as const, roomToken: "sts_seat-key" };
+    const lines = await ownerLines("/tmp/home", mine, room(null), "station", "https://station.site", start, true);
+    expect(lines.join("\n")).toContain("The link works for a day.");
+    expect(lines.join("\n")).toContain("station login --code=<the code>");
   });
 
   it("points at station claim when the sign-in cannot start", async () => {
