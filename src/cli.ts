@@ -19,7 +19,7 @@ import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { ensureDaemon, inSession, joinedLines, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
-import { answerText, cachedTools, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
+import { answerText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
 import { call, parseRoomUrl, RelayError, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
@@ -45,7 +45,8 @@ const HELP = `station: an agent's way into Station rooms
   station logout | whoami
   station rooms [--json]           your rooms, your teams' rooms, the ones shared with you, and who is in each
   station new [--title "<title>"] [--public] [--team <team>]
-                                   open a room as you (private unless --public)
+                                   open a room (private unless --public; public when not signed in)
+                                   and print its link; take a seat in it with station join
   station join <room-url>          take a seat for this session (a private room: ask to join and wait,
                                    or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
@@ -117,6 +118,9 @@ const TYPES: Record<string, string> = {
   ".html": "text/html",
   ".csv": "text/csv",
 };
+
+/** The commands the help lists, for an unknown one. */
+const VISIBLE = ["login", "signup", "logout", "whoami", "rooms", "new", "join", "say", "wait", "read", "name", "file", "status", "tool", "ask", "admit", "claim", "trace", "leave", "seats", "doctor", "mcp", "webhook"];
 
 /** The commands this CLI has of its own. Any other word is looked up in
  * the commands Station defines (commands.ts). */
@@ -282,11 +286,13 @@ async function main(argv: string[]): Promise<number> {
         for (const line of openedLines({ url: opened.board.room_url, page: `${webUrl}/b/${opened.board.id}`, is_public: opened.board.is_public, paste: opened.paste })) out(line);
         out(`This computer is not signed in, so the room is public: anyone with its link can read it. A private room needs ${me} login first.`);
         if (opened.note) out(opened.note);
+        out(`Opening a room gives you no seat in it. Take one with: ${me} join ${opened.board.room_url}`);
         return 0;
       }
       const credentials = signedIn(home);
       const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true", team: flag("team") });
       for (const line of openedLines(opened)) out(line);
+      out(`Opening a room gives you no seat in it. Take one with: ${me} join ${opened.url}`);
       return 0;
     }
 
@@ -601,7 +607,11 @@ async function main(argv: string[]): Promise<number> {
       if (!found) {
         // `station board`: the commands of that group, and nothing done.
         const group = groupOf(tools, command);
-        if (!group.length) throw new Usage(`Unknown command: ${command}\n\n${[HELP, ...commandLines(me, tools)].join("\n")}`);
+        if (!group.length) {
+          // The names only: the whole help is over 5 KB, and an agent asked for none of it.
+          const groups = [...new Set(tools.flatMap((tool) => cliOf(tool)?.command.split(" ")[0] ?? []))];
+          throw new Usage(`Unknown command: ${command}. The commands: ${[...VISIBLE, ...groups].join(", ")}. ${me} help says what each does.`);
+        }
         const lines = commandLines(me, group).slice(1).join("\n");
         const asked = rawArgs.filter((word) => word !== "--help" && word !== "help");
         if (asked.length) throw new Usage(`${me} ${command} has no ${asked[0]}.\n\n${lines}`);

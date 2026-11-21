@@ -58,6 +58,18 @@ describe("station say --to", () => {
     expect(() => seatsNamed(["Grok"], people)).toThrow(/Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex./);
     expect(() => seatsNamed(["codex"], [...people, { id: "c2", kind: "agent", name: "Codex", status: null }])).toThrow(/More than one seat here is called codex/);
   });
+
+  it("takes an agent's name without its harness, the STATION_SESSION it was started with", () => {
+    const workers = [
+      { id: "a", name: "Agent · alpha" },
+      { id: "b", name: "Claude Code · beta" },
+      { id: "c", name: "beta" },
+    ];
+    expect(seatsNamed(["alpha", "Agent · alpha"], workers)).toEqual(["a", "a"]);
+    // A seat with the whole name comes first.
+    expect(seatsNamed(["beta"], workers)).toEqual(["c"]);
+    expect(() => seatsNamed(["gamma"], workers)).toThrow(/Nobody here is called gamma/);
+  });
 });
 
 describe("station say --to, as the relay gets it", () => {

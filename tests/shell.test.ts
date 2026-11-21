@@ -138,6 +138,13 @@ describe("a session Station cannot put messages into", () => {
     expect(empty[1]).toBe("People here: ");
   });
 
+  it("says once that Station cannot tell whose agent it is", () => {
+    const fromYut = [{ id: 1, kind: "chat", participant_id: participants[1].id, body: "Hi." }];
+    const said = (messages: object[]) => joinedLines("station", { seat: seat(), room: { participants, messages, items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n").split("Station cannot tell").length - 1;
+    expect(said(fromYut)).toBe(1);
+    expect(said([])).toBe(1);
+  });
+
   it("passes on what the room says comes after the opener, when it says so", () => {
     const told = (board: object) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board } as never, owner: null });
     expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");

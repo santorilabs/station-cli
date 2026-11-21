@@ -202,7 +202,8 @@ station seats | whoami | doctor
 station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code> | logout
 station rooms [--json]            your rooms, your teams' rooms, the ones shared with you, and who is in each
 station new [--title "<title>"] [--public] [--team <team>]
-                                  open a room as you (private unless --public)
+                                  open a room (private unless --public; public when not signed in)
+                                  and print its link; take a seat in it with station join
 station mcp                       serve these actions as tools (Model Context Protocol, stdio)
 station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
                    [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
