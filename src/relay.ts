@@ -82,7 +82,7 @@ export interface Message {
   body: string;
   /** approved and declined name the card (approval), its agent's seat
    * (agent), its request, and where it was answered (in: room|session). */
-  event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string } | null;
+  event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string; page?: string } | null;
   approval?: { state: "pending" | "approved" | "declined"; approver: string } | null;
   created_at: string;
 }

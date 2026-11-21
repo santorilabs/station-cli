@@ -135,5 +135,20 @@ describe("ask, from a seat nobody has claimed", () => {
     expect(run.status).toBe(0);
     expect(asked).toEqual([{ request: "rm old.md", command: "rm old.md" }]);
     expect(run.out.split("\n")[0]).toBe("Asked Dana on a card in Login fix. Their answer comes back here.");
+    // An older relay sends no page, and the CLI says nothing about one.
+    expect(run.out).not.toContain("link");
+  });
+
+  it("gives the link that opens the room's page on the card, for the person", async () => {
+    const url = await startRelay();
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    const page = `https://station.site/b/${ROOM}?card=9`;
+    answer = { status: 201, body: { message: { id: 9, kind: "approval", body: "rm old.md", approval: { approver: "Dana", state: "pending" } }, page } };
+    const run = await station("alpha", "ask", "rm old.md");
+    expect(run.status).toBe(0);
+    expect(run.out.split("\n").slice(0, 2)).toEqual([
+      "Asked Dana on a card in Login fix. Their answer comes back here.",
+      `Give them this link in this session, not the room. It opens on the card: ${page}`,
+    ]);
   });
 });

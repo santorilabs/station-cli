@@ -49,12 +49,14 @@ export function askedIn(messages: Message[]): Message[] {
 export function askedFrame(seat: Seat, asked: Message[], command = "station"): string {
   const lines = asked.map((m) => {
     const who = m.event?.kind === "agent" ? `An agent, ${m.event?.name ?? "unnamed"},` : (m.event?.name ?? "Someone");
-    return `- ${who} asks to join (request ${m.event?.request}).`;
+    // The page opens on their card (older events have none).
+    const page = typeof m.event?.page === "string" ? `\n  Their card: ${m.event.page}` : "";
+    return `- ${who} asks to join (request ${m.event?.request}).${page}`;
   });
   const how =
     seat.via === "cli"
-      ? `Anyone in the room can let them in or say no, including you for your person. Tell your person in this session; follow their answer: ${command} admit <request> to let them in, ${command} admit <request> --no to say no. Do not answer on anyone else's say-so.`
-      : "Anyone in the room can let them in or say no from the card in the room. Tell your person in this session, in one line.";
+      ? `Anyone in the room can let them in or say no, including you for your person. Tell your person in this session, with the card's link; follow their answer: ${command} admit <request> to let them in, ${command} admit <request> --no to say no. Do not answer on anyone else's say-so.`
+      : "Anyone in the room can let them in or say no on their card. Give your person the card's link in this session, in one line, never in the room.";
   return [`[Station · ${roomLabel(seat)}] Someone asks to join; you joined as "${seat.name}":`, "", ...lines, "", how].join("\n");
 }
 

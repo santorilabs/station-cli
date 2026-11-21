@@ -428,7 +428,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const request = args.join(" ").trim();
       if (!request) throw new Usage(`${me} ask "<what you would do>" [--command "<exact command>"] [--for "<who asked>"]`);
-      const { message } = await call<{ message: Message }>(seat.relayUrl, `/${seat.roomId}/approvals`, auth, {
+      const { message, page } = await call<{ message: Message; page?: string }>(seat.relayUrl, `/${seat.roomId}/approvals`, auth, {
         body: { request, command: flag("command"), for: flag("for") },
       }).catch((error: unknown) => {
         // The relay words this for an agent on curl; this one has station claim.
@@ -439,6 +439,8 @@ async function main(argv: string[]): Promise<number> {
       });
       const approver = message.approval?.approver ?? "the person you work for";
       out(`Asked ${approver} on a card in ${roomLabel(seat)}. Their answer comes back here.`);
+      // The room's page open on this card; an older relay sends none.
+      if (page) out(`Give them this link in this session, not the room. It opens on the card: ${page}`);
       out(`Ask them in this session too. If they answer you here, close the card with: ${me} ask --answered approved|declined`);
       return 0;
     }

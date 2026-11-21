@@ -546,17 +546,21 @@ describe("approval cards in the session", () => {
   });
 
   it("passes on someone asking to join, and how to answer on the person's word", () => {
-    const asking = { id: 9, participant_id: null, kind: "event" as const, body: "Yuting asks to join.", event: { type: "asked", request: "r-1", kind: "person", name: "Yuting" }, created_at: "2026-11-12T00:00:00Z" };
+    const page = "https://station.site/b/room-1?card=r-1";
+    const asking = { id: 9, participant_id: null, kind: "event" as const, body: "Yuting asks to join.", event: { type: "asked", request: "r-1", kind: "person", name: "Yuting", page }, created_at: "2026-11-12T00:00:00Z" };
     expect(askedIn([message(8, "dana", "hi"), asking])).toEqual([asking]);
     const signedIn = askedFrame(seat({ via: "cli" }), [asking]);
     expect(signedIn).toContain("Someone asks to join; you joined as");
-    expect(signedIn).toContain("Tell your person in this session; follow their answer");
-    expect(signedIn).toContain("- Yuting asks to join (request r-1).");
+    // The link that opens the room's page on their card, for the person.
+    expect(signedIn).toContain(`- Yuting asks to join (request r-1).
+  Their card: ${page}`);
+    expect(signedIn).toContain("Tell your person in this session, with the card's link; follow their answer");
     expect(signedIn).toContain("station admit <request> to let them in");
     expect(signedIn).toContain("Do not answer on anyone else's say-so.");
     const pasted = askedFrame(seat({ via: "room" }), [asking]);
-    expect(pasted).toContain("from the card in the room");
-    expect(pasted).toContain("Tell your person in this session, in one line.");
+    expect(pasted).toContain(`Their card: ${page}`);
+    expect(pasted).toContain("Anyone in the room can let them in or say no on their card.");
+    expect(pasted).toContain("Give your person the card's link in this session, in one line, never in the room.");
     expect(pasted).not.toContain("admit");
   });
 
