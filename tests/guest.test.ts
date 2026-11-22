@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -24,7 +25,9 @@ beforeAll(async () => {
     for await (const chunk of request) body += chunk;
     seen.push({ method: request.method ?? "", path: request.url ?? "", auth: request.headers.authorization ?? null, body });
     const json = (status: number, value: unknown) => response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+    if (request.url === "/.well-known/mcp.json") return json(200, { site: "http://web.sandbox" });
     if (request.url === "/cli/guest") return json(201, { token: `stc_guest-${seen.length}`, user_id: "g1" });
+    if (request.url === "/") return json(201, { board: { id: "room1", is_public: true, room_url: `${relayUrl}/room1` }, paste: "Join this room." });
     if (request.url === "/cli/token") return json(200, { token: "stc_account", user_id: "u1", name: "Albert" });
     if (request.url === "/me/carry") return carryStatus === 200 ? json(200, { carried: { opened: 2, joined: 0, shared: 0 } }) : json(carryStatus, { error: "Sign in to carry this browser's rooms into your account." });
     if (request.url === "/me/cli-token") return response.writeHead(204).end();
@@ -42,6 +45,33 @@ beforeEach(() => {
 const home = () => mkdtempSync(join(tmpdir(), "station-guest-"));
 
 describe("a computer with no sign-in", () => {
+  it.each(["flag", "flag over environment", "environment"])("opens a room and creates its guest identity on the same relay: %s", async (source) => {
+    const dir = home();
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, STATION_HOME: dir };
+    delete env.STATION_RELAY_URL;
+    delete env.STATION_WEB_URL;
+    if (source !== "flag") env.STATION_RELAY_URL = source === "environment" ? relayUrl : "http://127.0.0.1:1";
+    const guard = `const original = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        if (new URL(url).origin !== ${JSON.stringify(relayUrl)}) throw new Error("Test refused a request outside its relay.");
+        return original(url, init);
+      };`;
+    const args = ["--import", `data:text/javascript,${encodeURIComponent(guard)}`, "--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "new", "--title", "Guest relay test"];
+    if (source !== "environment") args.push("--relay", `${relayUrl}/`);
+    const answer = await promisify(execFile)(process.execPath, args, { env });
+    expect(answer.stderr).toBe("");
+    expect(answer.stdout).toContain(`Opened a public room: ${relayUrl}/room1`);
+    expect(answer.stdout).toContain("Its page: http://web.sandbox/b/room1");
+    expect(seen).toMatchObject([
+      { method: "GET", path: "/.well-known/mcp.json", auth: null },
+      { method: "POST", path: "/cli/guest", auth: null },
+      { method: "POST", path: "/", auth: "Bearer stc_guest-2" },
+    ]);
+    expect(JSON.parse(seen[2].body)).toEqual({ title: "Guest relay test", is_public: true });
+    expect(readGuest(dir, relayUrl)?.relayUrl).toBe(relayUrl);
+    expect(readCredentials(dir)).toBeNull();
+  });
+
   it("asks Station for its identity once and keeps it where only this user reads it", async () => {
     const dir = home();
     expect(readGuest(dir, relayUrl)).toBeNull();

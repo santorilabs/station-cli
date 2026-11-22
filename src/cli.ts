@@ -278,7 +278,7 @@ async function main(argv: string[]): Promise<number> {
         if (flag("team") !== undefined) throw new Usage(`A room in a team needs this computer signed in. Run ${me} login and give your person the link.`);
         // Asked for a private room: never open a public one in its place.
         if (flag("public") === "false") throw new Usage(`A private room needs this computer signed in. Run ${me} login and give your person the link. Without that, leave --public=false off and the room is public: anyone with its link can read it.`);
-        const relayUrl = (process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
+        const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
         // Before the room opens, so a failed lookup leaves no room nobody was told about.
         const webUrl = await siteOf(relayUrl, process.env.STATION_WEB_URL ?? null);
         const guest = await guestFor(home, relayUrl);
