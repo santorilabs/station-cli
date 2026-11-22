@@ -3,6 +3,7 @@
 // pasted room, or this computer's sign-in.
 import { fetchAsCaller } from "./caller.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, type Credentials } from "./home.js";
+import { proxyIgnored } from "./proxy.js";
 
 export class RelayError extends Error {
   constructor(
@@ -39,7 +40,12 @@ export async function call<T>(
   try {
     response = await fetchAsCaller(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body });
   } catch (error) {
-    throw new RelayError(0, `Could not reach ${base}: ${error instanceof Error ? error.message : String(error)}. Check the address and connection, then try again.`);
+    const why = error instanceof Error ? error.message : String(error);
+    // Node 20 has no way to use a proxy from the environment.
+    const next = proxyIgnored()
+      ? `A proxy is set (HTTPS_PROXY), and Node ${process.versions.node} does not send requests through it. Node 22.21 or later does: run the CLI with that Node, or join with the curl steps the room link gives.`
+      : "Check the address and connection, then try again.";
+    throw new RelayError(0, `Could not reach ${base}: ${why}. ${next}`);
   }
   if (!response.ok) {
     let detail = response.statusText;

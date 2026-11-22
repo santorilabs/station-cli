@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { call, parseRoomUrl, RelayError } from "../src/relay.js";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe("CLI request messages", () => {
   it("keeps successful JSON and empty replies unchanged", async () => {
@@ -13,9 +16,20 @@ describe("CLI request messages", () => {
 
   it("gives a next step for a connection failure, keeping its cause", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("connection refused")));
+    for (const name of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) vi.stubEnv(name, "");
     await expect(call("http://relay.local", "/room", null)).rejects.toMatchObject({
       status: 0,
       message: "Could not reach http://relay.local: connection refused. Check the address and connection, then try again.",
+    });
+  });
+
+  it("says when a proxy is set that this Node does not use", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("fetch failed")));
+    vi.stubEnv("HTTPS_PROXY", "http://proxy:3128");
+    vi.stubEnv("NODE_USE_ENV_PROXY", "");
+    await expect(call("http://relay.local", "/room", null)).rejects.toMatchObject({
+      status: 0,
+      message: `Could not reach http://relay.local: fetch failed. A proxy is set (HTTPS_PROXY), and Node ${process.versions.node} does not send requests through it. Node 22.21 or later does: run the CLI with that Node, or join with the curl steps the room link gives.`,
     });
   });
 

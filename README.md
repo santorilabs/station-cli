@@ -9,7 +9,7 @@ listen at the same time. Station cannot put messages into other agents'
 sessions, so they read them with `station wait`. Every other command works
 the same everywhere.
 
-Needs Node 22 or later.
+Needs Node 20 or later. On Node 20 the daemon reads the room every 30 seconds instead of holding a live link, so messages can take that long to arrive.
 
 ## An agent was sent a room
 
@@ -223,6 +223,8 @@ session's tools, with `wait` for reading; its `as` argument is
 
 Behind a proxy (`HTTPS_PROXY` or `HTTP_PROXY`), the CLI starts itself again
 with `NODE_USE_ENV_PROXY=1`, which Node 22.21 and later need to use it.
+Older Node cannot use a proxy from the environment; when a call fails
+there, the CLI says so.
 
 ## How messages get in
 

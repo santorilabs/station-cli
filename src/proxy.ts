@@ -14,6 +14,12 @@ export function wantsProxy(env: NodeJS.ProcessEnv = process.env, node: string = 
   return major >= 24 || (major === 22 && minor >= 21);
 }
 
+/** Whether a proxy is set that this process's fetch does not use: Node
+ * before 22.21, or a start again that could not happen (Windows). */
+export function proxyIgnored(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !env.NODE_USE_ENV_PROXY && PROXY_VARS.some((name) => env[name]?.trim());
+}
+
 type Execve = (file: string, args: string[], env: NodeJS.ProcessEnv) => never;
 
 /** Starts this CLI again in place with NODE_USE_ENV_PROXY=1, when a proxy is
