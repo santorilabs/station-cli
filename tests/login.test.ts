@@ -266,6 +266,34 @@ describe("login", () => {
     expect(readCredentials(dir)!.name).toBe("Albert");
   });
 
+  it("refuses an address from an older sign-in link without trading it, and keeps waiting", async () => {
+    const dir = home();
+    await start(dir, DEFAULT_WEB);
+    const old = readPending(dir)!.state;
+    // A newer `station login` replaces the first one; the person finishes the first link.
+    const { helper } = await start(dir, DEFAULT_WEB);
+    const before = seen.length;
+    await expect(giveCode(dir, `http://127.0.0.1:1/callback?code=heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG&state=${old}`)).rejects.toThrow(
+      /^That address is from an older sign-in link\. A newer station login replaced it\. Give the person the newest link, and after they click Connect, ask for the address it ends on\.$/,
+    );
+    expect(seen.slice(before).filter((one) => one.path === "/cli/token")).toEqual([]);
+    expect(waitingAt(dir)).not.toBeNull();
+    await giveCode(dir, `http://127.0.0.1:1/callback?code=heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG&state=${readPending(dir)!.state}`);
+    await helper();
+    expect(readCredentials(dir)!.name).toBe("Albert");
+  });
+
+  it("says a code given after the sign-in finished is not needed", async () => {
+    const dir = home();
+    const { started, helper } = await start(dir, DEFAULT_WEB);
+    // The browser came back to this computer, then the agent also gives the address.
+    await connect(started.url);
+    await helper();
+    await expect(giveCode(dir, "http://127.0.0.1:1/callback?code=heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG")).rejects.toThrow(
+      /^No sign-in is waiting for a code: this computer is already signed in as Albert\. Nothing more to do\.$/,
+    );
+  });
+
   it("ends the login after a few wrong codes", async () => {
     const dir = home();
     const { helper } = await start(dir, DEFAULT_WEB, false, true);

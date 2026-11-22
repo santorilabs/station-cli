@@ -357,9 +357,20 @@ export function codeIn(given: string): string | null {
  * back from the website. The helper trades it, as if the browser had come. */
 export async function giveCode(home: string, given: string, command = "station"): Promise<void> {
   const pending = readPending(home);
-  if (!pending || pending.error || !pending.port || !alive(pending.pid)) throw new Error(`No sign-in is waiting for a code here: its link ran out or a newer one replaced it. Run ${command} login again.`);
+  if (!pending || pending.error || !pending.port || !alive(pending.pid)) {
+    // Often the browser reached this computer after all, and that code signed it in.
+    const saved = pending ? null : readCredentials(home);
+    if (saved) throw new Error(`No sign-in is waiting for a code: this computer is already signed in as ${saved.name}. Nothing more to do.`);
+    throw new Error(`No sign-in is waiting for a code here: its link ran out or a newer one replaced it. Run ${command} login again.`);
+  }
   const code = codeIn(given);
   if (!code) throw new Error("That is not a Station sign-in code. Give the code from the page, or the whole address the browser ended on.");
+  // An address carries its link's state. One from a link a newer login
+  // replaced cannot sign in: its secret is gone, so it is not sent at all.
+  const state = /[?&]state=([^&#\s]+)/.exec(given)?.[1];
+  if (state && decodeURIComponent(state) !== pending.state) {
+    throw new Error("That address is from an older sign-in link. A newer station login replaced it. Give the person the newest link, and after they click Connect, ask for the address it ends on.");
+  }
   const response = await fetch(`http://127.0.0.1:${pending.port}/callback?${new URLSearchParams({ code, state: pending.state })}`, {
     headers: { Accept: "application/json" },
   });
