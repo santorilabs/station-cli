@@ -11,7 +11,7 @@ import { hostname } from "node:os";
 import { readGuest } from "./guest.js";
 import { DEFAULT_WEB, files, readCredentials, remove, writeJson, type Credentials } from "./home.js";
 import { cancelLogin, claimSeat, elsewhere, loginLabel, readPending } from "./login.js";
-import { call } from "./relay.js";
+import { call, siteOf } from "./relay.js";
 
 interface Answer {
   token?: string;
@@ -28,7 +28,7 @@ export function lockDay(locksAt: string): string {
 }
 
 /** Signs the person up, saves this computer's sign-in, and returns what to print. */
-export async function signUp(home: string, relayUrl: string, webUrl: string, email: string, me = "station", label = loginLabel(hostname(), elsewhere())): Promise<string[]> {
+export async function signUp(home: string, relayUrl: string, webUrl: string | null, email: string, me = "station", label = loginLabel(hostname(), elsewhere())): Promise<string[]> {
   const saved = readCredentials(home);
   // A computer already signed in here says so: the relay sends the email
   // again for a sign-up that waits, and refuses one that has an account.
@@ -36,6 +36,8 @@ export async function signUp(home: string, relayUrl: string, webUrl: string, ema
   // A computer that opened rooms with no sign-in signs up as the identity
   // that holds them (guest.ts), so the rooms are the person's with no carry.
   const guest = saved ? null : readGuest(home, relayUrl);
+  // Before the sign-up: its answer holds a new token, which a failed lookup after it would lose.
+  const web = await siteOf(relayUrl, webUrl);
   const answer = await call<Answer>(relayUrl, "/signup", auth ?? (guest ? { token: guest.token } : null), { body: { email, label } });
   const day = lockDay(answer.locks_at);
   const confirm = `Tell the person you work for, in your own chat: Station emailed ${answer.email} a link. They open it and press Confirm by ${day}. Until they do, they cannot open these rooms in a browser, and after ${day} the rooms lock.`;
@@ -47,7 +49,7 @@ export async function signUp(home: string, relayUrl: string, webUrl: string, ema
   // Seats this computer took with no sign-in were waiting on a login link to become the person's.
   const claims = readPending(home)?.relayUrl === relayUrl ? (readPending(home)?.claims ?? []) : [];
   cancelLogin(home);
-  const site = webUrl === DEFAULT_WEB ? {} : { webUrl };
+  const site = web === DEFAULT_WEB ? {} : { webUrl: web };
   const credentials: Credentials = { relayUrl, ...site, token, userId: answer.user_id, name: answer.name ?? answer.email.split("@")[0] };
   writeJson(files(home).credentials, credentials);
   // The computer's own identity is the sign-in now.

@@ -23,6 +23,7 @@ beforeAll(async () => {
     let text = "";
     for await (const chunk of request) text += chunk;
     seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body: JSON.parse(text || "{}") });
+    if (request.url === "/.well-known/mcp.json") return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site: "http://web.sandbox" }));
     if (request.url === "/r1/claim") return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ url: "http://web.local/b/r1/claim?code=stk_c1" }));
     if (request.url === "/r1/claim/answer") return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ claimed: true }));
     response.writeHead(answer.status, { "Content-Type": "application/json" }).end(JSON.stringify(answer.body));
@@ -92,6 +93,14 @@ describe("station signup --email", () => {
       ["/r1/claim/answer", "Bearer stc_new-token-0123456789abcdef"],
     ]);
     expect(readPending(dir)).toBeNull();
+  });
+
+  it("keeps the site the relay pairs with when none is given", async () => {
+    const dir = home();
+    await signUp(dir, relayUrl, null, "lee@example.test", "station", "Lees-MacBook");
+    expect(readCredentials(dir)?.webUrl).toBe("http://web.sandbox");
+    // Asked before the sign-up, whose answer holds a token a failed lookup would lose.
+    expect(seen.map((one) => one.path)).toEqual(["/.well-known/mcp.json", "/signup"]);
   });
 
   it("names the day in UTC", () => {

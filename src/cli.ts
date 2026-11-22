@@ -16,12 +16,12 @@ import { setCaller } from "./caller.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
-import { DEFAULT_RELAY, DEFAULT_WEB, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
+import { DEFAULT_RELAY, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
 import { ensureDaemon, inSession, joinedLines, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { serveMcp, stationTools } from "./mcp.js";
-import { call, parseRoomUrl, RelayError, type Message, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
 import { callingAgent, delivers, deliverTo, workerName } from "./sessions.js";
@@ -175,7 +175,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "login": {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
-      const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
+      const webUrl = flag("web") ?? process.env.STATION_WEB_URL ?? null;
       const signUp = flag("signup") === "true";
       const before = readCredentials(home)?.token;
       // The code the person brought back from the website (login.ts).
@@ -212,7 +212,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "signup": {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
-      const webUrl = (flag("web") ?? process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
+      const webUrl = flag("web") ?? process.env.STATION_WEB_URL ?? null;
       const email = (flag("email") ?? args[0] ?? "").trim();
       // The agent asks; it never guesses an address or takes one from a file.
       if (!email || email === "true") throw new Usage(`${me} signup --email <address>. Ask the person you work for which email to sign up with, then run it with that one.`);
@@ -279,9 +279,10 @@ async function main(argv: string[]): Promise<number> {
         // Asked for a private room: never open a public one in its place.
         if (flag("public") === "false") throw new Usage(`A private room needs this computer signed in. Run ${me} login and give your person the link. Without that, leave --public=false off and the room is public: anyone with its link can read it.`);
         const relayUrl = (process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
+        // Before the room opens, so a failed lookup leaves no room nobody was told about.
+        const webUrl = await siteOf(relayUrl, process.env.STATION_WEB_URL ?? null);
         const guest = await guestFor(home, relayUrl);
         const opened = await call<{ board: { id: string; is_public: boolean; room_url: string }; paste: string; note?: string }>(relayUrl, "/", { token: guest.token }, { body: { ...(title ? { title } : {}), is_public: true } });
-        const webUrl = (process.env.STATION_WEB_URL ?? DEFAULT_WEB).replace(/\/$/, "");
         for (const line of openedLines({ url: opened.board.room_url, page: `${webUrl}/b/${opened.board.id}`, is_public: opened.board.is_public, paste: opened.paste })) out(line);
         out(`This computer is not signed in, so the room is public: anyone with its link can read it. A private room needs ${me} login first.`);
         if (opened.note) out(opened.note);

@@ -33,7 +33,7 @@ import { hostname } from "node:os";
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
 import { callingAgentName } from "./caller.js";
 import { carryGuest } from "./guest.js";
-import { call } from "./relay.js";
+import { call, siteOf } from "./relay.js";
 
 /** How long the helper listens for the website's answer. */
 export const LISTEN_MS = 10 * 60_000;
@@ -266,17 +266,19 @@ export async function claimSeat(relayUrl: string, claim: { roomId: string; key: 
   }
 }
 
-/** Starts a sign-in: the helper listens, and this returns its link. */
+/** Starts a sign-in: the helper listens, and this returns its link. The
+ * link is on `webUrl` when one is given, else on the relay's own site. */
 export async function startLogin(
   home: string,
   relayUrl: string,
-  webUrl: string,
+  webUrl: string | null,
   signUp: boolean,
   launch: (home: string) => void = spawnHelper,
   remote = false,
   claims: PendingLogin["claims"] = [],
   agent: string | null = callingAgentName(),
 ): Promise<PendingLogin & { url: string }> {
+  const site = await siteOf(relayUrl, webUrl);
   // A newer login replaces one still listening.
   const before = readPending(home);
   if (before?.pid && before.pid !== process.pid && alive(before.pid)) process.kill(before.pid, "SIGTERM");
@@ -284,7 +286,7 @@ export async function startLogin(
   if (before?.relayUrl === relayUrl) claims = [...(before.claims ?? []).filter((one) => !claims.some((it) => it.key === one.key)), ...claims];
   const pending: PendingLogin = {
     relayUrl,
-    webUrl,
+    webUrl: site,
     verifier: newVerifier(),
     state: randomBytes(16).toString("base64url"),
     label: loginLabel(hostname(), remote),

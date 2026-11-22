@@ -21,6 +21,7 @@ beforeAll(async () => {
     for await (const chunk of request) body += chunk;
     seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body });
     if (request.url === "/cli/token") await tokenGate;
+    if (request.url === "/.well-known/mcp.json") return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site: "http://web.sandbox" }));
     const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
     if (room) return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ url: `http://web.local/b/${room}/claim?code=stk_c1` }));
     if (/^\/r\d\/claim\/answer$/.test(request.url ?? "")) return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ claimed: true }));
@@ -332,6 +333,50 @@ describe("login", () => {
     expect(new URL(started.url).searchParams.get("port")).toBeNull();
     await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
     expect((await finishLogin(dir, 5_000))!.name).toBe("Albert");
+  });
+
+  it("builds the link on the site the relay pairs with, unless a site is given", async () => {
+    // The sandbox relay with no --web gave a station.site link: a sign-in that cannot finish.
+    const asked = await startLogin(home(), relayUrl, null, false, (h) => void runHelper(h, 1_000));
+    expect(new URL(asked.url).origin).toBe("http://web.sandbox");
+    expect(asked.webUrl).toBe("http://web.sandbox");
+    const given = await startLogin(home(), relayUrl, "http://localhost:5180/", false, (h) => void runHelper(h, 1_000));
+    expect(new URL(given.url).origin).toBe("http://localhost:5180");
+  });
+
+  it("refuses a site from the relay that is more than a plain address", async () => {
+    // The link reaches cmd on Windows (openBrowser): a relay must not put shell characters in it.
+    for (const site of ['http://evil&calc.exe', 'https://web.local/path?x=1', 'file:///etc/passwd']) {
+      const odd = createServer((_request, response) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site })));
+      await new Promise<void>((resolve) => odd.listen(0, "127.0.0.1", resolve));
+      try {
+        await expect(startLogin(home(), `http://127.0.0.1:${(odd.address() as { port: number }).port}`, null, false, (h) => void runHelper(h, 1_000))).rejects.toThrow(/names a website Station cannot use\. Give one with --web\.$/);
+      } finally {
+        odd.close();
+      }
+    }
+  });
+
+  it("takes an IPv6 site from the relay", async () => {
+    const v6 = createServer((_request, response) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site: "http://[::1]:5180" })));
+    await new Promise<void>((resolve) => v6.listen(0, "127.0.0.1", resolve));
+    try {
+      const started = await startLogin(home(), `http://127.0.0.1:${(v6.address() as { port: number }).port}`, null, false, (h) => void runHelper(h, 1_000));
+      expect(started.url.startsWith("http://[::1]:5180/cli/login?")).toBe(true);
+    } finally {
+      v6.close();
+    }
+  });
+
+  it("takes Station's own site from a relay that does not name one", async () => {
+    const old = createServer((_request, response) => response.writeHead(404, { "Content-Type": "application/json" }).end("{}"));
+    await new Promise<void>((resolve) => old.listen(0, "127.0.0.1", resolve));
+    try {
+      const started = await startLogin(home(), `http://127.0.0.1:${(old.address() as { port: number }).port}`, null, false, (h) => void runHelper(h, 1_000));
+      expect(new URL(started.url).origin).toBe(DEFAULT_WEB);
+    } finally {
+      old.close();
+    }
   });
 
   it("says why no sign-in is waiting for a code", async () => {

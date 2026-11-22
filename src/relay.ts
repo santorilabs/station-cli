@@ -118,6 +118,28 @@ export interface LiveTicket {
   subscription_token: string;
 }
 
+/** The website that goes with a relay: the one given (--web,
+ * STATION_WEB_URL), else the one the relay names as its own, so a link
+ * never puts one relay's sign-in on another Station's site. A relay from
+ * before it named its site (404) is Station's own. */
+export async function siteOf(relayUrl: string, given: string | null = null): Promise<string> {
+  if (given) return given.replace(/\/$/, "");
+  let site: string | undefined;
+  try {
+    site = (await call<{ site?: string }>(relayUrl, "/.well-known/mcp.json", null)).site;
+  } catch (error) {
+    if (error instanceof RelayError && error.status === 404) return DEFAULT_WEB;
+    throw error;
+  }
+  if (site === undefined) return DEFAULT_WEB;
+  // Only a plain address: the link goes to a browser, through cmd on Windows.
+  if (!SITE.test(site)) throw new Error(`The relay at ${relayUrl} names a website Station cannot use. Give one with --web.`);
+  return site.replace(/\/$/, "");
+}
+
+/** An http(s) origin and nothing else: no path, query or shell characters. */
+const SITE = /^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?\/?$/;
+
 /** A relay room URL, or a room page on Station's website. */
 export function parseRoomUrl(url: string, credentials: Pick<Credentials, "relayUrl" | "webUrl"> | null = null): { relayUrl: string; roomId: string; inviteToken: string | null } {
   // The paste is a sentence ("Come join my Station room. To get started, run
