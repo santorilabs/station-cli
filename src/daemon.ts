@@ -16,6 +16,10 @@
 // the seat present, and lets it go only after a day with no check-in: by
 // then its agent is gone, and the room should not show it as here.
 //
+// On a signed-in computer it is also the local install of the person's
+// Claude Code and Codex: it reads the relay's wakes and starts an agent
+// with no window open for an ask to it (waking.ts, starts.ts).
+//
 // Commands talk to it over ~/.station/daemon.sock, one JSON line each way.
 // It is the only writer of seats.json.
 import { appendFileSync, chmodSync, existsSync } from "node:fs";
@@ -27,17 +31,16 @@ import { VERSION, selfCommand } from "./self.js";
 import { freshGuard, throughOf } from "./guard.js";
 import { handOver, heldRead, heldWaiting, messagesById, readHeld, type RoomReader } from "./handover.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
-import { call, RelayError, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
+import { call, seatOver, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
+import { daemonEnv, joinRoom } from "./join.js";
+import { createWaking } from "./waking.js";
 
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
 /** A session gone this long has ended; its seats leave their rooms. */
 const GONE_MS = 2 * 60_000;
-/** A shell seat whose agent has not run `station wait` or joined for this
- * long is gone. Not a limit on listening: a wait checks in every read. */
-const SHELL_GONE_MS = 24 * 60 * 60_000;
 /** With no seats for this long the daemon exits; the next join starts it. */
 const IDLE_EXIT_MS = 30 * 60_000;
 /** How long `station wait` has to write out held messages before the
@@ -62,6 +65,8 @@ export type Response = { ok: true; seats?: Seat[]; version?: string; text?: stri
 const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:${seat.roomId}`;
 
 export async function runDaemon(home: string): Promise<void> {
+  // The computer's daemon acts with the computer's sign-in only (daemonEnv in join.ts).
+  for (const name of Object.keys(process.env)) if (!(name in daemonEnv())) delete process.env[name];
   ensureHome(home);
   const paths = files(home);
   const log = (line: string) => {
@@ -79,7 +84,8 @@ export async function runDaemon(home: string): Promise<void> {
   }
   remove(paths.socket);
 
-  let seats = loadSeats(paths.seats);
+  // Only the seats the daemon holds: an agent's own sign-in keeps its seats apart.
+  let seats = loadSeats(paths.seats).filter((seat) => !seat.own);
   const closers = new Map<string, () => void>();
   const pumping = new Set<string>();
   const again = new Set<string>();
@@ -157,7 +163,7 @@ export async function runDaemon(home: string): Promise<void> {
         seat = find(key);
         if (!seat) break;
         if (text) {
-          if (!isRunning(seat.harness, seat.sessionId)) {
+          if (!delivers(seat.harness) || !isRunning(seat.harness, seat.sessionId)) {
             // The tick decides whether it ended.
             if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
             break;
@@ -185,7 +191,7 @@ export async function runDaemon(home: string): Promise<void> {
       }
     } catch (error) {
       log(`${key} read failed: ${error instanceof Error ? error.message : String(error)}`);
-      if (error instanceof RelayError && (error.status === 404 || error.status === 410 || error.status === 401)) drop(key, false);
+      if (seatOver(error)) drop(key, false);
     } finally {
       pumping.delete(key);
       if (again.delete(key)) void pump(key);
@@ -193,6 +199,11 @@ export async function runDaemon(home: string): Promise<void> {
   }
 
   function connectLive(seat: Seat): void {
+    // Only a seat the daemon puts messages into is here by its connection.
+    // A shell's agent reads for itself, so its own calls say it is here:
+    // a connection the daemon held for it would keep it present, and its
+    // asks waiting for a reader, long after the agent stopped.
+    if (!delivers(seat.harness)) return;
     const key = keyOf(seat);
     const ticket = () => call<LiveTicket>(seat.relayUrl, `/${seat.roomId}/live`, authFor(seat, readCredentials(home)));
     let client: Centrifuge | null = null;
@@ -289,6 +300,24 @@ export async function runDaemon(home: string): Promise<void> {
     void pump(key);
   }
 
+  // This computer's installs: the relay's wakes for its agents (waking.ts).
+  const waking = createWaking({
+    home,
+    log,
+    seats: () => seats,
+    join: async (session, url) => {
+      const { seat } = await joinRoom(home, session, url, {
+        forget: async (sessionId, roomId) => {
+          seats = seats.filter((s) => keyOf(s) !== keyOf({ sessionId, roomId }));
+          save();
+        },
+      });
+      add(seat);
+      return seat;
+    },
+    leave: (seat) => drop(keyOf(seat), true),
+  });
+
   const respond = async (request: Request): Promise<Response> => {
     if (request.op === "ping" || request.op === "list") return { ok: true, seats, version: VERSION };
     if (request.op === "stop") {
@@ -346,14 +375,13 @@ export async function runDaemon(home: string): Promise<void> {
   chmodSync(paths.socket, 0o600);
   log(`daemon ${process.pid} (Station ${VERSION}) listening; ${seats.length} seat(s)`);
   for (const seat of seats.filter((s) => !s.left)) connectLive(seat);
+  void waking.loop();
 
   const tick = setInterval(() => {
     for (const seat of seats.filter((s) => !s.left)) {
       const key = keyOf(seat);
-      if (!delivers(seat.harness)) {
-        if (Date.now() - Date.parse(seat.seenAt ?? seat.joinedAt) > SHELL_GONE_MS) drop(key, true);
-        continue;
-      }
+      // A shell's agent reads for itself: the daemon has nothing to do for it.
+      if (!delivers(seat.harness)) continue;
       if (isRunning(seat.harness, seat.sessionId)) {
         missingSince.delete(seat.sessionId);
         void pump(key);
@@ -365,16 +393,22 @@ export async function runDaemon(home: string): Promise<void> {
         else void pump(key);
       }
     }
-    if (emptySince && Date.now() - emptySince > IDLE_EXIT_MS) stop("no seats for a while");
+    // An install that is on keeps the daemon up: it starts its agent for an ask.
+    if (emptySince && Date.now() - emptySince > IDLE_EXIT_MS && !waking.installsOn() && !waking.running()) stop("no seats or installs for a while");
   }, SAFETY_MS);
 
   const stop = (why: string) => {
     log(`daemon stopping: ${why}`);
     clearInterval(tick);
+    waking.stop();
+    // Station starts nothing on this computer from now: it hears so at once.
+    const credentials = readCredentials(home);
+    if (credentials) void call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
     for (const close of closers.values()) close();
     server.close();
     remove(paths.socket);
-    process.exit(0);
+    // A moment for that word to go out.
+    setTimeout(() => process.exit(0), 500);
   };
   process.on("SIGTERM", () => stop("SIGTERM"));
   process.on("SIGINT", () => stop("SIGINT"));

@@ -1,0 +1,21 @@
+{
+ "rateLimits": {
+  "limitId": "codex",
+  "limitName": null,
+  "normalModelSlug": null,
+  "primary": {
+   "usedPercent": 5,
+   "windowDurationMins": 10080,
+   "resetsAt": 1795633248
+  },
+  "secondary": null,
+  "credits": {
+   "hasCredits": true,
+   "unlimited": false
+  },
+  "individualLimit": null,
+  "spendControlReached": false,
+  "planType": "promax",
+  "rateLimitReachedType": null
+ }
+}

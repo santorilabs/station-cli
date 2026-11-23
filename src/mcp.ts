@@ -29,20 +29,23 @@
 // get, list, mutate), which this server asks for. The shell commands
 // (`station tool`, `station board ls`) get the tools one by one, each with
 // its own flags, by not asking.
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, LATEST_PROTOCOL_VERSION, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 
+import { agentSignIn } from "./agentToken.js";
 import { fetchAsCaller, setCaller } from "./caller.js";
 import { ask } from "./daemon.js";
 import { guestFor, readGuest } from "./guest.js";
-import { DEFAULT_RELAY, files, readCredentials, type Credentials } from "./home.js";
+import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { ensureDaemon, inSession, takeSeat } from "./join.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
-import { authFor, loadSeats, seatFor, type Seat } from "./seats.js";
+import { authFor, keepAgentSeat, loadSeats, seatFor, type Seat } from "./seats.js";
 import { delivers, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, selfCommand } from "./self.js";
 
@@ -73,6 +76,16 @@ export const postToAgent: AgentPost = async (relayUrl, headers, method, params) 
  * (the relay offers `as` only then; 0.7.0 and before ignored it). */
 const ours = (folded = false): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1", ...(folded ? { "X-Station-Tools": "2" } : {}) });
 
+/** How far each of the person's agents on this computer read what it follows (a wait with no room). */
+const watchFile = (home: string) => join(home, "watch.json");
+export function watchAfter(home: string, agent: string): number | null {
+  const value = readJson<Record<string, number>>(watchFile(home), {})[agent];
+  return typeof value === "number" ? value : null;
+}
+export function saveWatchAfter(home: string, agent: string, after: number): void {
+  writeJson(watchFile(home), { ...readJson<Record<string, number>>(watchFile(home), {}), [agent]: after });
+}
+
 function failed(error: unknown): CallToolResult {
   return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true };
 }
@@ -99,8 +112,9 @@ async function settled(home: string): Promise<Credentials | null> {
  * give their own. */
 export interface Computer {
   /** The calling session, or the named worker's; throws, saying why, when
-   * it cannot hold a seat. */
-  session(worker: string | null): AgentSession;
+   * it cannot hold a seat. `thread`: the Codex thread the call says it
+   * comes from. */
+  session(worker: string | null, thread?: string | null): AgentSession;
   /** `name`: what the room calls the seat, when the call gave one. */
   takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat>;
   read(home: string, seat: Seat, after: number): Promise<void>;
@@ -112,9 +126,11 @@ export interface Computer {
 }
 
 export const thisComputer: Computer = {
-  session: inSession,
+  session: (worker, thread) => inSession(worker, thread ? { ...process.env, CODEX_THREAD_ID: thread } : process.env),
   takeSeat: async (home, session, url, name) => (await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined })).seat,
   read: async (home, seat, after) => {
+    // A seat of an agent's own sign-in keeps its own place.
+    if (seat.own) return keepAgentSeat(files(home).seats, { ...seat, after: Math.max(seat.after, after) });
     await ensureDaemon(home);
     await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after });
   },
@@ -159,7 +175,17 @@ export async function instructionsFrom(home: string, post: AgentPost = postToAge
 export interface StationTools {
   /** `from`: the relay to ask, for a seat that is not on the signed-in one. */
   list(from?: string): Promise<Tool[]>;
-  call(name: string, args: Record<string, unknown>): Promise<CallToolResult>;
+  /** `meta`: the call's own _meta, as the agent's app sent it. */
+  call(name: string, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<CallToolResult>;
+}
+
+/** The Codex thread a call comes from. One Codex runs many threads over one
+ * Station server, so the server has no CODEX_THREAD_ID of its own; Codex
+ * names the calling thread in each call's _meta instead. */
+export function callerThread(meta: Record<string, unknown> | undefined): string | null {
+  const turn = meta?.["x-codex-turn-metadata"] as { thread_id?: unknown } | undefined;
+  const thread = meta?.threadId ?? turn?.thread_id;
+  return typeof thread === "string" ? thread : null;
 }
 
 export function stationTools(home: string, post: AgentPost = postToAgent, computer: Computer = thisComputer, folded = false): StationTools {
@@ -180,8 +206,11 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
     return tools;
   };
 
-  const call = async (name: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+  const call = async (name: string, given: Record<string, unknown>, sent?: Record<string, unknown>): Promise<CallToolResult> => {
+    let args = given;
     try {
+      // An hour's agent sign-in, bought again from the install's secret when it runs out.
+      await agentSignIn();
       if (!known.has(name)) await list();
       const credentials = await settled(home);
       let relayUrl = relayOf(credentials);
@@ -198,24 +227,36 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       const worker = workerName(args.as) ?? workerName(process.env.STATION_SESSION);
       let caller: AgentSession | null = null;
       try {
-        caller = computer.session(worker);
+        caller = computer.session(worker, callerThread(sent));
       } catch {
         // Not a session that can hold a seat: the call goes as the person.
       }
       let seat: Seat | null = roomId && caller ? seatFor(loadSeats(files(home).seats), caller.id, roomId) : null;
       let joined = false;
-      if (!seat && roomId && known.get(name)?._meta?.["station/seat"] === "take") {
+      // A tool that acts as the session's seat takes one first; so does an action of mutate that does (ask.take).
+      const meta = known.get(name)?._meta;
+      const seatActions = meta?.["station/seat-for"];
+      if (!seat && roomId && (meta?.["station/seat"] === "take" || (Array.isArray(seatActions) && seatActions.includes(args.action)))) {
         // Says why when this is not an agent's session that can hold a seat.
         // The seat's name, when the call gives one (room_wait's `name`), as station join --name.
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
         const invite = inviteToken ? `?${new URLSearchParams({ invite_token: inviteToken })}` : "";
-        seat = await computer.takeSeat(home, caller ?? computer.session(worker), `${relayUrl}/${roomId}${invite}`, name);
+        seat = await computer.takeSeat(home, caller ?? computer.session(worker, callerThread(sent)), `${relayUrl}/${roomId}${invite}`, name);
         joined = true;
       }
       if (!seat && roomId && caller) {
         seat = loadSeats(files(home).seats).find((s) => s.left && s.sessionId === caller.id && s.roomId === roomId && s.relayUrl === relayUrl) ?? null;
       }
       const headers: Record<string, string> = ours(folded);
+      // Which of the person's agents this session is: what a wait with no room follows.
+      const kind = caller ? (caller.harness === "shell" ? caller.host : caller.harness) : undefined;
+      if (kind) headers["X-Station-Agent"] = kind;
+      // A wait with no room follows every room of the person: how far this agent read.
+      const watching = (name === "wait" || name === "room_watch") && roomId === null && !seat;
+      const watchedTo = watching ? watchAfter(home, kind ?? "agent") : null;
+      if (watchedTo !== null) headers["X-Station-After"] = String(watchedTo);
+      // A post is made once, however often a lost answer makes this call again.
+      if ((name === "send" || name === "room_say") && typeof args.client_id !== "string") args = { ...args, client_id: randomUUID() };
       if (seat) {
         const auth = authFor(seat, credentials);
         relayUrl = seat.relayUrl;
@@ -230,13 +271,19 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       const unsigned = !seat && !headers.Authorization;
       const guest = unsigned ? readGuest(home, relayUrl) : null;
       if (guest) headers.Authorization = `Bearer ${guest.token}`;
-      let result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
+      const send = () => post(relayUrl, headers, "tools/call", { name, arguments: args }) as Promise<CallToolResult>;
+      // Once more on a lost answer: a post carries its client_id, so it is not written twice.
+      let result = await send().catch((error: unknown) => {
+        if (!(error instanceof TypeError || (error instanceof Error && /fetch failed|aborted|socket|ECONNRESET/i.test(error.message)))) throw error;
+        return send();
+      });
       // Station says the call needs that identity (opening a room): get one and call again.
       if (unsigned && !guest && result._meta?.["station/identity"] === "guest") {
         headers.Authorization = `Bearer ${await computer.guest(home, relayUrl)}`;
         result = (await post(relayUrl, headers, "tools/call", { name, arguments: args })) as CallToolResult;
       }
       const after = result._meta?.["station/after"];
+      if (watching && typeof after === "number") saveWatchAfter(home, kind ?? "agent", after);
       if (seat && !seat.left && typeof after === "number" && after > seat.after) {
         // The seat's place moves, so the next read starts after these.
         await computer.read(home, seat, after).catch(() => undefined);
@@ -260,11 +307,13 @@ export function createStationServer(home: string, post: AgentPost = postToAgent,
 
   const tools = stationTools(home, post, computer, true);
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await tools.list() }));
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => tools.call(request.params.name, request.params.arguments ?? {}));
+  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => tools.call(request.params.name, request.params.arguments ?? {}, request.params._meta));
 
   return server;
 }
 
 export async function serveMcp(home: string): Promise<void> {
+  // A started agent's sign-in is in a file: read it before anything asks the relay.
+  await agentSignIn();
   await createStationServer(home, postToAgent, await instructionsFrom(home)).connect(new StdioServerTransport());
 }

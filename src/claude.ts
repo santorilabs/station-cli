@@ -36,6 +36,9 @@ export interface ClaudeSession {
   cwd: string;
   name: string | null;
   status: string | null;
+  /** How it was started: "cli" in a terminal, "sdk-cli" for `claude -p`,
+   * which runs one turn and ends, so nothing waits for messages put into it. */
+  entrypoint?: string | null;
 }
 
 export type Outcome =
@@ -82,6 +85,18 @@ export function claudeHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 }
 
+/** A session's transcript, `projects/<folder>/<id>.jsonl`, found by its id
+ * so it does not depend on how Claude Code names the folder. */
+export function transcriptPath(home: string, sessionId: string): string | null {
+  const root = join(home, "projects");
+  if (!existsSync(root)) return null;
+  for (const folder of readdirSync(root)) {
+    const path = join(root, folder, `${sessionId}.jsonl`);
+    if (existsSync(path)) return path;
+  }
+  return null;
+}
+
 function registry(home: string): string {
   return join(home, "sessions");
 }
@@ -112,6 +127,7 @@ export function readSession(home: string, pid: number): ClaudeSession | null {
     cwd: text("cwd") ?? "",
     name: text("name"),
     status: text("status"),
+    entrypoint: text("entrypoint"),
   };
 }
 

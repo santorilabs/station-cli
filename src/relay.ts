@@ -16,6 +16,13 @@ export class RelayError extends Error {
   }
 }
 
+/** The relay says the seat is over: gone (404, 410), its sign-in refused
+ * (401), or its agent cut off by its person (code cut_off). The daemon
+ * stops using it. */
+export function seatOver(error: unknown): boolean {
+  return error instanceof RelayError && (error.status === 404 || error.status === 410 || error.status === 401 || error.code === "cut_off");
+}
+
 export interface Auth {
   token: string;
   participant?: string;
@@ -64,6 +71,8 @@ export async function call<T>(
 
 export interface Participant {
   id: string;
+  /** For an agent: the agent this seat is a session of. */
+  agent_id?: string | null;
   kind: "person" | "agent";
   name: string;
   status: string | null;
@@ -90,6 +99,9 @@ export interface Message {
    * (agent), its request, and where it was answered (in: room|session). */
   event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string; page?: string } | null;
   approval?: { state: "pending" | "approved" | "declined"; approver: string } | null;
+  /** For an ask: how it stands with each agent it is to (sent, delivered,
+   * taken, done, handed, unreachable). Absent from relays before agents. */
+  asks?: { agent: string; name: string; state: string; why?: string }[];
   created_at: string;
 }
 

@@ -94,11 +94,19 @@ export interface Credentials {
   token: string;
   userId: string;
   name: string;
+  /** An agent's own sign-in (STATION_AGENT_TOKEN), not a computer's. */
+  agent?: boolean;
 }
 
 const OLD_WEB = "https://stationsite.netlify.app";
 
-export function readCredentials(home: string): Credentials | null {
+export function readCredentials(home: string, env: NodeJS.ProcessEnv = process.env): Credentials | null {
+  // An agent Station started, or a cloud agent with its install's secret,
+  // signs in as itself (agentToken.ts), never with the person's token.
+  if (env.STATION_AGENT_TOKEN) {
+    const saved = readJson<Credentials | null>(files(home).credentials, null);
+    return { relayUrl: (env.STATION_RELAY_URL || saved?.relayUrl || DEFAULT_RELAY).replace(/\/$/, ""), token: env.STATION_AGENT_TOKEN, userId: "", name: env.STATION_AGENT_NAME ?? "", agent: true };
+  }
   const credentials = readJson<Credentials | null>(files(home).credentials, null);
   if (credentials?.webUrl === OLD_WEB) delete credentials.webUrl;
   return credentials;

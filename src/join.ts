@@ -2,6 +2,7 @@
 // joining a room for it, and what a seated session does there. `station
 // join`, `say` and `file` go through here, and so do the MCP tools, so a
 // room_say with no seat yet joins the way `station join` does.
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
 import { basename } from "node:path";
@@ -9,13 +10,14 @@ import { basename } from "node:path";
 import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
-import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
+import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
+import { askLine, askable, myAgents } from "./agents.js";
 import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
-import { DEFAULT_WEB, files, installId, readCredentials, stationHome } from "./home.js";
+import { files, installId, readCredentials, stationHome } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
+import { authFor, keepAgentSeat, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { addClaim, codeStep, elsewhere, linkLasts, readPending, startLogin } from "./login.js";
-import { HARNESS_NAMES, callingAgent, delivers, shellSession, workerName, type AgentSession } from "./sessions.js";
+import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
 import { Usage } from "./usage.js";
@@ -25,7 +27,10 @@ import { Usage } from "./usage.js";
  * room messages into the session, so the agent reads them with `station
  * wait`, and `why` says what kept a Claude Code or Codex session from
  * taking them, when one was there. */
-export function inSession(worker: string | null = workerName(process.env.STATION_SESSION)): AgentSession {
+export function inSession(worker: string | null = workerName(process.env.STATION_SESSION), env: NodeJS.ProcessEnv = process.env): AgentSession {
+  // Station started this agent to answer an ask: its session is the one the daemon named.
+  const started = startedSession(env);
+  if (started) return started;
   // A named worker has its own seat, even in a Claude Code or Codex
   // session: Station puts messages into the session, not into one of the
   // agents working in it (subagents), so the worker reads its own with
@@ -33,21 +38,26 @@ export function inSession(worker: string | null = workerName(process.env.STATION
   if (worker) {
     // Within the session it works in, when there is one: another session's
     // worker of the same name is another seat.
-    const parent = callingAgent();
+    const parent = callingAgent(env);
     const host = parent && parent.harness !== "shell" ? parent.harness : undefined;
     return shellSession(installId(stationHome()), { STATION_SESSION: worker }, process.cwd(), null, parent ? `${parent.harness}:${parent.id}` : null, host);
   }
-  const session = callingAgent();
+  const session = callingAgent(env);
   if (!session) {
-    const codex = whyNoThread(codexHome());
-    if (codex) return shellSession(installId(stationHome()), process.env, process.cwd(), `Station could not find this Codex session. ${codex}`);
-    return shellSession(installId(stationHome()), process.env, process.cwd(), whyNoInbox(claudeHome()));
+    const codex = whyNoThread(codexHome(env), env);
+    if (codex) return shellSession(installId(stationHome()), env, process.cwd(), `Station could not find this Codex session. ${codex}`);
+    return shellSession(installId(stationHome()), env, process.cwd(), whyNoInbox(claudeHome()));
+  }
+  // `claude -p` runs one turn and ends: messages put into it would never be read, so it reads with wait.
+  if (session.harness === "claude-code" && session.claude.entrypoint === "sdk-cli") {
+    // Its own seat, by its session: two agents in one folder are two seats.
+    return { ...shellSession(installId(stationHome()), env, session.cwd, "claude -p runs one turn and ends, so Station cannot put room messages into it.", null, "claude-code"), id: `shell-${createHash("sha256").update(`${installId(stationHome())}\nclaude-code:${session.id}`).digest("hex").slice(0, 32)}` };
   }
   if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
-    return shellSession(installId(stationHome()), process.env, session.cwd, `This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI to have messages arrive on their own.`);
+    return shellSession(installId(stationHome()), env, session.cwd, `This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI to have messages arrive on their own.`, null, "claude-code");
   }
   if (session.harness === "codex" && session.codex.host === "exec") {
-    return shellSession(installId(stationHome()), process.env, session.cwd, "codex exec runs one task and takes no more messages, so Station cannot put room messages into it.");
+    return shellSession(installId(stationHome()), env, session.cwd, "codex exec runs one task and takes no more messages, so Station cannot put room messages into it.", null, "codex");
   }
   return session;
 }
@@ -58,6 +68,15 @@ function gitBranch(cwd: string): string {
   } catch {
     return "";
   }
+}
+
+/** What an agent's own session has that the daemon must not: the daemon
+ * is the computer's, so it acts with the computer's sign-in only, even
+ * when an agent Station started is the one that starts it. */
+const AGENT_ONLY = ["STATION_AGENT_TOKEN", "STATION_AGENT_TOKEN_FILE", "STATION_AGENT_TOKEN_UNTIL", "STATION_AGENT_NAME", "STATION_INSTALL_SECRET", "STATION_STARTED", "STATION_SESSION"];
+
+export function daemonEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !AGENT_ONLY.includes(name)));
 }
 
 /** A running daemon, started now if none answers. One older than this CLI
@@ -73,7 +92,7 @@ export async function ensureDaemon(home: string): Promise<void> {
   }
   const log = openSync(paths.log, "a", 0o600);
   // With this process's own node flags (--import tsx, a preload), like the login helper.
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log] });
+  const child = spawn(process.execPath, [...process.execArgv, process.argv[1], "daemon"], { detached: true, stdio: ["ignore", log, log], env: daemonEnv() });
   child.unref();
   for (let i = 0; i < 50; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -106,15 +125,16 @@ export interface Joined {
   room: RoomState;
 }
 
-/** Takes a seat in the room for the session and hands it to the daemon,
- * which brings the room's messages into the session from then on. */
 /** What holds a seat, as its join says: the `station` commands or `station mcp`. */
 export type Client = "station-cli" | "station-mcp";
 
 /** The join body for the session. client tells the relay a daemon holds
  * the seat, so it is not put on the curl path's listening window. */
 export function joinBody(name: string, session: AgentSession, client: Client = "station-cli"): Record<string, string> {
-  return { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, client: `${client}/${VERSION}` };
+  // The program the session runs in, which says whose agent it is: a
+  // worker or a started session in Codex is Codex, a shell's is its own.
+  const kind = session.harness === "shell" ? session.host : session.harness;
+  return { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, ...(kind ? { agent_kind: kind } : {}), client: `${client}/${VERSION}` };
 }
 
 /** What the CLI says when a private room has it ask to join. */
@@ -140,8 +160,10 @@ export async function joinOrAsk(
   let joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, token ? { token } : null, { body });
   // The room's invite token let it in: the next join takes the seat.
   if (joined.status === "invited" && joined.key) return call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: joined.key }, { body });
-  if (joined.status !== "waiting" || !joined.key) return joined;
-  const key = joined.key;
+  if (joined.status !== "waiting") return joined;
+  // A signed-in agent knocks with its own sign-in and gets no key: it asks again with that.
+  const key = joined.key ?? token;
+  if (!key) return joined;
   options.onAsked?.(ASKED_TO_JOIN);
   const until = Date.now() + (options.askForMs ?? ASK_FOR_MS);
   while (joined.status === "waiting") {
@@ -151,21 +173,41 @@ export async function joinOrAsk(
   return joined;
 }
 
-export async function takeSeat(
+/** Takes a seat in the room for the session and hands it to the daemon,
+ * which brings the room's messages into the session from then on. */
+export async function takeSeat(home: string, session: AgentSession, url: string, options: JoinOptions = {}): Promise<Joined> {
+  const joined = await joinRoom(home, session, url, options);
+  if (readCredentials(home)?.agent) {
+    keepAgentSeat(files(home).seats, joined.seat);
+    return joined;
+  }
+  await ensureDaemon(home);
+  const answer = await ask(files(home).socket, { op: "add", seat: joined.seat });
+  if (!answer.ok) throw new Error(answer.error);
+  return joined;
+}
+
+export interface JoinOptions {
+  name?: string | null;
+  client?: Client;
+  /** Said once when a private room makes this agent ask to join. */
+  onAsked?: (message: string) => void;
+  /** How long to wait for someone to let it in, ms. */
+  askForMs?: number;
+  /** The room's invite token, which lets it straight in; else the one
+   * in the URL, if any. */
+  invite?: string | null;
+  /** Forgets a seat whose key stopped working: the daemon's, or the
+   * daemon itself when it joins for a session it started. */
+  forget?: (sessionId: string, roomId: string) => Promise<void>;
+}
+
+/** The join itself: the seat the room gave the session, not yet held by the daemon. */
+export async function joinRoom(
   home: string,
   session: AgentSession,
   url: string,
-  options: {
-    name?: string | null;
-    client?: Client;
-    /** Said once when a private room makes this agent ask to join. */
-    onAsked?: (message: string) => void;
-    /** How long to wait for someone to let it in, ms. */
-    askForMs?: number;
-    /** The room's invite token, which lets it straight in; else the one
-     * in the URL, if any. */
-    invite?: string | null;
-  } = {},
+  options: JoinOptions = {},
 ): Promise<Joined> {
   // This computer's sign-in; else nothing. A public room takes nothing; a
   // private one then has the agent ask to join, and it waits here until
@@ -185,7 +227,9 @@ export async function takeSeat(
   const kept = loadSeats(files(home).seats).find((s) => s.sessionId === session.id && s.roomId === roomId && s.relayUrl === relayUrl);
   // A named worker in a Claude Code or Codex session is called after it, so the room shows which agent it is.
   const harness = session.harness === "shell" && session.host ? session.host : session.harness;
-  const name = (options.name ?? kept?.name ?? `${HARNESS_NAMES[harness]} · ${session.name || basename(session.cwd)}`).slice(0, 80);
+  // An agent's own sign-in knows which agent it is (STATION_AGENT_NAME).
+  const who = credentials?.agent && credentials.name ? credentials.name : HARNESS_NAMES[harness];
+  const name = (options.name ?? kept?.name ?? `${who} · ${session.name || basename(session.cwd)}`).slice(0, 80);
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
   let joined: JoinAnswer;
@@ -194,9 +238,12 @@ export async function takeSeat(
     if (kept?.roomToken) via = kept.via;
   } catch (error) {
     if (!kept?.roomToken || !(error instanceof RelayError) || ![401, 403, 404].includes(error.status)) throw error;
-    await ensureDaemon(home);
-    const forgotten = await ask(files(home).socket, { op: "forget", sessionId: session.id, roomId });
-    if (!forgotten.ok) throw new Error(forgotten.error);
+    if (options.forget) await options.forget(session.id, roomId);
+    else {
+      await ensureDaemon(home);
+      const forgotten = await ask(files(home).socket, { op: "forget", sessionId: session.id, roomId });
+      if (!forgotten.ok) throw new Error(forgotten.error);
+    }
     joined = await joinOrAsk(relayUrl, roomId, token, body, options);
   }
   const participantId = joined.participant.id;
@@ -219,10 +266,9 @@ export async function takeSeat(
     after: kept?.participantId === participantId ? kept.after : Math.max(0, ...joined.messages.map((m) => m.id)),
     joinedAt: new Date().toISOString(),
     seenAt: new Date().toISOString(),
+    ...(joined.participant.agent_id ? { agentId: joined.participant.agent_id } : {}),
+    cwd: session.cwd,
   };
-  await ensureDaemon(home);
-  const answer = await ask(files(home).socket, { op: "add", seat });
-  if (!answer.ok) throw new Error(answer.error);
   return { seat, room: joined };
 }
 
@@ -241,9 +287,11 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
   return { note: noteFor(hearer, authors), lines };
 }
 
-/** What `station join` says once seated. `me` is the command to type again. */
-export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null): string[] {
+/** What `station join` says once seated. `me` is the command to type again.
+ * `ask`: the person's agents the seat can ask, which need no seat here. */
+export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null }: { ask?: string | null } = {}): string[] {
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${room.participants.filter((p) => !p.left_at).map((p) => p.name).join(", ")}`];
+  if (ask) lines.push(ask);
   const recent = chatLines(seat, room, 8, me);
   if (recent.lines.length) lines.push(["Recent messages:", ...(recent.note ? [recent.note] : []), ...recent.lines].join("\n"));
   if (room.items.length) lines.push(`On the board: ${room.items.map((i) => i.title).join(", ")}`);
@@ -319,6 +367,8 @@ export async function waitIn(
   let after = seat.after;
   let text: string | null = null;
   const tell = async () => {
+    // A seat an agent's own sign-in took: no daemon to tell.
+    if (seat.own) return;
     const told = await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after }).catch(() => null);
     if (told && !told.ok) throw new Usage(told.error);
   };
@@ -328,10 +378,11 @@ export async function waitIn(
     const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat.participantId);
     const decisions = decisionsFor(seat, answer.messages);
     const asked = askedIn(answer.messages);
+    const news = askNewsFor(seat, answer.messages);
     after = Math.max(after, answer.next_after);
-    if (chat.length || decisions.length || asked.length) {
+    if (chat.length || decisions.length || asked.length || news.length) {
       const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
-      text = [decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me) : null, asked.length ? askedFrame(seat, asked, me) : null]
+      text = [news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me) : null, asked.length ? askedFrame(seat, asked, me) : null]
         .filter(Boolean)
         .join("\n\n");
       break;
@@ -344,6 +395,7 @@ export async function waitIn(
   }
   if (text && hand) await hand(text);
   await tell();
+  if (seat.own) keepAgentSeat(files(home).seats, { ...seat, after });
   if (text) {
     // The board shows these as read under the newest message, as it does for a delivery.
     await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null } }).catch(() => {});
@@ -420,6 +472,13 @@ export async function messagesIn(runs: Run[], page: PageReader): Promise<{ messa
  * other read marks them, and how to answer. `otherRooms`: the session has
  * seats in other rooms too, so each command it prints names this room;
  * without it, a reply would go to the room the session joined last. */
+/** How an ask stands with each agent it is to, as a read shows it. */
+export function askHint(message: Pick<Message, "asks">): string {
+  if (!message.asks?.length) return "";
+  const words: Record<string, string> = { sent: "sent, not delivered yet", unreachable: "could not reach it", handed: "handed on" };
+  return ` [to ${message.asks.map((ask) => `${ask.name}: ${words[ask.state] ?? ask.state}${ask.why ? ` (${ask.why})` : ""}`).join("; ")}]`;
+}
+
 export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[]; more: number | null }, participants: Participant[], me: string, otherRooms = false): string {
   const room = otherRooms ? ` --room ${seat.roomId}` : "";
   const hearer = hearerFor(seat, participants, me);
@@ -428,7 +487,7 @@ export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[
   const note = noteFor(hearer, authors);
   const asked = runs.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(", ");
   const lines = [`[Station · ${roomLabel(seat)}] ${runs.length === 1 && runs[0].from === runs[0].to ? "Message" : "Messages"} ${asked}:`, "", ...(note ? [note, ""] : [])];
-  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants))) : ["(no chat message with that number in this room)"]), "");
+  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants) + askHint(m))) : ["(no chat message with that number in this room)"]), "");
   if (read.more !== null) {
     const rest = runs.flatMap((run) => (run.to < read.more! ? [] : [{ from: Math.max(run.from, read.more!), to: run.to }]));
     lines.push(`There are more. Read on with: ${me} read ${rest.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(",")}${room}`);
@@ -470,18 +529,67 @@ export function seatsNamed(wanted: string[], participants: Pick<Participant, "id
 /** Says something in the room. `reply`: the thread to say it in. `to`:
  * seat ids or names; only those agents are woken by it. The answer's
  * thread, when it went in one. */
-export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[] } = {}): Promise<number | null> {
-  const auth = authFor(seat, readCredentials(home));
+/** The session's seat for a reply: in the room of the message it answers,
+ * never the room it joined last, taking a seat there when it has none. */
+export async function seatForReply(home: string, session: AgentSession, reply: number, room?: string): Promise<Seat> {
+  if (room) return mySeat(home, session, room);
+  const credentials = readCredentials(home);
+  if (!credentials) return mySeat(home, session);
+  const found = await call<{ room: { id: string; url: string } }>(credentials.relayUrl, `/me/messages/${reply}`, { token: credentials.token });
+  return seatFor(loadSeats(files(home).seats), session.id, found.room.id) ?? (await takeSeat(home, session, found.room.url)).seat;
+}
+
+export interface Said {
+  /** The thread it went in, when it replied in one. */
+  thread: number | null;
+  message: number | null;
+  /** How the ask stands with each agent it is to. */
+  asks: { name: string; state: string; why?: string }[];
+}
+
+/** Says something as the seat. `to` takes seat ids, names of seats in the
+ * room, or the names of the person's agents (an agent with no session in
+ * the room yet: Codex, Claude Code). */
+export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[] } = {}): Promise<Said> {
+  const credentials = readCredentials(home);
+  const auth = authFor(seat, credentials);
   // An empty list is sent as it is: everyone, said outright.
-  const to = !options.to
-    ? undefined
-    : !options.to.length || options.to.every((want) => SEAT_ID.test(want))
-      ? options.to
-      : seatsNamed(options.to, (await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth)).participants);
-  const said = await call<{ message?: { reply_to?: number | null } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, {
-    body: { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}) },
+  let to = options.to;
+  if (to?.length && !to.every((want) => SEAT_ID.test(want))) {
+    const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
+    const mine = seat.via === "cli" ? await myAgents(credentials) : null;
+    const agents = mine?.agents ?? [];
+    const names = askable(mine, seat.agentId);
+    to = to.map((want) => {
+      const agent = agents.find((one) => one.name.toLowerCase() === want.toLowerCase() || one.kind === want.toLowerCase());
+      try {
+        return seatsNamed([want], participants)[0];
+      } catch (error) {
+        if (agent) return agent.id;
+        if (error instanceof Usage && names.length) throw new Usage(`${error.message} Your person's agents you can ask, seated here or not: ${names.join(", ")}.`);
+        throw error;
+      }
+    });
+  }
+  // One post, however often a lost answer makes it go again.
+  const body = { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}), client_id: randomUUID() };
+  const post = () => call<{ message?: { id?: number; reply_to?: number | null; asks?: { name: string; state: string; why?: string }[] } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
+  const said = await post().catch((error: unknown) => {
+    if (error instanceof RelayError && error.status === 0) return post();
+    throw error;
   });
-  return said?.message?.reply_to ?? null;
+  return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, asks: said?.message?.asks ?? [] };
+}
+
+/** What `station say` prints. `toNoOne`: a message with no --to and no
+ * --reply, or --to everyone, which wakes no agent when an agent says it (relay asks.ts,
+ * reaches); `names` are the person's agents it could have asked. */
+export function saidLines(me: string, seat: Seat, said: Said, toNoOne: boolean, names: string[]): string[] {
+  const lines = [said.thread ? `Said in thread ${said.thread} in ${roomLabel(seat)}.` : `Said in ${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
+  for (const ask of said.asks) lines.push(`To ${ask.name}: ${ask.state === "unreachable" ? `Station could not reach it: ${ask.why ?? "no reason given"}` : ask.state === "out" ? `taken, but out of usage: ${ask.why ?? "no reset time known"}` : ask.state}.`);
+  if (said.asks.length && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
+  if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Ask one with: ${me} say --to <name> "<what to do>"`}`);
+  return lines;
 }
 
 /** Give the room a name. The relay refuses when a person already named it. */
@@ -521,7 +629,8 @@ export async function ownerLines(
   seat: Seat,
   room: RoomState,
   me: string,
-  webUrl: string = process.env.STATION_WEB_URL ?? DEFAULT_WEB,
+  // Null: the relay's own site (siteOf), so a sandbox relay's link is its own.
+  webUrl: string | null = process.env.STATION_WEB_URL ?? null,
   start: typeof startLogin = startLogin,
   remote: boolean = elsewhere(),
 ): Promise<string[]> {

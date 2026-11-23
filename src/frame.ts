@@ -37,6 +37,19 @@ export function decisionFrame(seat: Seat, decisions: Message[], participants: Pa
   return [`[Station · ${roomLabel(seat)}] Your card's answer (Station checked it came from their own sign-in):`, "", ...lines].join("\n");
 }
 
+const ASK_NEWS = ["unreached", "handed", "out"];
+
+/** What became of this seat's own asks: Station could not reach an agent,
+ * or handed the ask to another, or the agent holding it ran out of usage.
+ * The event is about the sender's seat. */
+export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[]): Message[] {
+  return messages.filter((m) => m.kind === "event" && ASK_NEWS.includes(String(m.event?.type)) && m.participant_id === seat.participantId);
+}
+
+export function askNewsFrame(seat: Seat, news: Message[]): string {
+  return [`[Station · ${roomLabel(seat)}] About your asks:`, "", ...news.map((m) => `- ${m.body}`)].join("\n");
+}
+
 /** Someone asking to join the room: an asked event in the stream. */
 export function askedIn(messages: Message[]): Message[] {
   return messages.filter((m) => m.kind === "event" && m.event?.type === "asked" && typeof m.event.request === "string");

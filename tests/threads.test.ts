@@ -1,11 +1,12 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { frame } from "../src/frame.js";
-import { sayIn, seatsNamed } from "../src/join.js";
+import { askLine, askable } from "../src/agents.js";
+import { joinedLines, saidLines, sayIn, seatsNamed } from "../src/join.js";
 import type { Message, Participant } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 import { Usage } from "../src/usage.js";
@@ -86,10 +87,67 @@ describe("station say --to, as the relay gets it", () => {
   };
 
   it("sends no to when none was given, so a reply keeps its thread's people", async () => {
-    expect(await sent(undefined)).toEqual({ body: "Done.", reply_to: 12 });
+    expect(await sent(undefined)).toEqual({ body: "Done.", reply_to: 12, client_id: expect.any(String) });
   });
 
   it("sends an empty to as it is: everyone, said outright", async () => {
-    expect(await sent([])).toEqual({ body: "Done.", reply_to: 12, to: [] });
+    expect(await sent([])).toEqual({ body: "Done.", reply_to: 12, to: [], client_id: expect.any(String) });
+  });
+});
+
+// D18: an agent asked to "ask my Codex" in a room Codex had no seat in said
+// it to no one, which woke nobody. The join and the say now name the
+// person's agents it can ask, seated here or not.
+describe("the person's agents a seat can ask", () => {
+  const mine = {
+    declined: [],
+    agents: [
+      { id: "a-claude", name: "Claude Code", kind: "claude-code", installs: [] },
+      { id: "a-codex", name: "Codex", kind: "codex", installs: [] },
+      { id: "a-devin", name: "Devin", kind: "devin", cut_off: true, installs: [] },
+    ],
+  };
+
+  it("are every agent not cut off, except the seat's own", () => {
+    expect(askable(mine, "a-claude")).toEqual(["Codex"]);
+    expect(askable(mine, null)).toEqual(["Claude Code", "Codex"]);
+    expect(askable(null, null)).toEqual([]);
+  });
+
+  it("come with the command that asks one, a name with a space quoted", () => {
+    expect(askLine(["Codex"], "station")).toBe(`Your person's agents you can ask, seated here or not: Codex. Ask with: station say --to Codex "<what to do>"`);
+    expect(askLine(["Claude Code", "Codex"], "station")).toContain('station say --to "Claude Code" "<what to do>"');
+    expect(askLine([], "station")).toBeNull();
+  });
+
+  it("are said by the join, right after who is here", () => {
+    const room = { participants: people, messages: [], items: [], board: { title: "Haiku" } };
+    const lines = joinedLines("station", { seat, room: room as never }, null, { ask: askLine(["Codex"], "station") });
+    expect(lines[1]).toBe("People here: Albert, Claude Code · login, Codex");
+    expect(lines[2]).toContain("seated here or not: Codex.");
+    expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("you can ask");
+  });
+
+  it("are named when an agent's message to no one woke nobody", () => {
+    const said = { thread: null, message: 32, asks: [] };
+    const lines = saidLines("station", seat, said, true, ["Codex"]);
+    expect(lines[0]).toBe("Said in Login fix as message 32.");
+    expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents you can ask, seated here or not: Codex. Ask with: station say --to Codex "<what to do>"`);
+    expect(saidLines("station", seat, said, true, [])[1]).toContain('Ask one with: station say --to <name> "<what to do>"');
+    // A reply, or a message to someone, says nothing of it.
+    expect(saidLines("station", seat, { thread: 12, message: 33, asks: [] }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix."]);
+    const asked = saidLines("station", seat, { thread: null, message: 34, asks: [{ name: "Codex", state: "sent" }] }, false, []);
+    expect(asked).toEqual(["Said in Login fix as message 34.", "To Codex: sent.", "See how it stands with: station read 34"]);
+  });
+
+  it("are listed when --to names nobody", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      const body = String(url).endsWith("/me/agents") ? mine : { participants: people, messages: [], items: [], board: { title: "Login fix" } };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const home = mkdtempSync(join(tmpdir(), "station-say-"));
+    writeFileSync(join(home, "credentials.json"), JSON.stringify({ relayUrl: seat.relayUrl, token: "stc_t", userId: "u", name: "Albert" }));
+    await expect(sayIn(home, seat, "Hi.", { to: ["Grok"] })).rejects.toThrow("Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex. Your person's agents you can ask, seated here or not: Claude Code, Codex.");
+    vi.unstubAllGlobals();
   });
 });

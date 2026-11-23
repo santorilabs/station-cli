@@ -245,3 +245,32 @@ describe("held messages read again by id", () => {
     expect(found.map((m) => m.id)).toEqual([1]);
   });
 });
+
+describe("news about the session's own asks", () => {
+  // Claude Code asked Codex while Codex's daemon was off: the relay wrote
+  // the could-not-reach line about the sender's seat. The daemon reads it
+  // with the room's next batch and must put it into the open chat.
+  const unreached: Message = {
+    id: 5,
+    participant_id: "a",
+    kind: "event",
+    body: "Station could not reach Codex for message 4: no computer that runs it is on: its Station daemon is not running there. Nobody is working on it.",
+    created_at: "t",
+    event: { type: "unreached", message: 4, agent: "codex-agent", why: "no computer that runs it is on" },
+  } as Message;
+
+  it.each(["claude-code", "codex"] as const)("reaches the sender's open %s chat", async (harness) => {
+    const seat = seatOf("a", harness);
+    const room = makeRoom();
+    const result = await handOver(() => seat, freshGuard(), { messages: [unreached], next_after: 5 }, room.reader, 1000, "station");
+    expect(result.text).toContain("About your asks");
+    expect(result.text).toContain("Station could not reach Codex for message 4");
+    expect(result.handed).toBe(1);
+  });
+
+  it("is not news to the other seats in the room", async () => {
+    const room = makeRoom();
+    const result = await handOver(() => seatOf("b"), freshGuard(), { messages: [unreached], next_after: 5 }, room.reader, 1000, "station");
+    expect(result.text).toBeNull();
+  });
+});

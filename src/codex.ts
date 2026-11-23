@@ -19,10 +19,11 @@
 // the person's Codex settings alone.
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import * as zlib from "node:zlib";
 
 import { systemPs, type Outcome, type Ps } from "./claude.js";
 
@@ -119,6 +120,34 @@ function describe(home: string, thread: string, pid: number, ps: Ps, holders: Ho
   return { thread, pid, procStart: ps(pid, "lstart"), executable, host: hostOf(executable, ps(pid, "args") ?? "") };
 }
 
+/** A thread seen from inside Codex's sandbox: its rollout's first line says
+ * which Codex started it (the app, `codex exec`, or a terminal). */
+export function sandboxedThread(home: string, thread: string, env: NodeJS.ProcessEnv = process.env): CodexSession | null {
+  const rollout = rolloutPath(home, thread);
+  if (!rollout || !existsSync(lockPath(home, thread))) return null;
+  let originator = "";
+  try {
+    const first = JSON.parse(tailFirstLine(rollout)) as { payload?: { originator?: string } };
+    originator = first.payload?.originator ?? "";
+  } catch {
+    return null;
+  }
+  const host: CodexSession["host"] = /desktop|app/i.test(originator) ? "app" : /exec/i.test(originator) ? "exec" : "terminal";
+  return { thread, pid: 0, procStart: null, executable: env.CODEX_EXECUTABLE ?? "codex", host };
+}
+
+/** A file's first line, read without the rest of it. */
+function tailFirstLine(path: string): string {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.alloc(64 * 1024);
+    const read = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, read).toString("utf8").split("\n")[0];
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** The Codex thread this process runs inside: `CODEX_THREAD_ID`, vouched for
  * by the nearest `codex` above it holding the thread's lock. */
 export function callingThread(
@@ -133,7 +162,11 @@ export function callingThread(
   let pid = from;
   for (let hops = 0; hops < 64 && pid > 1; hops++) {
     const executable = ps(pid, "comm");
-    if (executable && basename(executable) === "codex") return describe(home, thread, pid, ps, holders);
+    // Codex's own sandbox hides the processes above a command it runs (ps
+    // and lsof are refused there). The thread is then vouched for by its own
+    // files instead: its rollout, and its writer lock while it is loaded.
+    if (!executable) return env.CODEX_SANDBOX ? sandboxedThread(home, thread, env) : null;
+    if (basename(executable) === "codex") return describe(home, thread, pid, ps, holders);
     const parent = Number(ps(pid, "ppid"));
     if (!Number.isInteger(parent) || parent <= 1 || parent === pid) return null;
     pid = parent;
@@ -187,7 +220,8 @@ export function liveThread(home: string, thread: string, ps: Ps = systemPs, hold
 }
 
 /** The thread's rollout: `sessions/<yyyy>/<mm>/<dd>/rollout-…-<thread>.jsonl`,
- * newest day first. */
+ * newest day first. Codex compresses older rollouts in place to
+ * `.jsonl.zst`; the plain file wins when both are there. */
 export function rolloutPath(home: string, thread: string): string | null {
   const root = join(home, "sessions");
   const down = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
@@ -195,7 +229,8 @@ export function rolloutPath(home: string, thread: string): string | null {
     for (const month of down(join(root, year)))
       for (const day of down(join(root, year, month))) {
         const dir = join(root, year, month, day);
-        const name = down(dir).find((file) => file.startsWith("rollout-") && file.endsWith(`-${thread}.jsonl`));
+        const names = down(dir).filter((file) => file.startsWith("rollout-"));
+        const name = names.find((file) => file.endsWith(`-${thread}.jsonl`)) ?? names.find((file) => file.endsWith(`-${thread}.jsonl.zst`));
         if (name) return join(dir, name);
       }
   return null;
@@ -222,7 +257,40 @@ export function turnRunning(lines: string[]): boolean {
   return open ?? true;
 }
 
-function tailLines(path: string): string[] {
+// Node reads zstd itself from 22.15 and 23.8 (zlib.zstdDecompressSync).
+// On older Node, Station uses the zstd command when it is installed.
+const nodeZstd = (zlib as { zstdDecompressSync?: (data: Buffer) => Buffer }).zstdDecompressSync;
+let zstdCommand: boolean | null = null;
+
+/** Whether this computer can read a `.zst` rollout. */
+export function readsZst(): boolean {
+  if (nodeZstd) return true;
+  if (zstdCommand === null) {
+    try {
+      execFileSync("zstd", ["--version"], { stdio: "ignore" });
+      zstdCommand = true;
+    } catch {
+      zstdCommand = false;
+    }
+  }
+  return zstdCommand;
+}
+
+function unzst(path: string): Buffer {
+  if (nodeZstd) return nodeZstd(readFileSync(path));
+  if (!readsZst()) throw new Error(`Cannot read ${path}: this Node has no zstd and the zstd command is not installed.`);
+  return execFileSync("zstd", ["-dcq", path], { maxBuffer: 1024 * 1024 * 1024 });
+}
+
+/** The last 4 MB of a file, split into whole lines. A `.zst` file is
+ * decompressed whole first: zstd cannot start partway in. */
+export function tailLines(path: string): string[] {
+  if (path.endsWith(".zst")) {
+    const data = unzst(path);
+    const start = Math.max(0, data.length - TAIL_BYTES);
+    const lines = data.subarray(start).toString("utf8").split("\n");
+    return start > 0 ? lines.slice(1) : lines;
+  }
   const size = statSync(path).size;
   const start = Math.max(0, size - TAIL_BYTES);
   const buffer = Buffer.alloc(size - start);

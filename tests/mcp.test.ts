@@ -71,8 +71,10 @@ function fakeComputer(home: string, session: AgentSession | null = SESSION) {
   const asked: string[] = [];
   const computer: Computer = {
     // A named worker is its own session, which Station does not deliver to.
-    session: (worker) => {
+    session: (worker, thread) => {
       if (worker) return { harness: "shell", id: `worker-${worker}`, cwd: "/work/login", name: worker, why: null };
+      // The Codex thread the call came from, as Codex names it.
+      if (thread) return { harness: "codex", id: thread, cwd: "/work/login", name: null } as unknown as AgentSession;
       if (!session) throw new Error("Run this inside an agent's session.");
       return session;
     },
@@ -190,6 +192,19 @@ describe("station mcp", () => {
     await client.close();
   });
 
+  it("takes a seat in the room for an action that acts as one, such as taking an ask in a room this chat never joined", async () => {
+    const home = homeWith(RELAY);
+    const station = fakeStation([tool("mutate", { "station/seat-for": ["ask.take"] })]);
+    const { computer, taken } = fakeComputer(home);
+    const client = await clientFor(home, station.post, computer);
+    await client.listTools();
+    await client.callTool({ name: "mutate", arguments: { action: "room.name", room: `${RELAY}/${ROOM_ID}`, args: { name: "x" } } });
+    expect(taken).toEqual([]);
+    await client.callTool({ name: "mutate", arguments: { action: "ask.take", room: `${RELAY}/${ROOM_ID}`, args: { message: 7 } } });
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
+    await client.close();
+  });
+
   it("lists Station's tools as Station gives them, asking each time, so a new tool needs no new CLI", async () => {
     const home = homeWith(RELAY);
     const station = fakeStation([...TOOLS]);
@@ -245,7 +260,8 @@ describe("station mcp", () => {
     const { computer, taken } = fakeComputer(home);
     const client = await clientFor(home, station.post, computer);
     const result = (await client.callTool({ name: "room_say", arguments: { room: ROOM_ID, text: "hi" } })) as Text;
-    expect(JSON.parse(result.content[0].text)).toEqual({ name: "room_say", args: { room: ROOM_ID, text: "hi" } });
+    // A post carries a client_id of its own, so a retry after a lost answer writes it once.
+    expect(JSON.parse(result.content[0].text)).toEqual({ name: "room_say", args: { room: ROOM_ID, text: "hi", client_id: expect.stringMatching(/^[0-9a-f-]{36}$/) } });
     const sent = station.sent.at(-1)!;
     expect(sent).toMatchObject({ relayUrl: RELAY, method: "tools/call", headers: { Authorization: CLI_TOKEN } });
     expect(sent.headers["X-Participant"]).toBeUndefined();
@@ -268,6 +284,8 @@ describe("station mcp", () => {
       Authorization: "Bearer sk_seat-key",
       "X-Participant": "p-seat",
       "X-Station-After": "7",
+      // Which of the person's agents this session is.
+      "X-Station-Agent": "claude-code",
       // Claude Code: the daemon puts messages into the session.
       "X-Station-Delivered": "1",
     });
@@ -293,6 +311,19 @@ describe("station mcp", () => {
     await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
     expect(taken).toHaveLength(1);
     expect(station.sent.at(-1)!.headers["X-Station-Joined"]).toBeUndefined();
+  });
+
+  it("is the Codex thread a call says it comes from: one Codex serves every thread over one server, which has no CODEX_THREAD_ID", async () => {
+    const home = homeWith(RELAY);
+    const station = fakeStation(TOOLS);
+    // What a plain shell would be, if the call did not say which thread.
+    const { computer, taken } = fakeComputer(home, { harness: "shell", id: "shell-x", cwd: "/work/login", name: null, why: null } as AgentSession);
+    const client = await clientFor(home, station.post, computer);
+    const thread = "01a208e8-e4f7-7e83-a029-3b00bd8b3071";
+    // As Codex 0.171.0 sends it (recorded with a probe server, 2026-11-23).
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID }, _meta: { progressToken: 1, threadId: thread, sessionId: thread, "x-codex-turn-metadata": { thread_id: thread, turn_trigger: "exec" } } });
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
+    expect(station.sent.at(-1)!.headers).toMatchObject({ "X-Participant": `p-${thread}`, "X-Station-Agent": "codex" });
   });
 
   it("passes calls from a left seat with its kept credential until a marked tool rejoins it", async () => {

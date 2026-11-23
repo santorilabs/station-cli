@@ -1,0 +1,431 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { writeJson } from "../src/home.js";
+import type { Seat } from "../src/seats.js";
+import { startedSession } from "../src/sessions.js";
+import { claudeArgs, codexArgs, loadStarts, planFor, startAgent, startedSessionId, startPrompt, type Started, type Wake } from "../src/starts.js";
+import { createWaking } from "../src/waking.js";
+
+// The daemon is the local install of the person's Claude Code and Codex.
+// For each wake the relay sends it, it puts the ask into an open window of
+// the agent, says the agent is out of usage, or starts the agent with no
+// window open, and tells the relay which (POST /cli/wakes).
+
+const RELAY = "http://relay.test";
+let home: string;
+let work: string;
+let sent: { path: string; body: Record<string, unknown> }[];
+
+const wake = (over: Partial<Wake> = {}): Wake => ({ room: "room-1", room_title: "Fix", message: 12, thread: 12, agent: { id: "agent-codex", kind: "codex", name: "Codex" }, install: "install-1", from: "Claude Code · web", text: "Fix the failing test.", ...over });
+const seat = (over: Partial<Seat> = {}): Seat => ({ harness: "codex", sessionId: "thread-1", relayUrl: RELAY, roomId: "room-1", roomTitle: "Fix", participantId: "seat-1", name: "Codex · work", via: "cli", roomToken: null, ownerSeat: null, after: 0, joinedAt: "2026-11-21T00:00:00Z", agentId: "agent-codex", cwd: "", left: true, ...over });
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "station-waking-"));
+  work = mkdtempSync(join(tmpdir(), "station-work-"));
+  writeJson(join(home, "credentials.json"), { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" });
+  sent = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    sent.push({ path: url.replace(RELAY, ""), body: init.body ? JSON.parse(String(init.body)) : {} });
+    return new Response(JSON.stringify({ state: "ok" }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  rmSync(home, { recursive: true, force: true });
+  rmSync(work, { recursive: true, force: true });
+});
+
+const outcomes = () => sent.filter((one) => one.path === "/cli/wakes").map((one) => [one.body.outcome, one.body.why ?? null]);
+
+function waking(seats: Seat[], over: Partial<Parameters<typeof createWaking>[0]> = {}) {
+  const joined: string[] = [];
+  const left: string[] = [];
+  const made = createWaking({
+    home,
+    log: () => {},
+    seats: () => seats,
+    join: async (session) => {
+      joined.push(`${session.id} ${session.host}`);
+      return seat({ sessionId: session.id, harness: "shell", left: false });
+    },
+    leave: (one) => void left.push(one.sessionId),
+    limitOf: () => null,
+    signIn: async () => ({ token: "sta_agent-sign-in" }),
+    ...over,
+  });
+  return { made, joined, left };
+}
+
+describe("a wake on this computer", () => {
+  it("starts the agent with no window open, in the folder it last worked in, as the agent's seat there that no session holds, and resumes that thread next time", async () => {
+    const runs: Started[] = [];
+    let tokenFile = "";
+    // A shell's seat of the agent (no chat window of its own): a run of its own.
+    const { made, joined, left } = waking([seat({ cwd: work, harness: "shell" })], {
+      start: async (plan, _wake, _relay, server, options) => {
+        runs.push(plan);
+        expect(server.env.STATION_STARTED).toBe(`codex:${plan.session}`);
+        // The agent's own sign-in, never the computer's, in a file only this user reads:
+        // the server's env goes into the agent's command line, which anyone on the computer can list.
+        expect(JSON.stringify(server.env)).not.toMatch(/sta_|stc_/);
+        expect(readFileSync(server.env.STATION_AGENT_TOKEN_FILE, "utf8")).toBe("sta_agent-sign-in");
+        expect(statSync(server.env.STATION_AGENT_TOKEN_FILE).mode & 0o077).toBe(0);
+        tokenFile = server.env.STATION_AGENT_TOKEN_FILE;
+        options?.onStart?.();
+        return { code: 0, why: "", limit: null, resume: "codex-thread-9" };
+      },
+    });
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
+    expect(existsSync(tokenFile)).toBe(false);
+    // One agent, one presence: the run acts as the agent's seat in the room (an ended codex exec's).
+    expect(runs).toEqual([{ kind: "codex", session: "thread-1", cwd: work, resume: null }]);
+    expect(joined).toEqual(["thread-1 codex"]);
+    expect(left).toEqual(["thread-1"]);
+    expect(outcomes()).toEqual([["started", null]]);
+    expect(loadStarts(home)["agent-codex:room-1"].resume).toBe("codex-thread-9");
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ message: 13 }));
+    expect(runs[1].resume).toBe("codex-thread-9");
+  });
+
+  // Invariant 12 (A8): someone else's ask never starts a run; it goes only into a window open now.
+  it("never starts the agent for someone else's ask, and puts it into a window open now", async () => {
+    const start = vi.fn();
+    const { made, joined } = waking([seat({ cwd: work })], { start });
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ may_start: false }));
+    expect(start).not.toHaveBeenCalled();
+    expect(joined).toEqual([]);
+    expect(outcomes()).toEqual([["failed", "Station starts Codex only for asks from its own person or their agents, and no window of it is open here"]]);
+
+    sent = [];
+    const delivered: string[] = [];
+    const { made: open } = waking([seat({ cwd: work, left: false })], { start, isOpen: () => true, deliver: async (_h, id) => (delivered.push(id), { kind: "delivered" }) });
+    await open.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ may_start: false, message: 13 }));
+    expect(start).not.toHaveBeenCalled();
+    expect(delivered).toEqual(["thread-1"]);
+    expect(outcomes()).toEqual([["started", null]]);
+  });
+
+  it("says the agent is out of usage instead of starting it", async () => {
+    const start = vi.fn();
+    const { made, joined } = waking([seat({ harness: "claude-code", sessionId: "claude-1", agentId: "agent-claude", cwd: work })], {
+      start,
+      limitOf: () => ({ state: "out", window: "seven_day", resetsAt: 1795716000, switchModel: false, seenAt: null, text: null }),
+    });
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
+    expect(start).not.toHaveBeenCalled();
+    expect(joined).toEqual([]);
+    expect(outcomes()).toEqual([["out", "Claude Code ran out of its weekly limit. It resets at 2026-11-26 18:00 UTC"]]);
+  });
+
+  it("fails, saying why, when it knows no folder or the run stops early, and passes on a limit a run hit", async () => {
+    const { made } = waking([]);
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
+    expect(outcomes()[0][0]).toBe("failed");
+    expect(outcomes()[0][1]).toContain("knows no folder on this computer to start Codex in");
+
+    sent = [];
+    const { made: again } = waking([seat({ cwd: work })], { start: async (_p, _w, _r, _s, o) => (o?.onStart?.(), { code: 1, why: "codex stopped with code 1: boom", limit: null, resume: null }) });
+    await again.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
+    expect(outcomes()).toEqual([["started", null], ["failed", "codex stopped with code 1: boom"]]);
+
+    sent = [];
+    const { made: limited } = waking([seat({ cwd: work })], { start: async () => ({ code: 1, why: "x", limit: { state: "out", window: null, resetsAt: null, switchModel: false, seenAt: null, text: null }, resume: null }) });
+    await limited.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
+    expect(outcomes()).toEqual([["out", "Codex ran out of its limit"]]);
+  });
+
+  it("cannot start an agent kind this computer does not run", async () => {
+    const { made } = waking([]);
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ agent: { id: "a", kind: "devin", name: "Devin" } }));
+    expect(outcomes()).toEqual([["failed", "this computer cannot start Devin"]]);
+  });
+
+  it("stays up for an install that is on", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ wakes: [], installs: [{ id: "i", agent: "a", kind: "codex", name: "Codex", on: true }] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const { made } = waking([]);
+    expect(made.installsOn()).toBe(false);
+    await made.once(0);
+    expect(made.installsOn()).toBe(true);
+  });
+});
+
+describe("starting an agent", () => {
+  const server = { command: ["/usr/bin/node", "/opt/station/cli.js", "mcp"], env: { STATION_STARTED: "codex:started-1", STATION_HOME: "/tmp/h" } };
+  const plan: Started = { kind: "codex", session: "started-1", cwd: "/tmp/w", resume: null };
+
+  it("tells the agent the ask and each step, with its thread", () => {
+    const prompt = startPrompt(wake(), RELAY);
+    expect(prompt).toContain('call mutate with action "ask.take", room http://relay.test/room-1, and args {"message": 12}');
+    expect(prompt).toContain("reply_to 12");
+    expect(prompt).toContain('"ask.done"');
+    expect(prompt.endsWith("Fix the failing test.")).toBe(true);
+    expect(prompt).toContain("from Claude Code · web, for the person you work for (message 12)");
+  });
+
+  it("runs codex exec with Station's tools as the started session, in the workspace sandbox, resuming its thread", () => {
+    const args = codexArgs(plan, server, "do it");
+    expect(args.slice(0, 3)).toEqual(["exec", "--json", "--skip-git-repo-check"]);
+    expect(args).toContain('mcp_servers.station.command="/usr/bin/node"');
+    expect(args).toContain('mcp_servers.station.args=["/opt/station/cli.js", "mcp"]');
+    expect(args).toContain('mcp_servers.station.env={STATION_STARTED="codex:started-1", STATION_HOME="/tmp/h"}');
+    expect(args).toContain('sandbox_mode="workspace-write"');
+    expect(args).toContain('mcp_servers.station.default_tools_approval_mode="approve"');
+    expect(args.at(-1)).toBe("do it");
+    expect(codexArgs({ ...plan, resume: "t-9" }, server, "do it").slice(0, 2)).toEqual(["exec", "resume"]);
+    expect(codexArgs({ ...plan, resume: "t-9" }, server, "do it").at(-2)).toBe("t-9");
+  });
+
+  it("runs claude -p in a session it names, with only Station's tools and file edits allowed", () => {
+    const args = claudeArgs({ ...plan, kind: "claude-code" }, server, "do it", "11111111-1111-1111-1111-111111111111");
+    expect(args.slice(0, 3)).toEqual(["-p", "--session-id", "11111111-1111-1111-1111-111111111111"]);
+    expect(JSON.parse(args[args.indexOf("--mcp-config") + 1])).toEqual({ mcpServers: { station: { command: "/usr/bin/node", args: ["/opt/station/cli.js", "mcp"], env: server.env } } });
+    expect(args).toContain("--strict-mcp-config");
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__station");
+    expect(claudeArgs({ ...plan, kind: "claude-code", resume: "s-1" }, server, "do it", "x").slice(0, 3)).toEqual(["-p", "--resume", "s-1"]);
+  });
+
+  it("plans a start in the agent's last folder, or the room's earlier one", () => {
+    expect(planFor(home, wake(), "codex", null)).toBeNull();
+    expect(planFor(home, wake(), "codex", work)).toEqual({ kind: "codex", session: startedSessionId("agent-codex", "room-1"), cwd: work, resume: null });
+    expect(startedSessionId("agent-codex", "room-1")).toBe(startedSessionId("agent-codex", "room-1"));
+    expect(startedSessionId("agent-codex", "room-2")).not.toBe(startedSessionId("agent-codex", "room-1"));
+  });
+
+  it("is a session of the agent it was started as", () => {
+    expect(startedSession({ STATION_STARTED: "codex:started-1" }, "/tmp/w")).toEqual({ harness: "shell", id: "started-1", cwd: "/tmp/w", name: null, why: null, host: "codex" });
+    expect(startedSession({ STATION_STARTED: "devin:x" }, "/tmp/w")).toBeNull();
+    expect(startedSession({}, "/tmp/w")).toBeNull();
+  });
+
+  it("starts a real program with the ask, never passing an API key, and reads the Codex thread it ran in", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "station-bin-"));
+    const fake = join(bin, "codex");
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s' "$ANTHROPIC_API_KEY" > "${bin}/key"\nprintf '%s' "$STATION_STARTED" > "${bin}/started"\necho '{"type":"thread.started","thread_id":"t-42"}'\nexit 0\n`);
+    chmodSync(fake, 0o755);
+    const started = vi.fn();
+    const end = await startAgent({ ...plan, cwd: work }, wake(), RELAY, server, { env: { PATH: bin, ANTHROPIC_API_KEY: "sk-secret" }, onStart: started });
+    expect(end).toEqual({ code: 0, why: "", limit: null, resume: "t-42" });
+    expect(started).toHaveBeenCalledOnce();
+    expect(readFileSync(join(bin, "key"), "utf8")).toBe("");
+    expect(readFileSync(join(bin, "started"), "utf8")).toBe("codex:started-1");
+    expect((await startAgent({ ...plan, cwd: work }, wake(), RELAY, server, { env: { PATH: "/nonexistent" } })).why).toBe("codex is not on this computer's PATH");
+    rmSync(bin, { recursive: true, force: true });
+  });
+});
+
+describe("an agent's own sign-in", () => {
+  it("is what the CLI acts with when the daemon started the agent, never the computer's", async () => {
+    const { readCredentials } = await import("../src/home.js");
+    expect(readCredentials(home, { STATION_AGENT_TOKEN: "sta_x", STATION_AGENT_NAME: "Codex" })).toEqual({ relayUrl: RELAY, token: "sta_x", userId: "", name: "Codex", agent: true });
+    expect(readCredentials(home, {})?.token).toBe("stc_test");
+  });
+
+  it("is read from the file the daemon wrote for a started agent", async () => {
+    const { agentSignIn } = await import("../src/agentToken.js");
+    const file = join(home, "sign-in");
+    writeFileSync(file, "sta_from_file", { mode: 0o600 });
+    const env: NodeJS.ProcessEnv = { STATION_AGENT_TOKEN_FILE: file };
+    await agentSignIn(env);
+    expect(env.STATION_AGENT_TOKEN).toBe("sta_from_file");
+  });
+
+  it("is bought with the install's secret, and bought again when it runs out", async () => {
+    const { agentSignIn } = await import("../src/agentToken.js");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push({ path: url.replace(RELAY, ""), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ token: "sta_new", expires_at: new Date(Date.now() + 3600_000).toISOString(), agent: { name: "Devin" } }), { status: 201, headers: { "Content-Type": "application/json" } });
+    });
+    const env: NodeJS.ProcessEnv = { STATION_INSTALL_SECRET: "str_secret", STATION_RELAY_URL: RELAY };
+    await agentSignIn(env);
+    expect(env.STATION_AGENT_TOKEN).toBe("sta_new");
+    expect(sent).toEqual([{ path: "/installs/token", body: { secret: "str_secret" } }]);
+    await agentSignIn(env);
+    expect(sent).toHaveLength(1);
+    await agentSignIn(env, Date.now() + 3600_000);
+    expect(sent).toHaveLength(2);
+    await agentSignIn({});
+    expect(sent).toHaveLength(2);
+  });
+
+  it("trades this computer's secret for an install, asking for one the first time", async () => {
+    const { installSignIn } = await import("../src/waking.js");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = url.replace(RELAY, "");
+      sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : {} });
+      const body = path.endsWith("/secret") ? { secret: "str_made" } : { token: "sta_bought", expires_at: "2030-01-01T00:00:00Z", agent: { name: "Codex" } };
+      return new Response(JSON.stringify(body), { status: 201, headers: { "Content-Type": "application/json" } });
+    });
+    const credentials = { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" };
+    expect(await installSignIn(home, credentials, "install-1")).toMatchObject({ token: "sta_bought" });
+    expect(sent.map((one) => one.path)).toEqual(["/cli/installs/install-1/secret", "/installs/token"]);
+    await installSignIn(home, credentials, "install-1");
+    expect(sent.map((one) => one.path).slice(2)).toEqual(["/installs/token"]);
+    expect(JSON.parse(readFileSync(join(home, "installs.json"), "utf8"))).toEqual({ "install-1": "str_made" });
+  });
+});
+
+describe("station add devin", () => {
+  it("sends the key from the variable it names, never from the command line, and shows the install secret once", async () => {
+    const { addDevin } = await import("../src/agents.js");
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      sent.push({ path: url.replace(RELAY, ""), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ agent: { name: "Devin" }, secret: "str_once" }), { status: 201, headers: { "Content-Type": "application/json" } });
+    });
+    const credentials = { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" };
+    await expect(addDevin(credentials, { org: "org-1", keyEnv: "DEVIN_KEY", me: "station" }, {})).rejects.toThrow("Set DEVIN_KEY to a Devin API key first");
+    const lines = await addDevin(credentials, { org: "org-1", keyEnv: "DEVIN_KEY", maxAcu: "2", me: "station" }, { DEVIN_KEY: "apk_secret" });
+    expect(sent).toEqual([{ path: "/me/agents", body: { kind: "devin", devin: { org: "org-1", key: "apk_secret", max_acu_limit: 2 } } }]);
+    expect(lines).toContain("str_once");
+    expect(lines.join("\n")).not.toContain("apk_secret");
+  });
+});
+
+describe("one start per ask", () => {
+  it("says queued for an ask that waits for the agent's run in that room, and starts each ask once", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const runs: number[] = [];
+    const { made } = waking([seat({ cwd: work })], {
+      start: async (_plan, w, _r, _s, o) => {
+        runs.push(w.message);
+        o?.onStart?.();
+        if (w.message === 1) await gate;
+        return { code: 0, why: "", limit: null, resume: null };
+      },
+    });
+    const credentials = { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" };
+    const first = made.handle(credentials, wake({ message: 1 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = made.handle(credentials, wake({ message: 2 }));
+    const again = made.handle(credentials, wake({ message: 2 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(outcomes()).toEqual([["started", null], ["queued", null]]);
+    release();
+    await Promise.all([first, second, again]);
+    expect(runs).toEqual([1, 2]);
+  });
+
+  it("starts the daemon without the agent's own sign-in", async () => {
+    const { daemonEnv } = await import("../src/join.js");
+    expect(daemonEnv({ PATH: "/bin", STATION_HOME: "/h", STATION_AGENT_TOKEN: "sta_x", STATION_STARTED: "codex:s", STATION_INSTALL_SECRET: "str_x", STATION_SESSION: "w" })).toEqual({ PATH: "/bin", STATION_HOME: "/h" });
+  });
+});
+
+describe("the agent's last chat", () => {
+  const credentials = { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" };
+
+  it("gets the ask from any room when its window is open, and nothing is started", async () => {
+    const chat = seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-other", left: false, cwd: work, joinedAt: "2026-11-21T05:00:00Z" });
+    const start = vi.fn();
+    const given: string[] = [];
+    const { made } = waking([seat({ cwd: work }), chat], { start, isOpen: (one) => one.sessionId === "thread-desktop", deliver: async (_h, id, _m, text) => (given.push(`${id}: ${text}`), { kind: "delivered" }) });
+    await made.handle(credentials, wake());
+    expect(start).not.toHaveBeenCalled();
+    expect(given).toHaveLength(1);
+    expect(given[0]).toContain("thread-desktop: Station has an ask for you in the room \"Fix\" (http://relay.test/room-1)");
+    expect(given[0]).toContain("whatever room you were in before");
+    expect(outcomes()).toEqual([["started", null]]);
+  });
+
+  it("continues that same chat in the background when it is closed, as that chat's session", async () => {
+    const chat = seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-other", cwd: work, joinedAt: "2026-11-21T05:00:00Z" });
+    const runs: Started[] = [];
+    const { made, joined } = waking([chat], { isOpen: () => false, start: async (plan, _w, _r, server, o) => (runs.push(plan), expect(server.env.STATION_STARTED).toBe("codex:thread-desktop"), o?.onStart?.(), { code: 0, why: "", limit: null, resume: "thread-desktop" }) });
+    await made.handle(credentials, wake());
+    expect(runs).toEqual([{ kind: "codex", session: "thread-desktop", cwd: work, resume: "thread-desktop" }]);
+    expect(joined).toEqual(["thread-desktop codex"]);
+    // Not a thread of its own: nothing kept for the room.
+    expect(loadStarts(home)["agent-codex:room-1"]).toBeUndefined();
+  });
+
+  it("waits while the open chat is busy, saying queued, then puts it in", async () => {
+    const chat = seat({ harness: "claude-code", sessionId: "claude-1", agentId: "agent-claude", left: false, cwd: work });
+    let busy = 2;
+    const { made } = waking([chat], { wait: async () => {}, isOpen: () => true, deliver: async () => (busy-- > 0 ? { kind: "retry", reason: "mid-turn" } : { kind: "delivered" }) });
+    await made.handle(credentials, wake({ agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
+    expect(outcomes()).toEqual([["queued", null], ["started", null]]);
+  });
+});
+
+describe("a room named as a seat's", () => {
+  it("is found by its name, and two of the same name are asked about", async () => {
+    const { seatFor } = await import("../src/seats.js");
+    const a = seat({ roomId: "aaaa1111-0000-0000-0000-000000000000", roomTitle: "Launch", left: false, sessionId: "s" });
+    const b = seat({ roomId: "bbbb2222-0000-0000-0000-000000000000", roomTitle: "Launch", left: false, sessionId: "s" });
+    expect(seatFor([a], "s", "launch")?.roomId).toBe(a.roomId);
+    expect(() => seatFor([a, b], "s", "Launch")).toThrow('More than one of your rooms is called "Launch"');
+    expect(seatFor([a, b], "s", "bbbb2222")?.roomId).toBe(b.roomId);
+  });
+});
+
+describe("a Codex thread seen from inside Codex's sandbox", () => {
+  it("is found by its own files when ps and lsof are refused, with the Codex that started it", async () => {
+    const { callingThread } = await import("../src/codex.js");
+    const codex = mkdtempSync(join(tmpdir(), "codex-home-"));
+    const thread = "01a20123-cdd8-7023-b169-d9aec63d9641";
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(join(codex, "sessions", "2026", "11", "21"), { recursive: true });
+    mkdirSync(join(codex, "thread-writer-locks"), { recursive: true });
+    writeFileSync(join(codex, "sessions", "2026", "11", "21", `rollout-2026-11-21T18-44-13-${thread}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { id: thread, originator: "Codex Desktop" } })}\n`);
+    const refused = () => null;
+    // No lock: the thread is not loaded, so it is not this session.
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX: "seatbelt" }, 123, refused, () => [])).toBeNull();
+    writeFileSync(join(codex, "thread-writer-locks", `${thread}.lock`), "");
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX: "seatbelt" }, 123, refused, () => [])).toMatchObject({ thread, host: "app" });
+    // Outside a sandbox, a process Station cannot see is not vouched for.
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread }, 123, refused, () => [])).toBeNull();
+    rmSync(codex, { recursive: true, force: true });
+  });
+});
+
+describe("seats an agent's own sign-in takes", () => {
+  it("are kept apart from the daemon's, with their own place, and read with the others", async () => {
+    const { keepAgentSeat, loadSeats, agentSeatsFile } = await import("../src/seats.js");
+    const seats = join(home, "seats.json");
+    writeJson(seats, [seat({ sessionId: "daemon-held", left: false })]);
+    keepAgentSeat(seats, seat({ sessionId: "devin", roomId: "room-9", left: false }));
+    keepAgentSeat(seats, { ...seat({ sessionId: "devin", roomId: "room-9", left: false }), after: 40 });
+    expect(JSON.parse(readFileSync(agentSeatsFile(seats), "utf8"))).toEqual([expect.objectContaining({ sessionId: "devin", after: 40, own: true })]);
+    expect(loadSeats(seats).map((one) => [one.sessionId, Boolean(one.own)])).toEqual([["daemon-held", false], ["devin", true]]);
+  });
+});
+
+describe("a session here that holds a Station ask", () => {
+  it("is watched for a limit: the relay hears out, with the reset, once, and hears when it clears; nothing is handed on", async () => {
+    const window = seat({ harness: "claude-code", sessionId: "claude-open", participantId: "seat-open", agentId: "agent-claude", left: false });
+    let limit: ReturnType<NonNullable<Parameters<typeof createWaking>[0]["limitOf"]>> = null;
+    const read: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = url.replace(RELAY, "");
+      sent.push({ path, body: init.body ? JSON.parse(String(init.body)) : {} });
+      const answer = path.startsWith("/cli/wakes?") ? { wakes: [], installs: [], held: [{ seat: "seat-open", room: "room-1", messages: [12] }] } : { asks: 1 };
+      return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const { made } = waking([window, seat({ participantId: "seat-idle", sessionId: "thread-idle" })], { limitOf: (harness, id) => (read.push(`${harness} ${id}`), limit) });
+    const limits = () => sent.filter((one) => one.path === "/cli/limits").map((one) => one.body);
+
+    await made.once(0);
+    // First sight: the relay hears where it stands, so one cleared while the daemon was off clears.
+    expect(limits()).toEqual([{ seat: "seat-open", out: null }]);
+    sent.length = 0;
+    // Only the session that holds an ask is read.
+    expect(read).toEqual(["claude-code claude-open"]);
+
+    limit = { state: "out", window: "seven_day", resetsAt: 1795716000, switchModel: false, seenAt: null, text: null };
+    await made.once(0);
+    await made.once(0);
+    expect(limits()).toEqual([{ seat: "seat-open", out: "Claude Code ran out of its weekly limit. It resets at 2026-11-26 18:00 UTC." }]);
+    expect(sent.filter((one) => one.path === "/cli/wakes")).toEqual([]);
+
+    limit = null;
+    await made.once(0);
+    expect(limits().at(-1)).toEqual({ seat: "seat-open", out: null });
+  });
+});
+

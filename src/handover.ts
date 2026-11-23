@@ -1,8 +1,9 @@
-// What one read of a room puts into a seat's session: new chat the loop
-// guard lets through, held messages it releases, answers on the seat's
-// cards, people asking to join, and the note about held messages. The
-// daemon does the delivery; this decides what goes in it.
-import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, noteFrame } from "./frame.js";
+// What one read of a room puts into a seat's session: what became of its
+// own asks, new chat the loop guard lets through, held messages it
+// releases, answers on the seat's cards, people asking to join, and the
+// note about held messages. The daemon does the delivery; this decides
+// what goes in it.
+import { askedFrame, askedIn, askNewsFor, askNewsFrame, decisionFrame, decisionsFor, frame, noteFrame } from "./frame.js";
 import { AGENT_LIMIT, sift, throughOf, WINDOW_MS, type GuardState } from "./guard.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
@@ -75,6 +76,7 @@ export async function handOver(
   const chat = batch.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat().participantId);
   const decisions = decisionsFor(seat(), batch.messages);
   const asked = askedIn(batch.messages);
+  const news = askNewsFor(seat(), batch.messages);
   const authors = (list: Message[]) => [...new Set(list.map((m) => m.participant_id).filter((id): id is string => id !== null))];
   let participants = await room.participants(authors([...chat, ...decisions]));
   const kinds = new Map(participants.map((p) => [p.id, p.kind]));
@@ -100,7 +102,9 @@ export async function handOver(
   const chatFrame = seat().harness === "claude-code" ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before);
 
   const parts = [
-    // Answers on its cards come first: they are what the agent is waiting for.
+    // What became of its own asks: could not reach, handed on, out of usage.
+    news.length ? askNewsFrame(seat(), news) : null,
+    // Answers on its cards: they are what the agent is waiting for.
     decisions.length ? decisionFrame(seat(), decisions, participants) : null,
     admitted.length ? chatFrame : null,
     // Someone asking to join: the people who can answer may not be looking
@@ -110,7 +114,7 @@ export async function handOver(
   ].filter((part): part is string => Boolean(part));
   return {
     text: parts.length ? parts.join("\n\n") : null,
-    handed: admitted.length + decisions.length + asked.length,
+    handed: news.length + admitted.length + decisions.length + asked.length,
     lastId: admitted.at(-1)?.id ?? 0,
     guard: sifted.guard,
     through: throughOf(sifted.guard, batch.next_after),

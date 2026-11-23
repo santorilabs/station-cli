@@ -47,6 +47,20 @@ export function shellSession(install: string, env: NodeJS.ProcessEnv = process.e
   return { harness: "shell", id, cwd, name: named, why, ...(host ? { host } : {}) };
 }
 
+/** The kinds of agent Station can start on this computer (starts.ts). */
+export type LocalKind = "claude-code" | "codex";
+export const isLocalKind = (kind: unknown): kind is LocalKind => kind === "claude-code" || kind === "codex";
+
+/** A session Station started itself to answer an ask, with no window
+ * open: the daemon sets STATION_STARTED to "<kind>:<session id>" for it
+ * (starts.ts). It reads the room with Station's tools, like any agent's
+ * shell, and its seat is a session of its person's agent of that kind. */
+export function startedSession(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): AgentSession | null {
+  const [kind, id] = (env.STATION_STARTED ?? "").split(/:(.*)/s);
+  if (!isLocalKind(kind) || !id) return null;
+  return { harness: "shell", id, cwd, name: null, why: null, host: kind };
+}
+
 const fromClaude = (claude: ClaudeSession): AgentSession => ({ harness: "claude-code", id: claude.sessionId, cwd: claude.cwd, name: claude.name, claude });
 const fromCodex = (codex: CodexSession, cwd: string): AgentSession => ({ harness: "codex", id: codex.thread, cwd, name: null, codex });
 
@@ -100,9 +114,7 @@ export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): st
 
 /** Whether the session with this id is still running. */
 export function isRunning(harness: Harness, id: string): boolean {
-  // A shell's agent cannot be seen from here; the daemon goes by when it
-  // last ran `station wait` instead.
-  if (harness === "shell") return true;
+  if (harness === "shell") return false;
   return harness === "codex" ? liveThread(codexHome(), id) !== null : sessionById(claudeHome(), id) !== null;
 }
 

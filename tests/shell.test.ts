@@ -241,3 +241,14 @@ describe("station wait", () => {
     expect(polls.at(-1)).toBe("?after=2&wait=0");
   });
 });
+
+describe("the sign-in link for a seat nobody is recorded for, with no website set", () => {
+  it("is on the relay's own site", async () => {
+    const asked: unknown[] = [];
+    const start = (async (...args: unknown[]) => (asked.push(args), { url: "http://relay.test/cli/login?challenge=c" })) as never;
+    const mine = { ...seat(), via: "room" as const, roomToken: "sts_seat-key" };
+    const room = { participants: [{ ...participants[0], for: null }, participants[1]], messages: [], items: [], board: { title: null } } as never;
+    await ownerLines("/tmp/home", mine, room, "station", undefined, start, false);
+    expect((asked[0] as unknown[])[2]).toBeNull();
+  });
+});

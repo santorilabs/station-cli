@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { call, parseRoomUrl, RelayError } from "../src/relay.js";
+import { call, parseRoomUrl, RelayError, seatOver } from "../src/relay.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -40,5 +40,15 @@ describe("CLI request messages", () => {
 
   it.each(["not a URL", "https://station.site/b/not-an-id"])("tells how to recover from %s", (url) => {
     expect(() => parseRoomUrl(url)).toThrow(`Not a room URL: ${url}. Copy the room's link and try again.`);
+  });
+});
+
+describe("when the daemon stops using a seat", () => {
+  it("stops for a seat that is gone or signed out, or whose agent its person cut off, and keeps it through anything else", () => {
+    expect([404, 410, 401].map((status) => seatOver(new RelayError(status, "x")))).toEqual([true, true, true]);
+    expect(seatOver(new RelayError(403, "Codex is cut off from Station by its person.", "cut_off"))).toBe(true);
+    expect(seatOver(new RelayError(403, "This sign-in is for another agent."))).toBe(false);
+    expect(seatOver(new RelayError(500, "boom"))).toBe(false);
+    expect(seatOver(new Error("offline"))).toBe(false);
   });
 });
