@@ -229,8 +229,10 @@ export function createWaking(deps: WakingDeps) {
       await answer(credentials, wake, "failed", `this computer cannot start ${wake.agent.name}`);
       return;
     }
-    // The agent's last chat here: its newest Claude Code or Codex window, in any room.
-    const last = lastChat(deps.seats(), wake.agent.id);
+    // The session it is for (sent to it, or the one that began the thread), while its window is open;
+    // else the agent's last chat here: its newest Claude Code or Codex window, in any room.
+    const asked = wake.seat ? deps.seats().find((seat) => seat.participantId === wake.seat && seat.agentId === wake.agent.id) : undefined;
+    const last = asked && isOpen(asked) ? asked : lastChat(deps.seats(), wake.agent.id);
     const key = `${wake.agent.id}:${last ? last.sessionId : wake.room}`;
     // One run per ask, however often it is handed out.
     const ask = `${wake.agent.id}:${wake.room}:${wake.message}`;

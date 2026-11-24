@@ -32,6 +32,9 @@ export interface Wake {
    * start the agent for it. False: only into a window open now. Missing
    * from an older relay, which sent only those. */
   may_start?: boolean;
+  /** The session of the agent it is for, when one is: the seat it was sent
+   * to, or the one that began its thread. Its window gets it while open. */
+  seat?: string | null;
   from: string;
   text: string;
 }
