@@ -30,7 +30,7 @@ export interface Seat {
   /** The last message id put into the session, or read with `station wait`. */
   after: number;
   joinedAt: string;
-  /** A shell seat's last join or `station wait` read: the daemon lets it go after a day without one. */
+  /** A shell seat's last join or `station wait` read. */
   seenAt?: string;
   /** The loop guard: what it let through lately, and the ids it holds.
    * Saved, so a held message survives the daemon restarting. */

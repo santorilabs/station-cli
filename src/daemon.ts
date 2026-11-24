@@ -10,11 +10,9 @@
 // landed is never sent again. Each outcome goes to the relay too
 // (`/delivery`), and the board shows it under the newest message.
 //
-// A seat in any other agent's shell (harness "shell") gets no deliveries:
-// the agent reads with `station wait`, which tells the daemon how far it
-// read, and checks in after every read while it waits. The daemon keeps
-// the seat present, and lets it go only after a day with no check-in: by
-// then its agent is gone, and the room should not show it as here.
+// A shell seat reads with `station wait`, which tells the daemon how far
+// it read. The daemon cannot tell whether a shell is still running, so
+// it does not mark the seat left just because the shell stops reading.
 //
 // On a signed-in computer it is also the local install of the person's
 // Claude Code and Codex: it reads the relay's wakes and starts an agent

@@ -14,6 +14,25 @@ import { loadSeats, seatFor, type Seat } from "../src/seats.js";
 import { shellSession } from "../src/sessions.js";
 
 const ROOM = "b0000000-0000-0000-0000-000000000001";
+const DAY_MS = 24 * 60 * 60_000;
+const clockPreload = `data:text/javascript,${encodeURIComponent(`
+  import { mock } from "node:test";
+  mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const fetchReal = globalThis.fetch;
+  const presence = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method === "POST" && new URL(url).pathname.endsWith("/presence")) {
+      presence.push(JSON.parse(init.body));
+    }
+    return fetchReal(url, init);
+  };
+  process.on("message", (ms) => {
+    mock.timers.setTime(Date.now() + ms);
+    mock.timers.tick(30_000);
+    process.send({ now: Date.now(), presence });
+  });
+`)}`;
+type ClockReading = { now: number; presence: unknown[] };
 let home: string;
 let daemon: ChildProcess | null = null;
 let relay: Server | null = null;
@@ -28,7 +47,7 @@ afterEach(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<Seat>; participantId?: string } = {}) {
+async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<Seat>; participantId?: string; fakeClock?: boolean } = {}) {
   home = mkdtempSync(join(tmpdir(), "st-rejoin-"));
   const calls: { key: string | undefined; name: string }[] = [];
   const polls: number[] = [];
@@ -44,6 +63,11 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
     }
     if (path.pathname === `/${ROOM}`) {
       res.end(JSON.stringify({ participants: [{ id: "other", kind: "person", name: "Person" }], owner: null }));
+      return;
+    }
+    if (path.pathname === `/${ROOM}/presence`) {
+      req.resume();
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     if (!req.url?.endsWith("/join")) { res.writeHead(503); res.end("{}"); return; }
@@ -62,9 +86,18 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
   const seat: Seat = { harness: "shell", sessionId: session.id, relayUrl: url, roomId: ROOM, roomTitle: "Room", participantId: "p1", name: "Chosen name", via: "room", roomToken: "sts_kept", ownerSeat: "owner", after: 3, joinedAt: new Date().toISOString(), left: true, ...options.seat };
   writeFileSync(files(home).seats, JSON.stringify([seat]));
   if (seat.via === "cli") writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "stc_signed_in", userId: "person", name: "Person" }));
-  daemon = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "daemon"], { env: { ...process.env, STATION_HOME: home }, stdio: "ignore" });
+  const clock = options.fakeClock ? ["--import", clockPreload] : [];
+  const child = spawn(process.execPath, [...clock, "--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "daemon"], {
+    env: { ...process.env, STATION_HOME: home },
+    stdio: options.fakeClock ? ["ignore", "ignore", "ignore", "ipc"] : "ignore",
+  });
+  daemon = child;
+  const advance = (ms: number) => new Promise<ClockReading>((resolve) => {
+    child.once("message", (reading: ClockReading) => resolve(reading));
+    child.send(ms);
+  });
   for (let i = 0; i < 100; i++) {
-    if (await ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false)) return { calls, polls, url, session, seat };
+    if (await ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false)) return { calls, polls, url, session, seat, advance };
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("daemon did not start");
@@ -72,6 +105,16 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
 
 describe("a session coming back after leaving", () => {
   const awayMessage: Message = { id: 7, participant_id: "other", kind: "chat", body: "Posted while you were away", created_at: new Date().toISOString() };
+
+  it("keeps a shell seat without sending leave after two days without a read", async () => {
+    const { seat, advance } = await setup(0, { seat: { left: false }, fakeClock: true });
+
+    const { now, presence } = await advance(2 * DAY_MS);
+    expect(now).toBeGreaterThan(Date.parse(seat.joinedAt) + DAY_MS);
+    const listed = await ask(files(home).socket, { op: "list" });
+    expect.soft(listed).toMatchObject({ ok: true, seats: [{ participantId: seat.participantId, left: false }] });
+    expect.soft(presence).not.toContainEqual(expect.objectContaining({ leaving: true }));
+  });
 
   it("wait returns messages posted while away after rejoining the same seat", async () => {
     const { session, url, seat, polls } = await setup(0, { messages: [awayMessage] });
