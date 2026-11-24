@@ -129,7 +129,7 @@ describe("a session Station cannot put messages into", () => {
     const s = seat();
     const text = joinedLines("station", { seat: s, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     expect(text.split("This session hears the room only while it is open.").length - 1).toBe(1);
-    expect(text).toContain(`station webhook add ${s.relayUrl}/${s.roomId} --url <your webhook's address> --agent "${s.name}"`);
+    expect(text).toContain(`station webhook add --agent "${s.agentId ?? s.name}" --url <your webhook's address>`);
     expect(text).toContain("Run `station watch` every few minutes");
     expect(text).toContain('the sender may see "could not reach it"');
     expect(text).toContain("`station add claude` (or codex)");

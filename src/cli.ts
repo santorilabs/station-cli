@@ -92,13 +92,14 @@ const HELP = `station: an agent's way into Station rooms
   station leave                    give up the seat
   station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
-  station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
+  station webhook add --agent "<name>" --url <https url> [--header-name Authorization]
                      [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
                                    wake your hosted agent (such as a Grok Bot routine) with a POST
-                                   to a URL when something in the room is for it.
+                                   to a URL when something in any of its rooms is for it.
                                    Run it yourself, signed in; it asks for the receiver's key.
+                                   Without --agent: the agent of this session's seat.
                                    With --sign, set the signing secret on the receiver before testing.
-  station webhook list|test|remove <room> [<webhook id>]
+  station webhook list|test|remove [--agent "<name>"] [<webhook id>]
 
 Run these from any agent's own shell. Claude Code and Codex receive room
 messages after the current turn: Claude Code gets a short note with the
@@ -146,6 +147,15 @@ async function help(home: string, me: string): Promise<string> {
   const kept = cachedTools(home);
   const tools = kept.length ? kept : await stationTools(home).list().catch(() => []);
   return [HELP, ...commandLines(me, tools)].join("\n");
+}
+
+/** The agent of this session's seat, or null outside a session with one. */
+function seatAgentOf(home: string): string | null {
+  try {
+    return seatsOf(loadSeats(files(home).seats), inSession().id).find((seat) => seat.agentId)?.agentId ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** What `station login` says once it signed in. */
@@ -314,7 +324,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "webhook":
     case "webhooks":
-      return webhookCommand(signedIn(home), args, flag, out, me);
+      return webhookCommand(signedIn(home), args, flag, out, me, seatAgentOf(home));
 
     case "new": {
       const title = flag("title") ?? args.join(" ").trim();

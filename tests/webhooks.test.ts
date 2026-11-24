@@ -3,41 +3,44 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
 import { flags } from "../src/args.js";
-import { addResult, pickAgent, readSecret, webhookCommand, webhookLines } from "../src/webhooks.js";
-
-const seats = [
-  { id: "p1", kind: "person" as const, name: "Dana" },
-  { id: "a1", kind: "agent" as const, name: "Grok · lee", for: { you: true } },
-  { id: "a2", kind: "agent" as const, name: "Claude Code · dana", for: { you: false } },
-];
+import { addResult, readSecret, webhookCommand, webhookLines } from "../src/webhooks.js";
 
 describe("station webhook", () => {
-  it("requests signing and shows the generated secret once before asking the person to test", async () => {
-    const room = "b0000000-0000-0000-0000-000000000001";
-    const relayUrl = "https://rooms.example.com";
+  const relayUrl = "https://rooms.example.com";
+  const credentials = { relayUrl, token: "test", userId: "u1", name: "Dana" };
+
+  it("requests signing for the named agent and shows the generated secret once before asking the person to test", async () => {
     const secret = "whsec_test";
-    const { rest, flag } = flags(["add", `${relayUrl}/${room}?invite_token=not-for-output`, "--url", "https://hooks.example.com/wake", "--sign"]);
-    const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ participants: seats }))
-      .mockResolvedValueOnce(Response.json({ webhook: { id: "w1", signed: true }, signing_secret: secret }, { status: 201 }));
+    const { rest, flag } = flags(["add", "--agent", "Grok Bot", "--url", "https://hooks.example.com/wake", "--sign"]);
+    const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ webhook: { id: "w1", signed: true }, signing_secret: secret }, { status: 201 }));
     const out = vi.fn();
     try {
-      expect(await webhookCommand({ relayUrl, token: "test", userId: "u1", name: "Dana" }, rest, flag, out, "station")).toBe(0);
-      expect(to).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(String(to.mock.calls[1][1]?.body))).toMatchObject({ sign: true, participant: "a1" });
+      expect(await webhookCommand(credentials, rest, flag, out, "station")).toBe(0);
+      expect(to).toHaveBeenCalledTimes(1);
+      expect(String(to.mock.calls[0][0])).toBe(`${relayUrl}/me/agents/Grok%20Bot/webhooks`);
+      expect(JSON.parse(String(to.mock.calls[0][1]?.body))).toMatchObject({ sign: true, url: "https://hooks.example.com/wake" });
       expect(out.mock.calls.flat().filter((line: string) => line.includes(secret))).toEqual([`Signing secret (shown once): ${secret}`]);
-      expect(out.mock.calls[1][0]).toBe(`Set this secret on the receiver, then run: station webhook test ${room} w1`);
+      expect(out.mock.calls[1][0]).toBe('Set this secret on the receiver, then run: station webhook test --agent "Grok Bot" w1');
     } finally {
       to.mockRestore();
     }
   });
 
-  it("picks the person's one agent, or the one named", () => {
-    expect(pickAgent(seats, undefined).id).toBe("a1");
-    expect(pickAgent(seats, "Claude Code · dana").id).toBe("a2");
-    expect(pickAgent(seats, "a2").id).toBe("a2");
-    expect(() => pickAgent(seats, "Nobody")).toThrow(/No agent called/);
-    expect(() => pickAgent([...seats, { id: "a3", kind: "agent", name: "Cursor · lee", for: { you: true } }], undefined)).toThrow(/More than one/);
-    expect(() => pickAgent(seats.slice(0, 1), undefined)).toThrow(/None of the agents/);
+  it("acts on the agent of this session's seat without --agent, and needs one or the other", async () => {
+    const { rest, flag } = flags(["list"]);
+    const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ webhooks: [] }));
+    const out = vi.fn();
+    try {
+      expect(await webhookCommand(credentials, rest, flag, out, "station", "agent-7")).toBe(0);
+      expect(String(to.mock.calls[0][0])).toBe(`${relayUrl}/me/agents/agent-7/webhooks`);
+      expect(out).toHaveBeenCalledWith("No webhooks for agent-7.");
+      await expect(webhookCommand(credentials, rest, flag, out, "station", null)).rejects.toThrow(/--agent/);
+      // A webhook takes no room any more.
+      const room = flags(["add", `${relayUrl}/b0000000-0000-0000-0000-000000000001`, "--url", "https://hooks.example.com/wake"]);
+      await expect(webhookCommand(credentials, room.rest, room.flag, out, "station", "agent-7")).rejects.toThrow(/takes no room/);
+    } finally {
+      to.mockRestore();
+    }
   });
 
   it("reads the key from a pipe as is, so it never needs to be a flag", async () => {
@@ -72,10 +75,10 @@ describe("station webhook", () => {
   });
 
   it("lists each webhook with its key's last four only", () => {
-    const [line] = webhookLines([{ id: "w1", participant_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: { name: "Authorization", value: "…c123" }, on: ["message"], debounce_seconds: 30, last_status: 200, last_error: null, last_sent_at: "2026-11-13T10:00:00Z", failures: 0 }]);
+    const [line] = webhookLines([{ id: "w1", agent_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: { name: "Authorization", value: "…c123" }, on: ["message"], debounce_seconds: 30, last_status: 200, last_error: null, last_sent_at: "2026-11-13T10:00:00Z", failures: 0 }], "Grok · lee");
     expect(line).toContain("Grok · lee → https://hooks.example.com/r  on message, debounce 30s, header Authorization: …c123; last sent");
-    expect(webhookLines([])).toEqual(["No webhooks in this room."]);
-    const [capped] = webhookLines([{ id: "w2", participant_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: null, on: ["message"], debounce_seconds: 0, wakes_per_day: 3, wakes_today: 3, last_status: null, last_error: "Not woken: 3 wakes sent today.", last_sent_at: null, failures: 0 }]);
+    expect(webhookLines([], "Grok · lee")).toEqual(["No webhooks for Grok · lee."]);
+    const [capped] = webhookLines([{ id: "w2", agent_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: null, on: ["message"], debounce_seconds: 0, wakes_per_day: 3, wakes_today: 3, last_status: null, last_error: "Not woken: 3 wakes sent today.", last_sent_at: null, failures: 0 }], "Grok · lee");
     expect(capped).toContain("on message, 3 of 3 wakes today; Not woken");
   });
 });

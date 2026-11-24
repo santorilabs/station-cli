@@ -1,19 +1,17 @@
-// `station webhook`: the person points their agent's seat in a room at a
-// URL, and the relay posts there when something in the room is for that
-// agent: how a Grok Bot routine or another hosted agent is woken
-// (docs/webhooks.md). The person runs these in their own terminal, signed
-// in, so the receiver's key is typed there and never passes through the
+// `station webhook`: the person points one of their agents at a URL, and
+// the relay posts there when something in any of its rooms is for it: how
+// a Grok Bot routine or another hosted agent is woken (docs/webhooks.md).
+// The person runs these in their own terminal, signed in, so the receiver's key is typed there and never passes through the
 // agent: it is asked for, not taken as a flag.
 import { createInterface } from "node:readline";
 
 import type { Credentials } from "./home.js";
 import { call } from "./relay.js";
-import { roomRef } from "./rooms.js";
 import { Usage } from "./usage.js";
 
 export interface Webhook {
   id: string;
-  participant_id: string;
+  agent_id?: string;
   agent: string | null;
   url: string;
   header: { name: string; value: string } | null;
@@ -26,29 +24,6 @@ export interface Webhook {
   last_error: string | null;
   last_sent_at: string | null;
   failures: number;
-}
-
-interface Seat {
-  id: string;
-  kind: "person" | "agent";
-  name: string;
-  left_at?: string | null;
-  for?: { you?: boolean } | null;
-}
-
-/** Which agent: the one named (its name or seat id), else the one agent in
- * the room that is the person's own. */
-export function pickAgent(seats: Seat[], wanted: string | undefined): Seat {
-  const agents = seats.filter((seat) => seat.kind === "agent");
-  if (wanted) {
-    const found = agents.find((seat) => seat.id === wanted) ?? agents.filter((seat) => seat.name === wanted).at(-1);
-    if (!found) throw new Usage(`No agent called "${wanted}" in this room. Agents here: ${agents.map((a) => `"${a.name}"`).join(", ") || "none"}.`);
-    return found;
-  }
-  const mine = agents.filter((seat) => seat.for?.you && !seat.left_at);
-  if (mine.length === 1) return mine[0];
-  if (!mine.length) throw new Usage(`None of the agents in this room is yours yet. Name one with --agent "<name>"; it has to be yours (claim it first if it was let in).`);
-  throw new Usage(`More than one of your agents is in this room: ${mine.map((a) => `"${a.name}"`).join(", ")}. Say which with --agent "<name>".`);
 }
 
 /** Reads the header's value: from a pipe as is, or asked for in a terminal
@@ -101,34 +76,40 @@ export function addResult(webhook: Pick<Webhook, "id" | "agent" | "url" | "on" |
   return [`It did not work: ${why} Nothing was saved.`, `Fix that, then run the command again.`];
 }
 
-export function webhookLines(hooks: Webhook[]): string[] {
-  if (!hooks.length) return ["No webhooks in this room."];
+export function webhookLines(hooks: Webhook[], agent: string): string[] {
+  if (!hooks.length) return [`No webhooks for ${agent}.`];
   return hooks.map((h) => {
     const last = h.last_error ? (h.last_error.startsWith("Not woken") ? h.last_error : `last try failed: ${h.last_error}`) : h.last_sent_at ? `last sent ${h.last_sent_at} (${h.last_status})` : "nothing sent yet";
     const header = h.header ? `, header ${h.header.name}: ${h.header.value}` : "";
     const debounce = h.debounce_seconds ? `, debounce ${h.debounce_seconds}s` : "";
     const wakes = h.wakes_per_day ? `, ${h.wakes_today ?? 0} of ${h.wakes_per_day} wakes today` : "";
-    return `${h.id}  ${h.agent ?? h.participant_id} → ${h.url}  on ${h.on.join(",")}${debounce}${wakes}${header}${h.signed ? ", signed" : ""}; ${last}`;
+    return `${h.id}  ${h.agent ?? h.agent_id} → ${h.url}  on ${h.on.join(",")}${debounce}${wakes}${header}${h.signed ? ", signed" : ""}; ${last}`;
   });
 }
 
-export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: string) => string | undefined, out: (line: string) => void, me: string): Promise<number> {
-  const [sub, room, id] = args;
-  const usage = `${me} webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization] [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
-${me} webhook list <room>
-${me} webhook test <room> <webhook id>
-${me} webhook remove <room> <webhook id>`;
-  if (!sub || !room) throw new Usage(usage);
-  const { relayUrl, roomId } = roomRef(credentials, room);
-  if (credentials.relayUrl !== relayUrl) throw new Usage(`This computer is signed in to ${credentials.relayUrl}, not ${relayUrl}.`);
+/** `seatAgent`: the agent of this session's seat, when there is one, for a
+ * command run without --agent. */
+export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: string) => string | undefined, out: (line: string) => void, me: string, seatAgent: string | null = null): Promise<number> {
+  const [sub, id] = args;
+  const usage = `${me} webhook add [--agent <name, kind or id>] --url <https url> [--header-name Authorization] [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
+${me} webhook list [--agent <name>]
+${me} webhook test [--agent <name>] <webhook id>
+${me} webhook remove [--agent <name>] <webhook id>
+Without --agent: the agent of this session's seat.`;
+  if (!sub) throw new Usage(usage);
+  // A webhook is the agent's, for all its rooms: a room is not part of it any more.
+  if ((sub === "add" || sub === "list") && id) throw new Usage(`A webhook wakes the agent for every room it is in, so it takes no room. Name the agent with --agent instead.\n${usage}`);
+  const named = flag("agent");
+  const agent = named && named !== "true" ? named : seatAgent;
+  if (!agent) throw new Usage(`Say which of your agents with --agent "<its name>", codex or claude, or run this from a session with a seat.\n${usage}`);
+  const { relayUrl } = credentials;
   const auth = { token: credentials.token };
-  const base = `/${roomId}/webhooks`;
+  const base = `/me/agents/${encodeURIComponent(agent)}/webhooks`;
+  const testCommand = (hook: string) => `${me} webhook test${named ? ` --agent ${JSON.stringify(agent)}` : ""} ${hook}`;
 
   if (sub === "add") {
     const url = flag("url");
     if (!url) throw new Usage(usage);
-    const { participants } = await call<{ participants: Seat[] }>(relayUrl, `/${roomId}`, auth);
-    const agent = pickAgent(participants, flag("agent"));
     const headerName = flag("header-name");
     let header: { name: string; value: string } | undefined;
     if (headerName) {
@@ -141,7 +122,7 @@ ${me} webhook remove <room> <webhook id>`;
     const sign = flag("sign");
     if (sign !== undefined && sign !== "true" && sign !== "false") throw new Usage("Use --sign to generate a signing secret.");
     const { webhook, signing_secret } = await call<{ webhook: Webhook; signing_secret?: string }>(relayUrl, base, auth, {
-      body: { participant: agent.id, url, header, sign: sign === "true" ? true : undefined, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
+      body: { url, header, sign: sign === "true" ? true : undefined, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
     });
     if (sign === "true") {
       if (!signing_secret) {
@@ -149,7 +130,7 @@ ${me} webhook remove <room> <webhook id>`;
         throw new Error("The relay did not return a signing secret. Try again on a relay that supports signing.");
       }
       out(`Signing secret (shown once): ${signing_secret}`);
-      out(`Set this secret on the receiver, then run: ${me} webhook test ${roomId} ${webhook.id}`);
+      out(`Set this secret on the receiver, then run: ${testCommand(webhook.id)}`);
       return 0;
     }
     // Send the test now, so the person learns here whether the key works. A
@@ -161,7 +142,7 @@ ${me} webhook remove <room> <webhook id>`;
   }
   if (sub === "list") {
     const { webhooks } = await call<{ webhooks: Webhook[] }>(relayUrl, base, auth);
-    for (const line of webhookLines(webhooks)) out(line);
+    for (const line of webhookLines(webhooks, agent)) out(line);
     return 0;
   }
   if (!id) throw new Usage(usage);

@@ -309,7 +309,7 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
     lines.push(`Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
-  lines.push(afterThisSession(me, `${seat.relayUrl}/${seat.roomId}`, seat.name, delivers(seat.harness) ? null : `running \`${me} wait\``));
+  lines.push(afterThisSession(me, seat.agentId ?? seat.name, delivers(seat.harness) ? null : `running \`${me} wait\``));
   return lines;
 }
 
@@ -317,10 +317,10 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
  * at join: nothing else tells it that a schedule or a webhook can. The
  * relay's room_wait says the same (apps/relay/src/agentText.ts). `wait`:
  * how the session reads, so keeping one open is one of the ways. */
-export function afterThisSession(me: string, room: string, name: string, wait: string | null): string {
+export function afterThisSession(me: string, agent: string, wait: string | null): string {
   return [
     "This session hears the room only while it is open. To keep hearing your asks after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
-    `- A webhook: needs your person. They run \`${me} webhook add ${room} --url <your webhook's address> --agent "${name}"\` on their computer, signed in.`,
+    `- A webhook: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` on their computer, signed in. It wakes you for every room.`,
     `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Asks reach you late this way, and until then the sender may see "could not reach it".`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for an ask.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),

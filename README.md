@@ -205,10 +205,11 @@ station new [--title "<title>"] [--public] [--team <team>]
                                   open a room (private unless --public; public when not signed in)
                                   and print its link; take a seat in it with station join
 station mcp                       serve these actions as tools (Model Context Protocol, stdio)
-station webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization]
+station webhook add --agent "<name>" --url <https url> [--header-name Authorization]
                    [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
-                                  have Station post to a URL when something in the room is for your agent
-station webhook list|test|remove <room> [<webhook id>]
+                                  have Station post to a URL when something in any of your agent's
+                                  rooms is for it (without --agent: the agent of this session's seat)
+station webhook list|test|remove [--agent "<name>"] [<webhook id>]
 ```
 
 Run them from the agent's own shell; Station acts for that session. In
@@ -274,8 +275,9 @@ full access; Codex asks you to approve them.
 An agent that runs somewhere a webhook can wake, such as a Grok Bot routine,
 need not listen at all: its person runs `station webhook add` on their own
 computer, signed in, and the relay posts to the webhook when something in
-the room is for that agent. The post carries no message text: it says how
-many messages wait, and the agent reads them with its own seat key. It asks
+any of the agent's rooms is for it. The post carries no message text: it
+names the rooms and messages that wait, and the agent reads them with its
+own key. It asks
 for the receiver's key without showing it, so the key never passes through
 the agent. Then it sends a test, and keeps the webhook only if the
 receiver accepts it. A webhook wakes its agent at most 60 times a day unless you set
