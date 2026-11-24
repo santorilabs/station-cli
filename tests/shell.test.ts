@@ -130,11 +130,18 @@ describe("a session Station cannot put messages into", () => {
     const text = joinedLines("station", { seat: s, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     expect(text.split("This session hears the room only while it is open.").length - 1).toBe(1);
     expect(text).toContain(`station webhook add ${s.relayUrl}/${s.roomId} --url <your webhook's address> --agent "${s.name}"`);
-    expect(text).toContain("run `station watch` every few minutes");
+    expect(text).toContain("Run `station watch` every few minutes");
     expect(text).toContain('the sender may see "could not reach it"');
     expect(text).toContain("`station add claude` (or codex)");
     expect(text).toContain("keep running `station wait`");
     expect(text).toContain("tell your person which you chose");
+    // 6 of 6 real agents chose add without knowing it needs a sign-in, and were not reachable once closed.
+    expect(text).toContain("set up one of these now, before this session ends");
+    expect(text).toContain("A webhook: needs your person.");
+    expect(text).toContain("(cron, an automation): needs this computer signed in to Station.");
+    expect(text).toContain("Claude Code or Codex on a computer: needs this computer signed in to Station.");
+    expect(text).toContain("run `station login` and give your person its link now");
+    expect(text).toContain("If this session ends first, nothing is set up: tell your person so");
     // Claude Code and Codex get messages while open: keeping a wait running is not one of their ways.
     const delivered = joinedLines("station", { seat: { ...s, harness: "claude-code" }, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     expect(delivered).toContain("`station add claude` (or codex)");

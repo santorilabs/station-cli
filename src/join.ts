@@ -319,11 +319,12 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
  * how the session reads, so keeping one open is one of the ways. */
 export function afterThisSession(me: string, room: string, name: string, wait: string | null): string {
   return [
-    "This session hears the room only while it is open. To keep hearing your asks after it ends, set up the one of these your platform supports (ask your person where it needs them), then tell your person which you chose:",
-    `- A webhook: your person runs \`${me} webhook add ${room} --url <your webhook's address> --agent "${name}"\` on their computer, signed in.`,
-    `- A check on a schedule (cron, an automation): run \`${me} watch\` every few minutes. It reads all your person's rooms. Asks reach you late this way, and until then the sender may see "could not reach it".`,
-    `- Claude Code or Codex on a computer: \`${me} add claude\` (or codex) lets Station start it for an ask.`,
+    "This session hears the room only while it is open. To keep hearing your asks after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
+    `- A webhook: needs your person. They run \`${me} webhook add ${room} --url <your webhook's address> --agent "${name}"\` on their computer, signed in.`,
+    `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Asks reach you late this way, and until then the sender may see "could not reach it".`,
+    `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for an ask.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
+    `If this computer is not signed in, run \`${me} login\` and give your person its link now, then run the step once they click Connect. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
   ].join("\n");
 }
 
