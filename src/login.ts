@@ -70,9 +70,10 @@ export function elsewhere(env: NodeJS.ProcessEnv = process.env, platform: string
 /** The link the person opens. With no port, the website shows them the
  * code to give the agent instead of sending the browser to 127.0.0.1.
  * `agent` names the agent that asked, so the page can show its mark. */
-export function loginUrl(webUrl: string, port: number | null, state: string, challenge: string, label: string, signUp = false, agent: string | null = null): string {
+export function loginUrl(webUrl: string, port: number | null, state: string, challenge: string, label: string, signUp = false, agent: string | null = null, asAgent: string | null = null): string {
   const params = new URLSearchParams(port === null ? { challenge, host: label } : { port: String(port), state, challenge, host: label });
   if (agent) params.set("agent", agent);
+  if (asAgent) params.set("as", asAgent);
   const connect = `/cli/login?${params}`;
   // Someone with no account yet: the sign-up page, which comes back here.
   return signUp ? `${webUrl}/signup?next=${encodeURIComponent(connect)}` : `${webUrl}${connect}`;
@@ -100,6 +101,9 @@ export interface PendingLogin {
   agent?: string;
   /** The person's browser is on another computer: they bring the code back by hand. */
   remote?: boolean;
+  /** `station login --agent <name>`: the sign-in is that one agent's own
+   * secret, not the person's token (the relay's connectByName). */
+  asAgent?: string;
   /** Seats this computer took with no sign-in, in rooms on relayUrl: once
    * signed in, each is claimed for the person who signed in (docs/teams.md,
    * "Claiming an agent"). */
@@ -220,10 +224,10 @@ export async function runHelper(home: string, waitMs?: number): Promise<void> {
     // Logged out, or a newer login, since this one started: save nothing.
     if (!mine()) return;
     report({ trading: true });
-    let answer: { token: string; user_id: string; name: string };
+    let answer: { token?: string; secret?: string; agent?: { name: string }; user_id: string; name?: string };
     try {
       answer = await call<typeof answer>(pending.relayUrl, "/cli/token", null, {
-        body: { code, verifier: pending.verifier },
+        body: { code, verifier: pending.verifier, ...(pending.asAgent ? { agent: pending.asAgent } : {}) },
       });
     } catch (error) {
       report({ trading: false });
@@ -231,19 +235,32 @@ export async function runHelper(home: string, waitMs?: number): Promise<void> {
     }
     // Station's own site is not saved, so a sign-in follows DEFAULT_WEB when the domain moves.
     const site = pending.webUrl === DEFAULT_WEB ? {} : { webUrl: pending.webUrl };
-    const credentials: Credentials = { relayUrl: pending.relayUrl, ...site, token: answer.token, userId: answer.user_id, name: answer.name };
+    if (answer.secret) {
+      // One agent's own secret: every session on this computer is that agent.
+      if (!mine()) return;
+      writeJson(files(home).credentials, { relayUrl: pending.relayUrl, ...site, token: "", userId: answer.user_id, name: answer.agent?.name ?? pending.asAgent ?? "", agent: true, secret: answer.secret } satisfies Credentials);
+      remove(files(home).login);
+      return;
+    }
+    // Asked to sign in as one agent: never keep the person's token instead.
+    if (pending.asAgent || !answer.token) {
+      if (answer.token) await call(pending.relayUrl, "/me/cli-token", { token: answer.token }, { method: "DELETE" }).catch(() => {});
+      throw new Error(pending.asAgent ? "Station gave this computer a sign-in as your person, not as the agent. Nothing was saved. Update the Station relay, or run station login --agent again." : "Station answered with no sign-in. Run station login again.");
+    }
+    const token = answer.token;
+    const credentials: Credentials = { relayUrl: pending.relayUrl, ...site, token, userId: answer.user_id, name: answer.name ?? "" };
     if (!mine()) return;
     // Seats that joined while this link waited were added to it (join.ts).
     const claims = readPending(home)?.claims ?? [];
     writeJson(files(home).credentials, credentials);
     remove(files(home).login);
-    for (const claim of claims) await claimSeat(pending.relayUrl, claim, answer.token);
+    for (const claim of claims) await claimSeat(pending.relayUrl, claim, token);
     // Rooms this computer opened with no sign-in become the person's.
-    await carryGuest(home, pending.relayUrl, answer.token);
+    await carryGuest(home, pending.relayUrl, token);
   };
   try {
     const { port, done } = await listen(pending.state, waitMs ?? listenFor(remote), linkLasts(remote), trade);
-    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp, pending.agent ?? null) });
+    report({ pid: process.pid, port, url: loginUrl(pending.webUrl, remote ? null : port, pending.state, challengeOf(pending.verifier), pending.label, pending.signUp, pending.agent ?? null, pending.asAgent ?? null) });
     await done;
   } catch (error) {
     report({ error: error instanceof Error ? error.message : String(error) });
@@ -277,6 +294,7 @@ export async function startLogin(
   remote = false,
   claims: PendingLogin["claims"] = [],
   agent: string | null = callingAgentName(),
+  asAgent: string | null = null,
 ): Promise<PendingLogin & { url: string }> {
   const site = await siteOf(relayUrl, webUrl);
   // A newer login replaces one still listening.
@@ -294,6 +312,7 @@ export async function startLogin(
     startedAt: Date.now(),
     ...(remote ? { remote } : {}),
     ...(agent ? { agent } : {}),
+    ...(asAgent ? { asAgent } : {}),
     ...(claims.length ? { claims } : {}),
   };
   writeJson(files(home).login, pending);

@@ -96,6 +96,9 @@ export interface Credentials {
   name: string;
   /** An agent's own sign-in (STATION_AGENT_TOKEN), not a computer's. */
   agent?: boolean;
+  /** `station login --agent`: the agent's own secret, which the CLI trades
+   * for its sign-in as STATION_INSTALL_SECRET would be (agentToken.ts). */
+  secret?: string;
 }
 
 const OLD_WEB = "https://stationsite.netlify.app";

@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { agentSignIn } from "../src/agentToken.js";
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
 import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, linkLasts, listenFor, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
 import { signedIn } from "../src/rooms.js";
@@ -25,6 +26,9 @@ beforeAll(async () => {
     const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
     if (room) return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ url: `http://web.local/b/${room}/claim?code=stk_c1` }));
     if (/^\/r\d\/claim\/answer$/.test(request.url ?? "")) return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ claimed: true }));
+    // `station login --agent`: the code buys that agent's secret.
+    if (request.url === "/cli/token" && JSON.parse(body || "{}").agent) return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ secret: "str_grok-secret-0123456789abcdef", agent: { id: "a1", name: JSON.parse(body).agent }, user_id: "u1" }));
+    if (request.url === "/installs/token") return response.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ token: "sta_grok-token-0123456789abcdef", expires_at: new Date(Date.now() + 3600_000).toISOString(), agent: { id: "a1", name: "Grok Bot" } }));
     const refused = request.url === "/cli/token" && String(JSON.parse(body || "{}").code).startsWith("bad");
     response.writeHead(refused ? 400 : request.url === "/cli/token" ? 200 : 404, { "Content-Type": "application/json" });
     response.end(JSON.stringify(refused ? { error: "That code is not right. Check it with the person and try again." } : { token: "stc_test-token-0123456789abcdef", user_id: "u1", name: "Albert" }));
@@ -39,7 +43,7 @@ const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
 
 /** Starts a login with the helper in this process, the way `station login`
  * starts it in its own. */
-async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = [], agent: string | null = null) {
+async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = [], agent: string | null = null, asAgent: string | null = null) {
   let helper: Promise<void> = Promise.resolve();
   const started = await startLogin(
     dir,
@@ -52,6 +56,7 @@ async function start(dir: string, webUrl: string, signUp = false, remote = false
     remote,
     claims,
     agent,
+    asAgent,
   );
   return { started, helper: () => helper };
 }
@@ -64,6 +69,20 @@ async function connect(url: string) {
 }
 
 describe("login", () => {
+  it("signs in as one agent with --agent: its secret is saved, never the person's token, and every command trades it", async () => {
+    const dir = home();
+    const { helper } = await start(dir, DEFAULT_WEB, false, true, [], null, "Grok Bot");
+    await giveCode(dir, "c1c1c1c1c1c1c1c1c1c1c1c1");
+    await helper();
+    const saved = readCredentials(dir)!;
+    expect([saved.name, saved.agent, saved.secret, saved.token]).toEqual(["Grok Bot", true, "str_grok-secret-0123456789abcdef", ""]);
+    expect(JSON.parse(seen.filter((one) => one.path === "/cli/token").at(-1)!.body).agent).toBe("Grok Bot");
+    const env: NodeJS.ProcessEnv = {};
+    await agentSignIn(env, Date.now(), dir);
+    expect([env.STATION_AGENT_TOKEN, env.STATION_AGENT_NAME, env.STATION_RELAY_URL]).toEqual(["sta_grok-token-0123456789abcdef", "Grok Bot", relayUrl]);
+    expect(readCredentials(dir, env)!.token).toBe("sta_grok-token-0123456789abcdef");
+  });
+
   it("waits only for a code exchange when the caller does not wait for a code", async () => {
     const dir = home();
     writeJson(files(dir).credentials, { relayUrl, token: "stc_old", userId: "u0", name: "Someone else" });

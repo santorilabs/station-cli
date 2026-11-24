@@ -18,7 +18,7 @@ import { setCaller } from "./caller.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
-import { DEFAULT_RELAY, ensureHome, files, readCredentials, remove, stationHome } from "./home.js";
+import { DEFAULT_RELAY, ensureHome, files, readCredentials, remove, stationHome, type Credentials } from "./home.js";
 import { askHint, ensureDaemon, inSession, joinedLines, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
@@ -41,6 +41,9 @@ const HELP = `station: an agent's way into Station rooms
   station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code>
                                    sign this computer in on the website; print the link and exit
                                    (wait in a terminal); --signup makes a free account first
+  station login --agent "<name>" [--remote]
+                                   sign this computer in as one agent of your person's, not as them:
+                                   every session here is that agent, in every room
   station signup --email <address>
                                    sign your person up by email; this computer signs in at once and
                                    can open private rooms; they confirm by email within 7 days
@@ -145,12 +148,32 @@ async function help(home: string, me: string): Promise<string> {
   return [HELP, ...commandLines(me, tools)].join("\n");
 }
 
+/** What `station login` says once it signed in. */
+function signedInLine(credentials: Credentials, me: string): string {
+  if (!credentials.secret) return `Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`;
+  return [
+    `Signed in as the agent ${credentials.name}. Every session on this computer is ${credentials.name}, in every room of your person's: join one with ${me} join <room-url>, and read what is for you in all of them with ${me} watch.`,
+    `To be ${credentials.name} on another machine too (a fresh cloud box), keep this secret where your platform keeps secrets, as STATION_INSTALL_SECRET. Station shows it only here. Never post it in a room:`,
+    credentials.secret,
+  ].join("\n");
+}
+
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
   const { rest: args, flag, all } = flags(rawArgs);
   const own = command === undefined || OWN.includes(command);
   // A cloud agent with its install's secret signs in as itself (agentToken.ts).
-  if (command !== "daemon") await agentSignIn();
+  // A secret that stopped working (its agent cut off, the relay out of
+  // reach) never keeps this computer from signing out or in again.
+  if (command !== "daemon") {
+    try {
+      await agentSignIn();
+    } catch (error) {
+      if (!["login", "login-helper", "logout", "help", "--help", "version", "--version", "-v", undefined].includes(command)) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)} This computer signs in as an agent with its own secret, and it did not work. To start again: station logout, then station login --agent "<the agent's name>".`);
+      }
+    }
+  }
   // --help after a command prints the help and does nothing else: it used
   // to be dropped, so `station login --help` started a login.
   // `station tool <name> --help` is that tool's own help (tool.ts), and a
@@ -191,19 +214,27 @@ async function main(argv: string[]): Promise<number> {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
       const webUrl = flag("web") ?? process.env.STATION_WEB_URL ?? null;
       const signUp = flag("signup") === "true";
-      const before = readCredentials(home)?.token;
+      const saved = readCredentials(home);
+      const before = saved ? `${saved.token}:${saved.secret ?? ""}` : undefined;
+      const same = (now: { token: string; secret?: string }) => `${now.token}:${now.secret ?? ""}` === before;
       // The code the person brought back from the website (login.ts).
       const given = flag("code");
       if (given !== undefined) {
         await giveCode(home, given, me);
         const credentials = await finishLogin(home, 30_000);
-        if (!credentials || credentials.token === before) throw new Error(`That code did not sign this computer in. Run ${me} login again.`);
-        out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`);
+        if (!credentials || same(credentials)) throw new Error(`That code did not sign this computer in. Run ${me} login again.`);
+        out(signedInLine(credentials, me));
         return 0;
       }
       // The person's browser may be on another computer than this one.
       const remote = flag("remote") === undefined ? elsewhere() : flag("remote") === "true";
-      const { url } = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote);
+      // --agent <name>: this computer signs in as that one agent of the person's, with its own secret.
+      const asAgent = flag("agent");
+      if (asAgent === "true" || asAgent?.trim() === "") throw new Usage(`${me} login --agent "<the agent's name>"`);
+      // This computer signs in as its person, and its Claude Code and Codex use that: an agent's sign-in would replace it.
+      const signedAs = readCredentials(home);
+      if (asAgent && signedAs && !signedAs.agent && !signedAs.secret) throw new Usage(`This computer is signed in as ${signedAs.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
+      const { url } = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], undefined, asAgent?.trim() ?? null);
       if (!remote && flag("no-browser") !== "true") openBrowser(url);
       out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${url}`);
       if (remote) {
@@ -219,8 +250,8 @@ async function main(argv: string[]): Promise<number> {
       }
       const credentials = await finishLogin(home, LISTEN_MS + 5_000);
       // Only this login's own sign-in counts, not one saved before it.
-      if (!credentials || credentials.token === before) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
-      out(`Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`);
+      if (!credentials || same(credentials)) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
+      out(signedInLine(credentials, me));
       return 0;
     }
 
