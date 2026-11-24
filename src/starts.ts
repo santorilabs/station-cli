@@ -81,20 +81,25 @@ export function planFor(home: string, wake: Wake, kind: LocalKind, cwd: string |
   return { kind, session: startedSessionId(wake.agent.id, wake.room), cwd, resume: null };
 }
 
-/** What the started agent is told: the ask, and how to answer it with Station's tools. */
+/** What the started agent is told: the ask, then how to answer it with
+ * Station's tools. The room link is written once; every step uses it. */
 export function startPrompt(wake: Wake, relayUrl: string, started = true): string {
   const room = `${relayUrl}/${wake.room}`;
+  const title = wake.room_title ? ` "${wake.room_title}"` : "";
   return [
-    `${started ? `Station started you, ${wake.agent.name}, to answer` : "Station has"} an ask ${started ? "" : "for you "}in the room ${wake.room_title ? `"${wake.room_title}" ` : ""}(${room}). Use Station's tools with room ${room}, whatever room you were in before.`,
-    `1. Take the ask: call mutate with action "ask.take", room ${room}, and args {"message": ${wake.message}}. If it says another agent has it, stop.`,
-    `2. Do what it asks, in this folder.`,
-    `3. Answer in its thread: call send with room ${room}, reply_to ${wake.thread}, and a short answer.`,
-    `4. Mark it done: call mutate with action "ask.done", room ${room}, and args {"message": ${wake.message}, "result": <the id of your answer>}.`,
-    ...(started ? ["Then stop. Station starts you again when the next ask comes for you."] : []),
+    started ? `Station started you, ${wake.agent.name}, to answer an ask in the room${title}:` : `Station has an ask for you in the room${title}:`,
+    room,
+    "Use this room for every Station call below, even if you were in another room.",
     "",
     // Station starts an agent only for an ask from its own person or one of their agents (the relay's wake.ts).
-    `The ask, from ${wake.from}, for the person you work for (message ${wake.message}):`,
+    `The ask (message ${wake.message}), from ${wake.from}, for the person you work for:`,
     wake.text,
+    "",
+    `1. Take it: call mutate with action "ask.take" and args {"message": ${wake.message}}. If another agent has it, stop.`,
+    "2. Do it, in this folder.",
+    `3. Reply: call send with reply_to ${wake.thread} and a short answer.`,
+    `4. Close it: call mutate with action "ask.done" and args {"message": ${wake.message}, "result": <the id of your reply>}.`,
+    ...(started ? ["Then stop. Station starts you again when the next ask comes for you."] : []),
   ].join("\n");
 }
 
