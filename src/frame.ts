@@ -30,10 +30,11 @@ export function decisionFrame(seat: Seat, decisions: Message[], participants: Pa
   return decisionText(roomLabel(seat), person, decisions.map((m) => ({ approved: m.event?.type === "approved", request: m.event?.request ?? "your request" })));
 }
 
-const ASK_NEWS = ["unreached", "handed", "out"];
+const ASK_NEWS = ["unreached", "handed", "out", "lapsed"];
 
 /** What became of this seat's own asks: Station could not reach an agent,
- * or handed the ask to another, or the agent holding it ran out of usage.
+ * or handed the ask to another, or the agent holding it ran out of usage
+ * or let its lease lapse.
  * The event is about the sender's seat. */
 export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[]): Message[] {
   return messages.filter((m) => m.kind === "event" && ASK_NEWS.includes(String(m.event?.type)) && m.participant_id === seat.participantId);

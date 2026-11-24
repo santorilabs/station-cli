@@ -77,10 +77,10 @@ export function toFlag(name: string): string {
   return `--to ${name.includes(" ") ? `"${name}"` : name}`;
 }
 
-/** What a seat is told about the agents it can ask, or null with none. */
+/** What a seat is told about the agents it can address, or null with none. */
 export function askLine(names: string[], me: string): string | null {
   if (!names.length) return null;
-  return `Your person's agents you can ask, seated here or not: ${names.join(", ")}. Ask with: ${me} say ${toFlag(names[0])} "<what to do>"`;
+  return `Your person's agents, seated here or not: ${names.join(", ")}. Address one with: ${me} say ${toFlag(names[0])} "<what>"`;
 }
 
 /** The agents to offer a session that joins a room: on this computer,

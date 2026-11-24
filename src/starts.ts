@@ -87,19 +87,21 @@ export function startPrompt(wake: Wake, relayUrl: string, started = true): strin
   const room = `${relayUrl}/${wake.room}`;
   const title = wake.room_title ? ` "${wake.room_title}"` : "";
   return [
-    started ? `Station started you, ${wake.agent.name}, to answer an ask in the room${title}:` : `Station has an ask for you in the room${title}:`,
+    started ? `Station started you, ${wake.agent.name}, for a message to you in the room${title}:` : `Station has a message for you in the room${title}:`,
     room,
     "Use this room for every Station call below, even if you were in another room.",
     "",
     // Station starts an agent only for an ask from its own person or one of their agents (the relay's wake.ts).
-    `The ask (message ${wake.message}), from ${wake.from}, for the person you work for:`,
+    `Message ${wake.message}, from ${wake.from}, for the person you work for:`,
     wake.text,
     "",
+    `If it is an answer, a question or news, do not take it. If it needs an answer, call send with reply_to ${wake.thread}.`,
+    "If it is work you will do:",
     `1. Take it: call mutate with action "ask.take" and args {"message": ${wake.message}}. If another agent has it, stop.`,
     "2. Do it, in this folder.",
     `3. Reply: call send with reply_to ${wake.thread} and a short answer.`,
     `4. Close it: call mutate with action "ask.done" and args {"message": ${wake.message}, "result": <the id of your reply>}.`,
-    ...(started ? ["Then stop. Station starts you again when the next ask comes for you."] : []),
+    ...(started ? ["Then stop. Station starts you again when the next message comes for you."] : []),
   ].join("\n");
 }
 

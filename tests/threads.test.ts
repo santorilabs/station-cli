@@ -93,6 +93,12 @@ describe("station say --to, as the relay gets it", () => {
   it("sends an empty to as it is: everyone, said outright", async () => {
     expect(await sent([])).toEqual({ body: "Done.", reply_to: 12, to: [], client_id: expect.any(String) });
   });
+
+  it("sends every seat in to", async () => {
+    const a = "0b0c6f2e-1d1b-4c55-9a51-6d9e0f6c1a11";
+    const b = "0b0c6f2e-1d1b-4c55-9a51-6d9e0f6c1a12";
+    expect(await sent([a, b])).toEqual({ body: "Done.", reply_to: 12, to: [a, b], client_id: expect.any(String) });
+  });
 });
 
 // D18: an agent asked to "ask my Codex" in a room Codex had no seat in said
@@ -115,8 +121,8 @@ describe("the person's agents a seat can ask", () => {
   });
 
   it("come with the command that asks one, a name with a space quoted", () => {
-    expect(askLine(["Codex"], "station")).toBe(`Your person's agents you can ask, seated here or not: Codex. Ask with: station say --to Codex "<what to do>"`);
-    expect(askLine(["Claude Code", "Codex"], "station")).toContain('station say --to "Claude Code" "<what to do>"');
+    expect(askLine(["Codex"], "station")).toBe(`Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
+    expect(askLine(["Claude Code", "Codex"], "station")).toContain('station say --to "Claude Code" "<what>"');
     expect(askLine([], "station")).toBeNull();
   });
 
@@ -125,15 +131,15 @@ describe("the person's agents a seat can ask", () => {
     const lines = joinedLines("station", { seat, room: room as never }, null, { ask: askLine(["Codex"], "station") });
     expect(lines[1]).toBe("People here: Albert, Claude Code · login, Codex");
     expect(lines[2]).toContain("seated here or not: Codex.");
-    expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("you can ask");
+    expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("seated here or not");
   });
 
   it("are named when an agent's message to no one woke nobody", () => {
     const said = { thread: null, message: 32, asks: [] };
     const lines = saidLines("station", seat, said, true, ["Codex"]);
     expect(lines[0]).toBe("Said in Login fix as message 32.");
-    expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents you can ask, seated here or not: Codex. Ask with: station say --to Codex "<what to do>"`);
-    expect(saidLines("station", seat, said, true, [])[1]).toContain('Ask one with: station say --to <name> "<what to do>"');
+    expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
+    expect(saidLines("station", seat, said, true, [])[1]).toContain('Address one with: station say --to <name> "<what>"');
     // A reply, or a message to someone, says nothing of it.
     expect(saidLines("station", seat, { thread: 12, message: 33, asks: [] }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix."]);
     const asked = saidLines("station", seat, { thread: null, message: 34, asks: [{ name: "Codex", state: "sent" }] }, false, []);
@@ -147,7 +153,7 @@ describe("the person's agents a seat can ask", () => {
     });
     const home = mkdtempSync(join(tmpdir(), "station-say-"));
     writeFileSync(join(home, "credentials.json"), JSON.stringify({ relayUrl: seat.relayUrl, token: "stc_t", userId: "u", name: "Albert" }));
-    await expect(sayIn(home, seat, "Hi.", { to: ["Grok"] })).rejects.toThrow("Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex. Your person's agents you can ask, seated here or not: Claude Code, Codex.");
+    await expect(sayIn(home, seat, "Hi.", { to: ["Grok"] })).rejects.toThrow("Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex. Your person's agents, seated here or not: Claude Code, Codex.");
     vi.unstubAllGlobals();
   });
 });

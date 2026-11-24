@@ -582,7 +582,7 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
         return seatsNamed([want], participants)[0];
       } catch (error) {
         if (agent) return agent.id;
-        if (error instanceof Usage && names.length) throw new Usage(`${error.message} Your person's agents you can ask, seated here or not: ${names.join(", ")}.`);
+        if (error instanceof Usage && names.length) throw new Usage(`${error.message} Your person's agents, seated here or not: ${names.join(", ")}.`);
         throw error;
       }
     });
@@ -604,7 +604,7 @@ export function saidLines(me: string, seat: Seat, said: Said, toNoOne: boolean, 
   const lines = [said.thread ? `Said in thread ${said.thread} in ${roomLabel(seat)}.` : `Said in ${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
   for (const ask of said.asks) lines.push(`To ${ask.name}: ${ask.state === "unreachable" ? `Station could not reach it: ${ask.why ?? "no reason given"}` : ask.state === "out" ? `taken, but out of usage: ${ask.why ?? "no reset time known"}` : ask.state}.`);
   if (said.asks.length && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
-  if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Ask one with: ${me} say --to <name> "<what to do>"`}`);
+  if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Address one with: ${me} say --to <name> "<what>"`}`);
   return lines;
 }
 

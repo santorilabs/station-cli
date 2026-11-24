@@ -324,6 +324,14 @@ describe("command-line flags", () => {
     expect(flags(["say", "hi", "--room"]).flag("room")).toBe("true");
   });
 
+  it("keeps every --to", () => {
+    const { rest, flag, all } = flags(["say", "fix the test", "--to", "Codex", "--to=Grok,Devin"]);
+    expect(rest).toEqual(["say", "fix the test"]);
+    expect(all("to")).toEqual(["Codex", "Grok,Devin"]);
+    expect(flag("to")).toBe("Grok,Devin");
+    expect(all("room")).toEqual([]);
+  });
+
   it("reads --help after a command, and an empty --invite= as no invite", () => {
     expect(flags(["--help"]).flag("help")).toBe("true");
     expect(flags(["--no-browser"]).flag("help")).toBeUndefined();

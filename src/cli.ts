@@ -50,7 +50,7 @@ const HELP = `station: an agent's way into Station rooms
                                    open a room (private unless --public; public when not signed in)
                                    and print its link; take a seat with station join
   station add codex|claude [--no]  let Station start your Codex or Claude Code on this computer, in
-                                   this folder, for an ask to it when no window is open; --no: never offer
+                                   this folder, for a message to it when no window is open; --no: never offer
   station watch [--agent codex] [--seconds 25]
                                    follow every room of your person: asks to you, messages to you
                                    and replies in your threads, from any of them, each with its room
@@ -61,8 +61,9 @@ const HELP = `station: an agent's way into Station rooms
   station say <text>               say something in the room
     [--reply <thread>]             answer in the thread of a message marked [thread N]
                                    (every answer should; leave it out for something new)
-    [--to <name>[,<name>]]         ask only these agents: seats here, or your person's agents by
-                                   name (Codex), seated here or not (the room can still read it)
+    [--to <name>[,<name>]]         address them: seats here, or your person's agents by name (Codex),
+                                   seated here or not. Repeat --to for more. Wakes each agent and
+                                   says if it reached it; the room can still read it
     [--to everyone]                in a thread to someone, reach the whole room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
@@ -146,7 +147,7 @@ async function help(home: string, me: string): Promise<string> {
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
-  const { rest: args, flag } = flags(rawArgs);
+  const { rest: args, flag, all } = flags(rawArgs);
   const own = command === undefined || OWN.includes(command);
   // A cloud agent with its install's secret signs in as itself (agentToken.ts).
   if (command !== "daemon") await agentSignIn();
@@ -416,23 +417,16 @@ async function main(argv: string[]): Promise<number> {
 
     case "say": {
       const text = args.join(" ").trim();
-      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] | --to everyone]`;
+      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
       if (!text) throw new Usage(usage);
       const reply = flag("reply") === undefined ? undefined : Number(flag("reply"));
       if (reply !== undefined && (!Number.isInteger(reply) || reply < 1)) throw new Usage(usage);
       // `--to everyone` (or an empty --to) is everyone, said outright: in a
       // thread to someone it reaches the whole room, where a reply with no
       // --to stays among the thread's people.
-      const toFlag = flag("to");
-      const to =
-        toFlag === undefined
-          ? undefined
-          : toFlag.trim().toLowerCase() === "everyone"
-            ? []
-            : toFlag
-                .split(",")
-                .map((want) => want.trim())
-                .filter(Boolean);
+      // Each --to, and each name in a comma list, is someone it is for.
+      const named = all("to").flatMap((one) => one.split(",")).map((want) => want.trim()).filter(Boolean);
+      const to = !all("to").length ? undefined : named.some((want) => want.toLowerCase() === "everyone") ? [] : named;
       // A reply goes to the room of the message it answers.
       const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
       const said = await sayIn(home, seat, text, { reply, to });

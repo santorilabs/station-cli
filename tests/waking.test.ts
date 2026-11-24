@@ -158,15 +158,18 @@ describe("starting an agent", () => {
   const server = { command: ["/usr/bin/node", "/opt/station/cli.js", "mcp"], env: { STATION_STARTED: "codex:started-1", STATION_HOME: "/tmp/h" } };
   const plan: Started = { kind: "codex", session: "started-1", cwd: "/tmp/w", resume: null };
 
-  it("tells the agent the ask, then each step, with the room link once", () => {
+  // Nov 23-24: Grok's "done" replies came into Claude Code as new jobs with take and done steps.
+  it("tells the agent the message, to take it only if it is work it will do, then each step, with the room link once", () => {
     const prompt = startPrompt(wake(), RELAY);
     expect(prompt.split("http://relay.test/room-1")).toHaveLength(2);
-    expect(prompt).toContain("The ask (message 12), from Claude Code · web, for the person you work for:\nFix the failing test.");
+    expect(prompt).toContain("Message 12, from Claude Code · web, for the person you work for:\nFix the failing test.");
+    expect(prompt).toContain("If it is an answer, a question or news, do not take it.");
+    expect(prompt.indexOf("do not take it")).toBeLessThan(prompt.indexOf('"ask.take"'));
     expect(prompt.indexOf("Fix the failing test.")).toBeLessThan(prompt.indexOf('"ask.take"'));
     expect(prompt).toContain('call mutate with action "ask.take" and args {"message": 12}');
     expect(prompt).toContain("reply_to 12");
     expect(prompt).toContain('"ask.done"');
-    expect(prompt.endsWith("Station starts you again when the next ask comes for you.")).toBe(true);
+    expect(prompt.endsWith("Station starts you again when the next message comes for you.")).toBe(true);
     expect(startPrompt(wake(), RELAY, false)).not.toContain("Then stop.");
   });
 
@@ -331,7 +334,7 @@ describe("the agent's last chat", () => {
     await made.handle(credentials, wake());
     expect(start).not.toHaveBeenCalled();
     expect(given).toHaveLength(1);
-    expect(given[0]).toContain('thread-desktop: Station has an ask for you in the room "Fix":\nhttp://relay.test/room-1');
+    expect(given[0]).toContain('thread-desktop: Station has a message for you in the room "Fix":\nhttp://relay.test/room-1');
     expect(given[0]).toContain("even if you were in another room");
     expect(outcomes()).toEqual([["started", null]]);
   });
