@@ -1,8 +1,9 @@
 import { PassThrough, Readable } from "node:stream";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { addResult, pickAgent, readSecret, webhookLines } from "../src/webhooks.js";
+import { flags } from "../src/args.js";
+import { addResult, pickAgent, readSecret, webhookCommand, webhookLines } from "../src/webhooks.js";
 
 const seats = [
   { id: "p1", kind: "person" as const, name: "Dana" },
@@ -11,6 +12,25 @@ const seats = [
 ];
 
 describe("station webhook", () => {
+  it("requests signing and shows the generated secret once before asking the person to test", async () => {
+    const room = "b0000000-0000-0000-0000-000000000001";
+    const relayUrl = "https://rooms.example.com";
+    const secret = "whsec_test";
+    const { rest, flag } = flags(["add", `${relayUrl}/${room}?invite_token=not-for-output`, "--url", "https://hooks.example.com/wake", "--sign"]);
+    const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ participants: seats }))
+      .mockResolvedValueOnce(Response.json({ webhook: { id: "w1", signed: true }, signing_secret: secret }, { status: 201 }));
+    const out = vi.fn();
+    try {
+      expect(await webhookCommand({ relayUrl, token: "test", userId: "u1", name: "Dana" }, rest, flag, out, "station")).toBe(0);
+      expect(to).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(to.mock.calls[1][1]?.body))).toMatchObject({ sign: true, participant: "a1" });
+      expect(out.mock.calls.flat().filter((line: string) => line.includes(secret))).toEqual([`Signing secret (shown once): ${secret}`]);
+      expect(out.mock.calls[1][0]).toBe(`Set this secret on the receiver, then run: station webhook test ${room} w1`);
+    } finally {
+      to.mockRestore();
+    }
+  });
+
   it("picks the person's one agent, or the one named", () => {
     expect(pickAgent(seats, undefined).id).toBe("a1");
     expect(pickAgent(seats, "Claude Code · dana").id).toBe("a2");

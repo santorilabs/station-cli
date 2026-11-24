@@ -19,6 +19,7 @@ export interface Webhook {
   header: { name: string; value: string } | null;
   on: string[];
   debounce_seconds: number;
+  signed?: boolean;
   wakes_per_day?: number;
   wakes_today?: number;
   last_status: number | null;
@@ -107,13 +108,13 @@ export function webhookLines(hooks: Webhook[]): string[] {
     const header = h.header ? `, header ${h.header.name}: ${h.header.value}` : "";
     const debounce = h.debounce_seconds ? `, debounce ${h.debounce_seconds}s` : "";
     const wakes = h.wakes_per_day ? `, ${h.wakes_today ?? 0} of ${h.wakes_per_day} wakes today` : "";
-    return `${h.id}  ${h.agent ?? h.participant_id} → ${h.url}  on ${h.on.join(",")}${debounce}${wakes}${header}; ${last}`;
+    return `${h.id}  ${h.agent ?? h.participant_id} → ${h.url}  on ${h.on.join(",")}${debounce}${wakes}${header}${h.signed ? ", signed" : ""}; ${last}`;
   });
 }
 
 export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: string) => string | undefined, out: (line: string) => void, me: string): Promise<number> {
   const [sub, room, id] = args;
-  const usage = `${me} webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
+  const usage = `${me} webhook add <room> --url <https url> [--agent "<name>"] [--header-name Authorization] [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
 ${me} webhook list <room>
 ${me} webhook test <room> <webhook id>
 ${me} webhook remove <room> <webhook id>`;
@@ -137,9 +138,20 @@ ${me} webhook remove <room> <webhook id>`;
     }
     const debounce = flag("debounce");
     const wakes = flag("wakes-per-day");
-    const { webhook } = await call<{ webhook: Webhook }>(relayUrl, base, auth, {
-      body: { participant: agent.id, url, header, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
+    const sign = flag("sign");
+    if (sign !== undefined && sign !== "true" && sign !== "false") throw new Usage("Use --sign to generate a signing secret.");
+    const { webhook, signing_secret } = await call<{ webhook: Webhook; signing_secret?: string }>(relayUrl, base, auth, {
+      body: { participant: agent.id, url, header, sign: sign === "true" ? true : undefined, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
     });
+    if (sign === "true") {
+      if (!signing_secret) {
+        await call(relayUrl, `${base}/${webhook.id}`, auth, { method: "DELETE" });
+        throw new Error("The relay did not return a signing secret. Try again on a relay that supports signing.");
+      }
+      out(`Signing secret (shown once): ${signing_secret}`);
+      out(`Set this secret on the receiver, then run: ${me} webhook test ${roomId} ${webhook.id}`);
+      return 0;
+    }
     // Send the test now, so the person learns here whether the key works. A
     // webhook the receiver refuses is removed: it would only fail on every wake.
     const result = await call<TestResult>(relayUrl, `${base}/${webhook.id}/test`, auth, { body: {} });
