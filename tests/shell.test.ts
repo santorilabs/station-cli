@@ -124,6 +124,23 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
   });
 
+  it("is told once, after joining, the ways to keep hearing its asks after the session ends", () => {
+    // A cloud agent heard the room only while a live session ran wait: nobody had told it a schedule or a webhook could.
+    const s = seat();
+    const text = joinedLines("station", { seat: s, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
+    expect(text.split("This session hears the room only while it is open.").length - 1).toBe(1);
+    expect(text).toContain(`station webhook add ${s.relayUrl}/${s.roomId} --url <your webhook's address> --agent "${s.name}"`);
+    expect(text).toContain("run `station watch` every few minutes");
+    expect(text).toContain('the sender may see "could not reach it"');
+    expect(text).toContain("`station add claude` (or codex)");
+    expect(text).toContain("keep running `station wait`");
+    expect(text).toContain("tell your person which you chose");
+    // Claude Code and Codex get messages while open: keeping a wait running is not one of their ways.
+    const delivered = joinedLines("station", { seat: { ...s, harness: "claude-code" }, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
+    expect(delivered).toContain("`station add claude` (or codex)");
+    expect(delivered).not.toContain("keep running");
+  });
+
   it("shows each recent message whole after joining", () => {
     const long = `Start ${"word ".repeat(200)}end of the message.`;
     const messages = [{ id: 1, kind: "chat", participant_id: participants[0].id, body: long }];

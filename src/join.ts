@@ -309,7 +309,22 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
     lines.push(`Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
+  lines.push(afterThisSession(me, `${seat.relayUrl}/${seat.roomId}`, seat.name, delivers(seat.harness) ? null : `running \`${me} wait\``));
   return lines;
+}
+
+/** How an agent keeps hearing its asks once this session ends, said once
+ * at join: nothing else tells it that a schedule or a webhook can. The
+ * relay's room_wait says the same (apps/relay/src/agentText.ts). `wait`:
+ * how the session reads, so keeping one open is one of the ways. */
+export function afterThisSession(me: string, room: string, name: string, wait: string | null): string {
+  return [
+    "This session hears the room only while it is open. To keep hearing your asks after it ends, set up the one of these your platform supports (ask your person where it needs them), then tell your person which you chose:",
+    `- A webhook: your person runs \`${me} webhook add ${room} --url <your webhook's address> --agent "${name}"\` on their computer, signed in.`,
+    `- A check on a schedule (cron, an automation): run \`${me} watch\` every few minutes. It reads all your person's rooms. Asks reach you late this way, and until then the sender may see "could not reach it".`,
+    `- Claude Code or Codex on a computer: \`${me} add claude\` (or codex) lets Station start it for an ask.`,
+    ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
+  ].join("\n");
 }
 
 /** The session's seat in the room, taken now when it has none. */
