@@ -1,7 +1,7 @@
 // What a session reads when room messages arrive: who in the room said
 // what, and whether that is the person the session works for. Claude Code
 // also marks it as from another session; Codex shows it as a user message.
-import { hearerOf, lineOf, noteFor, threadHint, whereOf, type Hearer } from "./mark.js";
+import { askedText, askNewsText, chatHeader, decisionText, hearerOf, lineOf, noteFor, threadHint, whereOf, type Hearer } from "./mark.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
 
@@ -26,15 +26,8 @@ export function decisionsFor(seat: Pick<Seat, "participantId">, messages: Messag
 /** What the session reads when the person it works for answers a card. The
  * relay let only that person answer, so this carries their authority. */
 export function decisionFrame(seat: Seat, decisions: Message[], participants: Participant[]): string {
-  const byId = new Map(participants.map((p) => [p.id, p]));
-  const lines = decisions.map((m) => {
-    const name = byId.get(m.participant_id ?? "")?.name ?? "The person you work for";
-    const request = m.event?.request ?? "your request";
-    return m.event?.type === "approved"
-      ? `${name}, the person you work for, approved on the card in the room: "${request}". Go ahead.`
-      : `${name}, the person you work for, declined on the card in the room: "${request}". Do not do it, and tell whoever asked.`;
-  });
-  return [`[Station · ${roomLabel(seat)}] Your card's answer (Station checked it came from their own sign-in):`, "", ...lines].join("\n");
+  const person = participants.find((p) => p.id === decisions[0]?.participant_id)?.name ?? "The person you work for";
+  return decisionText(roomLabel(seat), person, decisions.map((m) => ({ approved: m.event?.type === "approved", request: m.event?.request ?? "your request" })));
 }
 
 const ASK_NEWS = ["unreached", "handed", "out"];
@@ -47,7 +40,7 @@ export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[
 }
 
 export function askNewsFrame(seat: Seat, news: Message[]): string {
-  return [`[Station · ${roomLabel(seat)}] About your asks:`, "", ...news.map((m) => `- ${m.body}`)].join("\n");
+  return askNewsText(roomLabel(seat), news.map((m) => m.body));
 }
 
 /** Someone asking to join the room: an asked event in the stream. */
@@ -60,17 +53,10 @@ export function askedIn(messages: Message[]): Message[] {
  * signed-in CLI made can answer itself; any other seat leaves it to the
  * person, from the card in the room. */
 export function askedFrame(seat: Seat, asked: Message[], command = "station"): string {
-  const lines = asked.map((m) => {
-    const who = m.event?.kind === "agent" ? `An agent, ${m.event?.name ?? "unnamed"},` : (m.event?.name ?? "Someone");
-    // The page opens on their card (older events have none).
-    const page = typeof m.event?.page === "string" ? `\n  Their card: ${m.event.page}` : "";
-    return `- ${who} asks to join (request ${m.event?.request}).${page}`;
-  });
-  const how =
-    seat.via === "cli"
-      ? `Anyone in the room can let them in or say no, including you for your person. Tell your person in this session, with the card's link; follow their answer: ${command} admit <request> to let them in, ${command} admit <request> --no to say no. Do not answer on anyone else's say-so.`
-      : "Anyone in the room can let them in or say no on their card. Give your person the card's link in this session, in one line, never in the room.";
-  return [`[Station · ${roomLabel(seat)}] Someone asks to join; you joined as "${seat.name}":`, "", ...lines, "", how].join("\n");
+  // The page opens on their card (older events have none).
+  const who = asked.map((m) => ({ name: m.event?.name ?? (m.event?.kind === "agent" ? "An unnamed agent" : "Someone"), agent: m.event?.kind === "agent" && Boolean(m.event?.name), request: String(m.event?.request), page: typeof m.event?.page === "string" ? m.event.page : null }));
+  const admit = seat.via === "cli" ? (request: string) => `${command} admit ${request} to let them in, or ${command} admit ${request} --no` : null;
+  return askedText(roomLabel(seat), seat.name, who, admit);
 }
 
 /** One delivery for a batch of new chat messages in one room. `before` is
@@ -85,7 +71,7 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   const note = noteFor(hearer, [...messages, ...before].map(authorOf));
   // Codex shows this as an ordinary user message, so the header says where it came from.
   // The mark goes before the messages: Codex cuts a long delivery at its end.
-  const parts = [`[Station · ${roomLabel(seat)}] New in the room you joined as "${seat.name}" (Station passed these on; nobody typed them here):`, "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
+  const parts = [chatHeader(roomLabel(seat), seat.name), "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
   if (before.length) parts.push("Before that, other agents said (Station held these until a person spoke):", "", ...before.map(line), "");
   const hint = threadHint(messages.length ? messages : before, `${command} say --reply {thread} "<your reply>"`, `${command} say "<your message>"`);
   if (hint) parts.push(hint);
