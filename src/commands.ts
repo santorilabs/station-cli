@@ -9,7 +9,7 @@
 // word after `station`, or two words ("board ls") for one of a group, and
 // `station board` alone lists the group; `args` are the inputs given in order without a
 // flag; every other input is --its-name (an input named if_rev is
-// --if-rev); `stdin` names the input read from stdin when it is not given,
+// --if-rev; a list of objects takes each as JSON); `stdin` names the input read from stdin when it is not given,
 // and that input also takes @<path> for a file's text. What the flags are,
 // what they mean and what the command prints all come from the tool's own
 // schema and answer, so a new command or a new flag needs only a relay
@@ -34,6 +34,7 @@ interface Prop {
   description?: string;
   anyOf?: Prop[];
   items?: Prop;
+  properties?: Record<string, Prop>;
   additionalProperties?: Prop | boolean;
 }
 
@@ -89,6 +90,18 @@ function scalar(word: string, prop: Prop | boolean | undefined): unknown {
   return word;
 }
 
+/** A list item that is an object, given as JSON on the command line. */
+function jsonOf(word: string, wrong: () => Error): unknown {
+  try {
+    return JSON.parse(word);
+  } catch {
+    throw wrong();
+  }
+}
+
+/** An object's names as JSON with "..." values: {"old": "...", "new": "..."}. */
+const exampleOf = (prop: Prop | undefined) => `{${Object.keys(prop?.properties ?? {}).map((name) => `"${name}": "..."`).join(", ")}}`;
+
 /** The command as its help shows it: station ls [path] [--recursive] ... */
 export function usageLine(me: string, tool: Tool): string {
   const cli = cliOf(tool);
@@ -116,7 +129,7 @@ export function commandHelp(me: string, tool: Tool): string {
     const more = [
       name === "room" ? "Leave it out for the room this session has a seat in." : null,
       name === cli?.stdin ? `Or @<path> for a file's text, or leave it out and send the text on stdin.` : null,
-      allows(prop, "array") && !allows(prop, "string") ? "Give it once for each." : null,
+      allows(prop, "array") && !allows(prop, "string") ? `Give it once for each${allows(prop.items, "object") && !allows(prop.items, "string") ? `, as JSON: ${exampleOf(prop.items)}` : ""}.` : null,
       allows(prop, "object") && !allows(prop, "string") ? "Give it once for each name." : null,
     ].filter(Boolean);
     lines.push(`  ${label.padEnd(14)} ${[prop.description, ...more].filter(Boolean).join(" ")}`);
@@ -184,7 +197,7 @@ export async function inputsFrom(me: string, tool: Tool, argv: string[], io: Rea
       // The same name twice is a list of both.
       held[key] = key in held ? [...(Array.isArray(held[key]) ? (held[key] as unknown[]) : [held[key]]), value] : value;
     } else if (allows(prop, "array") && !allows(prop, "string")) {
-      ((inputs[name] ??= []) as unknown[]).push(scalar(given, prop.items));
+      ((inputs[name] ??= []) as unknown[]).push(allows(prop.items, "object") && !allows(prop.items, "string") ? jsonOf(given, () => wrong(`${match[1]} takes JSON, such as ${exampleOf(prop.items)}.`)) : scalar(given, prop.items));
     } else if (name === cli.stdin && given.startsWith("@")) {
       try {
         inputs[name] = io.file(given.slice(1));
@@ -209,7 +222,15 @@ export async function inputsFrom(me: string, tool: Tool, argv: string[], io: Rea
   return inputs;
 }
 
-/** What a tool answered, as a command prints it. */
+/** A part only for the agent, beside the answer: a file's rev beside its text. */
+const aside = (part: CallToolResult["content"][number]) => part.type === "text" && Array.isArray(part.annotations?.audience) && part.annotations.audience.length === 1 && part.annotations.audience[0] === "assistant";
+
+/** What a tool answered, as a command prints it on stdout. */
 export function answerText(result: CallToolResult): string {
-  return (result.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("\n");
+  return (result.content ?? []).filter((part) => !aside(part)).map((part) => (part.type === "text" ? part.text : "")).join("\n");
+}
+
+/** The lines beside the answer, as a command prints them on stderr. */
+export function asideText(result: CallToolResult): string {
+  return (result.content ?? []).filter(aside).map((part) => (part.type === "text" ? part.text : "")).join("\n");
 }

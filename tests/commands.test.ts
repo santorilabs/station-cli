@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 
-import { answerText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, usageLine } from "../src/commands.js";
+import { answerText, asideText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, usageLine } from "../src/commands.js";
 
 // The CLI knows no command Station defines by name: a tool's listing says
 // it is a command, and its schema says what the flags are. These tools
@@ -84,6 +84,13 @@ describe("commands Station defines", () => {
     await expect(inputs(MARK, ["a.md", "--set", "status"])).rejects.toThrow(/--set takes <name>=<value>/);
   });
 
+  it("takes each item of a list of objects as JSON", async () => {
+    const FIX = tool("shelf_fix", { command: "fix", args: ["path"] }, { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { old: { type: "string" }, new: { type: "string" } } } } });
+    expect(await inputs(FIX, ["a.md", "--edits", '{"old": "x", "new": "y"}', "--edits", '{"old": "2", "new": "3"}'])).toEqual({ path: "a.md", edits: [{ old: "x", new: "y" }, { old: "2", new: "3" }] });
+    await expect(inputs(FIX, ["a.md", "--edits", "x"])).rejects.toThrow('--edits takes JSON, such as {"old": "...", "new": "..."}.');
+    expect(commandHelp("station", FIX)).toContain('Give it once for each, as JSON: {"old": "...", "new": "..."}.');
+  });
+
   it("takes the text from a flag, a file or stdin", async () => {
     expect(await inputs(PUT, ["a.md", "--text", "hello"])).toEqual({ path: "a.md", text: "hello" });
     expect(await inputs(PUT, ["a.md", "--text", "@plan.md"], io(null, { "plan.md": "# Plan" }))).toEqual({ path: "a.md", text: "# Plan" });
@@ -120,5 +127,11 @@ describe("commands Station defines", () => {
 
   it("prints a tool's answer as it came", () => {
     expect(answerText({ content: [{ type: "text", text: "a.md  3 B" }, { type: "text", text: "b.md  5 B" }] })).toBe("a.md  3 B\nb.md  5 B");
+  });
+
+  it("keeps a line meant only for the agent, such as a file's rev, out of what a file read prints", () => {
+    const read = { content: [{ type: "text" as const, text: "a.md at rev 3.", annotations: { audience: ["assistant" as const] } }, { type: "text" as const, text: "# A\n" }] };
+    expect(answerText(read)).toBe("# A\n");
+    expect(asideText(read)).toBe("a.md at rev 3.");
   });
 });

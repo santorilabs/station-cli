@@ -152,3 +152,34 @@ describe("ask, from a seat nobody has claimed", () => {
     ]);
   });
 });
+
+describe("station cp, as a worker", () => {
+  it("asks for a link per file, sends each file's bytes to its link, and station file is cp to the top", async () => {
+    const calls: { method?: string; url?: string; auth?: string; body: string }[] = [];
+    relay = createServer(async (req, res) => {
+      let raw = "";
+      for await (const part of req) raw += part;
+      calls.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: raw });
+      const base = `http://127.0.0.1:${(relay!.address() as { port: number }).port}`;
+      const sent = req.method === "POST" ? (JSON.parse(raw) as { from: string[]; to: string }) : null;
+      res.writeHead(req.method === "POST" ? 200 : 201, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(sent ? { links: sent.from.map((one, n) => ({ from: one, path: `${sent.to.replace(/^\/$/, "")}${one.split("/").pop()}`, url: `${base}/uploads?link=${n}`, replaces: 0 })) } : { item: {} }));
+    });
+    await new Promise<void>((resolve) => relay!.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    writeFileSync(join(home, "a.png"), "AAA");
+    writeFileSync(join(home, "b.png"), "BBB");
+    const run = await station("alpha", "cp", join(home, "a.png"), join(home, "b.png"), "shots/");
+    expect(run.status).toBe(0);
+    expect(run.out).toBe("Put " + join(home, "a.png") + " on the board at shots/a.png in Login fix.\nPut " + join(home, "b.png") + " on the board at shots/b.png in Login fix.");
+    expect(calls.map((one) => [one.method, one.url])).toEqual([["POST", `/${ROOM}/fs`], ["PUT", "/uploads?link=0"], ["PUT", "/uploads?link=1"]]);
+    expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png"), join(home, "b.png")], to: "shots/" });
+    expect(calls[0].auth).toBe("Bearer sts_key");
+    // The link is the only credential.
+    expect(calls.slice(1).map((one) => [one.auth, one.body])).toEqual([[undefined, "AAA"], [undefined, "BBB"]]);
+    calls.length = 0;
+    expect((await station("alpha", "file", join(home, "a.png"))).status).toBe(0);
+    expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "/" });
+  });
+});

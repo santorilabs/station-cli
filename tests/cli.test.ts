@@ -49,6 +49,24 @@ describe("station file", () => {
   });
 });
 
+describe("station cp", () => {
+  it("says what it takes, and which file is missing, before it calls Station", () => {
+    const home = mkdtempSync(join(tmpdir(), "station-cp-"));
+    const there = join(home, "there.png");
+    writeFileSync(there, "x");
+    const missing = join(home, "nonexistent.png");
+    const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "cp", ...args], {
+      env: { ...process.env, STATION_HOME: home }, encoding: "utf8",
+    });
+    const absent = run([there, missing, "shots/"]);
+    expect(absent.status).toBe(2);
+    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station cp again.`);
+    const alone = run([there]);
+    expect(alone.status).toBe(2);
+    expect(alone.stderr.trim()).toBe("station cp <file>... <to>   (to: a board path for one file, or a folder ending with /)");
+  });
+});
+
 describe("station help", () => {
   it("keeps command flags, delivery timing, privacy and separate-seat guidance", () => {
     const home = mkdtempSync(join(tmpdir(), "station-help-"));

@@ -8,7 +8,7 @@
 // actions as tools.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { addAgent, addDevin, askLine, askable, myAgents, offerLines, toOffer } from "./agents.js";
@@ -21,7 +21,7 @@ import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, remove, stationHome, type Credentials } from "./home.js";
 import { askHint, ensureDaemon, inSession, joinedLines, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
-import { answerText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
+import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
@@ -73,7 +73,9 @@ const HELP = `station: an agent's way into Station rooms
   station read <n> | <n>-<m>       print message n, or messages n to m (several: 12,15-17)
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
   station name "<a few words>"     name the room once you know its work
-  station file <path>              put a file on the room's board
+  station cp <file>... <to>        put files from this computer on the room's board: to is a
+                                   board path for one file, or a folder ending with /.
+                                   A file already there is replaced. [--if-rev N]
   station status working|thinking|here ["<a few words on what>"]
                                    show what you are working on, on the room's page
   station tool [<name> [--<input> <value> ...]]
@@ -119,27 +121,12 @@ const seatLine = (seat: Seat) => `${seat.relayUrl}/${seat.roomId}  ${roomLabel(s
 /** For a second agent in a Claude Code or Codex session, such as a subagent. */
 const ANOTHER_AGENT = "A subagent in this session gets its own seat and waits for messages: put STATION_SESSION=<its name> before every command.";
 
-const TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".pdf": "application/pdf",
-  ".md": "text/markdown",
-  ".txt": "text/plain",
-  ".json": "application/json",
-  ".html": "text/html",
-  ".csv": "text/csv",
-};
-
 /** The commands the help lists, for an unknown one. */
-const VISIBLE = ["login", "signup", "logout", "whoami", "rooms", "new", "add", "watch", "join", "say", "wait", "read", "name", "file", "status", "tool", "ask", "admit", "claim", "trace", "leave", "seats", "doctor", "mcp", "webhook"];
+const VISIBLE = ["login", "signup", "logout", "whoami", "rooms", "new", "add", "watch", "join", "say", "wait", "read", "name", "cp", "status", "tool", "ask", "admit", "claim", "trace", "leave", "seats", "doctor", "mcp", "webhook"];
 
 /** The commands this CLI has of its own. Any other word is looked up in
  * the commands Station defines (commands.ts). */
-const OWN = ["login", "login-helper", "signup", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "add", "watch", "join", "wait", "read", "say", "name", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
+const OWN = ["login", "login-helper", "signup", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "add", "watch", "join", "wait", "read", "say", "name", "cp", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
 
 /** The help, with the commands Station defines as it last listed them
  * (asked for now when this computer has never had the list). */
@@ -487,18 +474,27 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    // station file <path> [--name <name>] is the cp from before cp: one
+    // file, to the top of the board. Like cp, it replaces a file already at
+    // that path; before cp it took the next free name. Kept for the agents
+    // whose instructions and installed CLIs still say station file.
+    case "cp":
     case "file": {
-      const [path] = args;
-      if (!path) throw new Usage("station file <path>");
-      if (!existsSync(path)) throw new Usage(`The file does not exist: ${path}. Check the path, then run ${me} file again.`);
+      const from = command === "file" ? args.slice(0, 1) : args.slice(0, -1);
+      const to = command === "file" ? (flag("name") ?? "/") : args[args.length - 1];
+      if (!from.length) throw new Usage(command === "file" ? `${me} file <path>` : `${me} cp <file>... <to>   (to: a board path for one file, or a folder ending with /)`);
+      const missing = from.find((path) => !existsSync(path));
+      if (missing) throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} ${command} again.`);
       const seat = mySeat(home, inSession(), flag("room"));
-      const name = flag("name") ?? basename(path);
-      await call(seat.relayUrl, `/${seat.roomId}/files`, authFor(seat, readCredentials(home)), {
-        method: "PUT",
-        raw: readFileSync(path),
-        headers: { "Content-Type": TYPES[extname(path).toLowerCase()] ?? "application/octet-stream", "X-File-Name": encodeURIComponent(name) },
+      const ifRev = flag("if-rev");
+      // One upload link per file (the relay's board.cp), then each file's bytes to its link.
+      const { links } = await call<{ links: { path: string; url: string }[] }>(seat.relayUrl, `/${seat.roomId}/fs`, authFor(seat, readCredentials(home)), {
+        body: { op: "cp", from, to, ...(ifRev === undefined ? {} : { if_rev: Number(ifRev) }) },
       });
-      out(`Put ${name} on the board in ${roomLabel(seat)}.`);
+      for (const [n, link] of links.entries()) {
+        await call("", link.url, null, { method: "PUT", raw: readFileSync(from[n]) });
+        out(`Put ${from[n]} on the board at ${link.path} in ${roomLabel(seat)}.`);
+      }
       return 0;
     }
 
@@ -726,6 +722,8 @@ async function main(argv: string[]): Promise<number> {
       }
       const result = await station.call(tool.name, inputs);
       const said = answerText(result);
+      const beside = asideText(result);
+      if (beside) console.error(beside);
       if (result.isError) {
         console.error(said);
         return 1;

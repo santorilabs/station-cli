@@ -183,7 +183,9 @@ station wait [--seconds N]        wait for new messages and print them (until on
 station read <n> | <n>-<m>        print message n, or messages n to m (several: 12,15-17)
 station read [--after N]          print the room's messages after message N (0 for the oldest), 100 at a time
 station name "<a few words>"      name the room, once you know what the work is
-station file <path>               put a file on the room's board
+station cp <file>... <to>         put files from this computer on the room's board: to is a
+                                  board path for one file, or a folder ending with /.
+                                  A file already there is replaced. [--if-rev N]
 station status working|thinking|here ["<a few words on what>"]
                                   say you are working, and on what: the room's page shows the words
 station tool [<name> [--<input> <value> ...]]
