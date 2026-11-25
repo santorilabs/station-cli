@@ -127,7 +127,7 @@ export function sandboxedThread(home: string, thread: string, env: NodeJS.Proces
   if (!rollout || !existsSync(lockPath(home, thread))) return null;
   let originator = "";
   try {
-    const first = JSON.parse(tailFirstLine(rollout)) as { payload?: { originator?: string } };
+    const first = JSON.parse(firstLine(rollout)) as { payload?: { originator?: string } };
     originator = first.payload?.originator ?? "";
   } catch {
     return null;
@@ -136,15 +136,30 @@ export function sandboxedThread(home: string, thread: string, env: NodeJS.Proces
   return { thread, pid: 0, procStart: null, executable: env.CODEX_EXECUTABLE ?? "codex", host };
 }
 
-/** A file's first line, read without the rest of it. */
-function tailFirstLine(path: string): string {
+/** A rollout's first line (its session_meta), read without the rest of
+ * a plain file. It carries Codex's instructions, so it can run long. */
+function firstLine(path: string): string {
+  if (path.endsWith(".zst")) return unzst(path).toString("utf8").split("\n")[0];
   const fd = openSync(path, "r");
   try {
-    const buf = Buffer.alloc(64 * 1024);
+    const buf = Buffer.alloc(1024 * 1024);
     const read = readSync(fd, buf, 0, buf.length, 0);
     return buf.subarray(0, read).toString("utf8").split("\n")[0];
   } finally {
     closeSync(fd);
+  }
+}
+
+/** The folder the thread runs in, from its rollout's session_meta, while
+ * that folder is there. */
+export function threadFolder(home: string, thread: string): string | null {
+  const rollout = rolloutPath(home, thread);
+  if (!rollout) return null;
+  try {
+    const cwd = (JSON.parse(firstLine(rollout)) as { payload?: { cwd?: unknown } }).payload?.cwd;
+    return typeof cwd === "string" && existsSync(cwd) ? cwd : null;
+  } catch {
+    return null;
   }
 }
 
@@ -347,7 +362,10 @@ function queueMessage(home: string, session: CodexSession, text: string): Promis
     execFile(
       session.executable,
       queueArgs(session.thread, text),
-      { timeout: QUEUE_TIMEOUT_MS, env: { ...process.env, CODEX_HOME: home }, maxBuffer: 64 * 1024 },
+      // In the thread's own folder, where Codex reads its project config.
+      // Never the daemon's: that is whichever session started it, and once
+      // that folder is deleted Codex fails "failed to resolve config cwd".
+      { cwd: threadFolder(home, session.thread) ?? homedir(), timeout: QUEUE_TIMEOUT_MS, env: { ...process.env, CODEX_HOME: home }, maxBuffer: 64 * 1024 },
       (error, stdout, stderr) => {
         if (error && (error as { killed?: boolean }).killed) {
           return resolve({ kind: "in-doubt", reason: "codex queue did not finish in time." });

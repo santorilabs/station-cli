@@ -1,7 +1,8 @@
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
@@ -497,6 +498,43 @@ describe("putting a message into Codex", () => {
     expect(queued(0, `Queued message 7f3a for thread ${THREAD}.\n`)).toBe(true);
     expect(queued(0, "")).toBe(false);
     expect(queued(1, "Queued message 7f3a")).toBe(false);
+  });
+
+  it("queues to terminal Codex in the thread's folder, from a daemon whose own folder was deleted", () => {
+    const root = mkdtempSync(join(tmpdir(), "station-queue-"));
+    const codex = join(root, "codex-home");
+    mkdirSync(join(codex, "thread-writer-locks"), { recursive: true });
+    writeFileSync(lockPath(codex, THREAD), "");
+    mkdirSync(join(codex, "sessions", "2026", "11", "25"), { recursive: true });
+    const rollout = join(codex, "sessions", "2026", "11", "25", `rollout-2026-11-25T19-34-42-${THREAD}.jsonl`);
+    const project = join(root, "project");
+    mkdirSync(project);
+    const meta = (cwd: string) => writeFileSync(rollout, `${JSON.stringify({ type: "session_meta", payload: { id: THREAD, cwd, originator: "codex_cli_rs" } })}\n`);
+    // Codex as it behaves: it needs its working folder, and says where it ran.
+    const ran = join(root, "ran.txt");
+    const fake = join(root, "bin", "codex");
+    mkdirSync(join(root, "bin"));
+    writeFileSync(fake, `#!${process.execPath}\nconst fs = require("node:fs");\nlet cwd;\ntry { cwd = process.cwd(); } catch { console.error("Error: failed to resolve config cwd: No such file or directory (os error 2)"); process.exit(1); }\nfs.appendFileSync(${JSON.stringify(ran)}, cwd + "\\n");\nconsole.log("Queued message 7f3a for thread ${THREAD}.");\n`, { mode: 0o755 });
+    // The daemon: started in a session's folder, which is then deleted.
+    const daemon = (gone: string) => {
+      const script = [
+        `import { deliverCodex } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../src/codex.ts")).href)};`,
+        `import { mkdirSync, rmSync } from "node:fs";`,
+        `mkdirSync(${JSON.stringify(gone)}); process.chdir(${JSON.stringify(gone)}); rmSync(${JSON.stringify(gone)}, { recursive: true });`,
+        `const ps = (pid, field) => (field === "comm" ? ${JSON.stringify(fake)} : field === "args" ? ${JSON.stringify(fake)} : null);`,
+        `console.log(JSON.stringify(await deliverCodex(${JSON.stringify(codex)}, ${JSON.stringify(THREAD)}, "m1", "hello", ps, () => [100])));`,
+      ].join("\n");
+      const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+      expect(child.stderr).toBe("");
+      return JSON.parse(child.stdout.trim()) as { kind: string; reason?: string };
+    };
+
+    meta(project);
+    expect(daemon(join(root, "launched-from"))).toEqual({ kind: "delivered" });
+    // The thread's folder gone too: Codex runs in the person's home.
+    meta(join(root, "deleted-project"));
+    expect(daemon(join(root, "launched-again"))).toEqual({ kind: "delivered" });
+    expect(readFileSync(ran, "utf8").trim().split("\n").map((one) => realpathSync(one))).toEqual([realpathSync(project), realpathSync(homedir())]);
   });
 
   it("drops control characters and cuts long text with a note", () => {

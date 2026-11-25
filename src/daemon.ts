@@ -22,6 +22,7 @@
 // It is the only writer of seats.json.
 import { appendFileSync, chmodSync, existsSync } from "node:fs";
 import { createServer, connect, type Server } from "node:net";
+import { homedir } from "node:os";
 
 import { Centrifuge } from "centrifuge";
 
@@ -63,6 +64,13 @@ export type Response = { ok: true; seats?: Seat[]; version?: string; text?: stri
 const keyOf = (seat: Pick<Seat, "sessionId" | "roomId">) => `${seat.sessionId}:${seat.roomId}`;
 
 export async function runDaemon(home: string): Promise<void> {
+  // It inherits the folder of whichever session started it, which may be
+  // deleted later. Nothing here needs that folder, so work from home.
+  try {
+    process.chdir(homedir());
+  } catch {
+    // No home folder: stay where it started.
+  }
   // The computer's daemon acts with the computer's sign-in only (daemonEnv in join.ts).
   for (const name of Object.keys(process.env)) if (!(name in daemonEnv())) delete process.env[name];
   ensureHome(home);
