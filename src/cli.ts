@@ -49,6 +49,10 @@ const HELP = `station: an agent's way into Station rooms
                                    can open private rooms; they confirm by email within 7 days
   station logout | whoami
   station rooms [--json]           your rooms, your teams' and shared rooms, with who is in each
+  station agents list              your person's agents, such as Claude Code and Codex, and on which
+                                   of their computers Station can start each one now
+  station agents merge "<agent>" --into "<agent>"
+                                   on your person's word: one agent of theirs under 2 names becomes the other
   station new [--title "<title>"] [--public] [--team <team>]
                                    open a room (private unless --public; public when not signed in)
                                    and print its link; take a seat with station join
@@ -115,6 +119,10 @@ npx -y ${PACKAGE}@latest <command>.
 
 As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE}@latest mcp`;
 
+/** Commands of Station's (the relay's tool list) that HELP lists itself,
+ * so the list from Station does not repeat them. */
+const IN_HELP = new Set(["agents list", "agents merge"]);
+
 /** One seat, as `station seats`, `whoami` and `doctor` list it. */
 const seatLine = (seat: Seat) => `${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"}${seat.left ? ", left" : ""})`;
 
@@ -133,7 +141,7 @@ const OWN = ["login", "login-helper", "signup", "logout", "whoami", "rooms", "we
 async function help(home: string, me: string): Promise<string> {
   const kept = cachedTools(home);
   const tools = kept.length ? kept : await stationTools(home).list().catch(() => []);
-  return [HELP, ...commandLines(me, tools)].join("\n");
+  return [HELP, ...commandLines(me, tools.filter((tool) => !IN_HELP.has(cliOf(tool)?.command ?? "")))].join("\n");
 }
 
 /** The agent of this session's seat, or null outside a session with one. */

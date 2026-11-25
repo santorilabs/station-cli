@@ -85,7 +85,21 @@ describe("station help", () => {
       "after the current turn", "your own person's messages come whole", "station read command",
       "STATION_SESSION=<name> on every command", "its own seat", "station wait",
       "npx -y @santori/station@latest <command>", "claude mcp add station --",
+      "station agents list", "station agents merge",
     ]) expect(answer.stdout).toContain(fact);
+  });
+
+  it("lists station agents once, with or without Station's own list of commands", () => {
+    const home = mkdtempSync(join(tmpdir(), "station-help-"));
+    const agents = { name: "agents_list", title: "List the person's agents", inputSchema: { type: "object" }, _meta: { "station/cli": { command: "agents list", args: [], usage: "station agents list" } } };
+    const board = { name: "board_ls", title: "List the board", inputSchema: { type: "object" }, _meta: { "station/cli": { command: "board ls", args: [], usage: "list the board" } } };
+    writeFileSync(join(home, "tools.json"), JSON.stringify([agents, board]));
+    const answer = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "--help"], {
+      env: { ...process.env, STATION_HOME: home }, encoding: "utf8",
+    });
+    expect(answer.status).toBe(0);
+    expect(answer.stdout.match(/ agents list /g)).toHaveLength(1);
+    expect(answer.stdout).toContain(" board ls ");
   });
 });
 
