@@ -113,6 +113,9 @@ function textOf(result: CallToolResult): string {
   return (result.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("\n");
 }
 
+/** Old tool names, still run as the new ones (the relay's OLD_TOOLS in mcp.ts). */
+const OLD_TOOLS: Record<string, string> = { ask_take: "task_take", ask_release: "task_release", ask_done: "task_done" };
+
 /** Runs `station tool ...`: 0 when the tool answered, 1 when it refused. */
 export async function toolCommand({ home, args, out, me, tools = stationTools(home), seat = () => sessionSeat(home) }: ToolRun): Promise<number> {
   const { given, rest } = toolFlags(args);
@@ -127,7 +130,8 @@ export async function toolCommand({ home, args, out, me, tools = stationTools(ho
     for (const tool of listed) out(`  ${tool.name.padEnd(18)} ${oneLine(tool.title ?? tool.description, 90)}`);
     return 0;
   }
-  const tool = listed.find((one) => one.name === name);
+  // Names from before a taken message was called a task, as older wake prompts give them.
+  const tool = listed.find((one) => one.name === (OLD_TOOLS[name] ?? name));
   if (!tool) throw new Usage(`Station has no tool called ${name}. It has: ${listed.map((one) => one.name).join(", ")}.`);
   if (given.has("help")) {
     for (const line of toolHelp(me, tool)) out(line);

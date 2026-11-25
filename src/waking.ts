@@ -243,7 +243,7 @@ export function createWaking(deps: WakingDeps) {
       if (last && isOpen(last) && (await intoWindow(credentials, wake, last))) return;
       // Someone else's ask: Station starts the agent only for its own person.
       if (wake.may_start === false) {
-        await answer(credentials, wake, "failed", `Station starts ${wake.agent.name} only for asks from its own person or their agents, and no window of it is open here`);
+        await answer(credentials, wake, "failed", `Station starts ${wake.agent.name} only for messages from its own person or their agents, and no window of it is open here`);
         return;
       }
       const before = runs.get(key);

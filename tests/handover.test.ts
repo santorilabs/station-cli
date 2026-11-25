@@ -263,7 +263,7 @@ describe("news about the session's own asks", () => {
     const seat = seatOf("a", harness);
     const room = makeRoom();
     const result = await handOver(() => seat, freshGuard(), { messages: [unreached], next_after: 5 }, room.reader, 1000, "station");
-    expect(result.text).toContain("About your asks");
+    expect(result.text).toContain("About your messages to agents");
     expect(result.text).toContain("Station could not reach Codex for message 4");
     expect(result.handed).toBe(1);
   });

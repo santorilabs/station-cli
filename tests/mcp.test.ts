@@ -194,13 +194,13 @@ describe("station mcp", () => {
 
   it("takes a seat in the room for an action that acts as one, such as taking an ask in a room this chat never joined", async () => {
     const home = homeWith(RELAY);
-    const station = fakeStation([tool("mutate", { "station/seat-for": ["ask.take"] })]);
+    const station = fakeStation([tool("mutate", { "station/seat-for": ["task.take"] })]);
     const { computer, taken } = fakeComputer(home);
     const client = await clientFor(home, station.post, computer);
     await client.listTools();
     await client.callTool({ name: "mutate", arguments: { action: "room.name", room: `${RELAY}/${ROOM_ID}`, args: { name: "x" } } });
     expect(taken).toEqual([]);
-    await client.callTool({ name: "mutate", arguments: { action: "ask.take", room: `${RELAY}/${ROOM_ID}`, args: { message: 7 } } });
+    await client.callTool({ name: "mutate", arguments: { action: "task.take", room: `${RELAY}/${ROOM_ID}`, args: { message: 7 } } });
     expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
     await client.close();
   });

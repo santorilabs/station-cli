@@ -99,9 +99,10 @@ export interface Message {
    * (agent), its request, and where it was answered (in: room|session). */
   event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string; page?: string } | null;
   approval?: { state: "pending" | "approved" | "declined"; approver: string } | null;
-  /** For an ask: how it stands with each agent it is to (sent, delivered,
-   * taken, done, handed, unreachable). Absent from relays before agents. */
-  asks?: { agent: string; name: string; state: string; why?: string }[];
+  /** Once an agent took the message as its task: who has it and where it stands. */
+  task?: { state: "taken" | "out" | "done"; by: { name: string; seat: string; agent?: string | null }; why?: string; result?: number | null };
+  /** For a message to agents: whether it reached each one, in plain words. */
+  delivery?: string;
   created_at: string;
 }
 

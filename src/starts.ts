@@ -99,11 +99,11 @@ export function startPrompt(wake: Wake, relayUrl: string, started = true): strin
     wake.text,
     "",
     `If it is an answer, a question or news, do not take it. If it needs an answer, call send with reply_to ${wake.thread}.`,
-    "If it is work you will do:",
-    `1. Take it: call mutate with action "ask.take" and args {"message": ${wake.message}}. If another agent has it, stop.`,
+    "If it is work you will do, take it as your task:",
+    `1. Take it: call mutate with action "task.take" and args {"message": ${wake.message}}. If another agent has it, stop.`,
     "2. Do it, in this folder.",
     `3. Reply: call send with reply_to ${wake.thread} and a short answer.`,
-    `4. Close it: call mutate with action "ask.done" and args {"message": ${wake.message}, "result": <the id of your reply>}.`,
+    `4. Mark it done: call mutate with action "task.done" and args {"message": ${wake.message}, "result": <the id of your reply>}.`,
     ...(started ? ["Then stop. Station starts you again when the next message comes for you."] : []),
   ].join("\n");
 }

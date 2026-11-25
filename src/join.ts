@@ -361,10 +361,10 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
  * how the session reads, so keeping one open is one of the ways. */
 export function afterThisSession(me: string, agent: string, wait: string | null): string {
   return [
-    "This session hears the room only while it is open. To keep hearing your asks after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
+    "This session hears the room only while it is open. To keep hearing messages for you after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
     `- A webhook: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` on their computer, signed in. It wakes you for every room.`,
-    `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Asks reach you late this way, and until then the sender may see "could not reach it".`,
-    `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for an ask.`,
+    `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
+    `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
     `If this computer is not signed in, run \`${me} login\` and give your person its link now, then run the step once they click Connect. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
   ].join("\n");
@@ -530,11 +530,17 @@ export async function messagesIn(runs: Run[], page: PageReader): Promise<{ messa
  * other read marks them, and how to answer. `otherRooms`: the session has
  * seats in other rooms too, so each command it prints names this room;
  * without it, a reply would go to the room the session joined last. */
-/** How an ask stands with each agent it is to, as a read shows it. */
-export function askHint(message: Pick<Message, "asks">): string {
-  if (!message.asks?.length) return "";
-  const words: Record<string, string> = { sent: "sent, not delivered yet", unreachable: "could not reach it", handed: "handed on" };
-  return ` [to ${message.asks.map((ask) => `${ask.name}: ${words[ask.state] ?? ask.state}${ask.why ? ` (${ask.why})` : ""}`).join("; ")}]`;
+/** A message's delivery and task, as a read shows them. The relay words
+ * room_wait and room_read the same way (asks.ts taskHint). */
+export function taskHint(message: Pick<Message, "task" | "delivery">): string {
+  const delivery = message.delivery ? ` [${message.delivery}]` : "";
+  const task = message.task;
+  if (!task) return delivery;
+  const by = `${JSON.stringify(task.by.name)}, seat ${task.by.seat}`;
+  if (task.state === "done") return `${delivery} [task done by ${by}${task.result ? `, result message ${task.result}` : ""}]`;
+  const why = (task.why ?? "").trim().replace(/\.+$/, "");
+  const out = /out of usage/i.test(why) ? why : `out of usage${why ? `: ${why}` : ""}`;
+  return `${delivery} [task taken by ${by}${task.state === "out" ? `, ${out}` : ""}]`;
 }
 
 export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[]; more: number | null }, participants: Participant[], me: string, otherRooms = false): string {
@@ -545,7 +551,7 @@ export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[
   const note = noteFor(hearer, authors);
   const asked = runs.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(", ");
   const lines = [`[Station · ${roomLabel(seat)}] ${runs.length === 1 && runs[0].from === runs[0].to ? "Message" : "Messages"} ${asked}:`, "", ...(note ? [note, ""] : [])];
-  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants) + askHint(m))) : ["(no chat message with that number in this room)"]), "");
+  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants) + taskHint(m))) : ["(no chat message with that number in this room)"]), "");
   if (read.more !== null) {
     const rest = runs.flatMap((run) => (run.to < read.more! ? [] : [{ from: Math.max(run.from, read.more!), to: run.to }]));
     lines.push(`There are more. Read on with: ${me} read ${rest.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(",")}${room}`);
@@ -601,8 +607,8 @@ export interface Said {
   /** The thread it went in, when it replied in one. */
   thread: number | null;
   message: number | null;
-  /** How the ask stands with each agent it is to. */
-  asks: { name: string; state: string; why?: string }[];
+  /** Whether it reached each agent it is to, in plain words. */
+  delivery: string | null;
 }
 
 /** Says something as the seat. `to` takes seat ids, names of seats in the
@@ -631,12 +637,12 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
   }
   // One post, however often a lost answer makes it go again.
   const body = { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}), client_id: randomUUID() };
-  const post = () => call<{ message?: { id?: number; reply_to?: number | null; asks?: { name: string; state: string; why?: string }[] } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
+  const post = () => call<{ message?: { id?: number; reply_to?: number | null; delivery?: string } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
   const said = await post().catch((error: unknown) => {
     if (error instanceof RelayError && error.status === 0) return post();
     throw error;
   });
-  return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, asks: said?.message?.asks ?? [] };
+  return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, delivery: said?.message?.delivery ?? null };
 }
 
 /** What `station say` prints. `toNoOne`: a message with no --to and no
@@ -644,8 +650,8 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
  * reaches); `names` are the person's agents it could have asked. */
 export function saidLines(me: string, seat: Seat, said: Said, toNoOne: boolean, names: string[]): string[] {
   const lines = [said.thread ? `Said in thread ${said.thread} in ${roomLabel(seat)}.` : `Said in ${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
-  for (const ask of said.asks) lines.push(`To ${ask.name}: ${ask.state === "unreachable" ? `Station could not reach it: ${ask.why ?? "no reason given"}` : ask.state === "out" ? `taken, but out of usage: ${ask.why ?? "no reset time known"}` : ask.state}.`);
-  if (said.asks.length && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
+  if (said.delivery) lines.push(said.delivery);
+  if (said.delivery && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
   if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Address one with: ${me} say --to <name> "<what>"`}`);
   return lines;
 }

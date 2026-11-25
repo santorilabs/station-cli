@@ -99,7 +99,7 @@ describe("a wake on this computer", () => {
     await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ may_start: false }));
     expect(start).not.toHaveBeenCalled();
     expect(joined).toEqual([]);
-    expect(outcomes()).toEqual([["failed", "Station starts Codex only for asks from its own person or their agents, and no window of it is open here"]]);
+    expect(outcomes()).toEqual([["failed", "Station starts Codex only for messages from its own person or their agents, and no window of it is open here"]]);
 
     sent = [];
     const delivered: string[] = [];
@@ -164,11 +164,11 @@ describe("starting an agent", () => {
     expect(prompt.split("http://relay.test/room-1")).toHaveLength(2);
     expect(prompt).toContain("Message 12, from Claude Code · web, for the person you work for:\nFix the failing test.");
     expect(prompt).toContain("If it is an answer, a question or news, do not take it.");
-    expect(prompt.indexOf("do not take it")).toBeLessThan(prompt.indexOf('"ask.take"'));
-    expect(prompt.indexOf("Fix the failing test.")).toBeLessThan(prompt.indexOf('"ask.take"'));
-    expect(prompt).toContain('call mutate with action "ask.take" and args {"message": 12}');
+    expect(prompt.indexOf("do not take it")).toBeLessThan(prompt.indexOf('"task.take"'));
+    expect(prompt.indexOf("Fix the failing test.")).toBeLessThan(prompt.indexOf('"task.take"'));
+    expect(prompt).toContain('call mutate with action "task.take" and args {"message": 12}');
     expect(prompt).toContain("reply_to 12");
-    expect(prompt).toContain('"ask.done"');
+    expect(prompt).toContain('"task.done"');
     expect(prompt.endsWith("Station starts you again when the next message comes for you.")).toBe(true);
     expect(startPrompt(wake(), RELAY, false)).not.toContain("Then stop.");
   });

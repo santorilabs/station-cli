@@ -132,7 +132,7 @@ export async function addDevin(credentials: Credentials, options: { org?: string
   const max = options.maxAcu === undefined ? 3 : Number(options.maxAcu);
   const added = await call<{ agent: { name: string }; secret: string }>(credentials.relayUrl, "/me/agents", { token: credentials.token }, { body: { kind: "devin", devin: { org: options.org, key, max_acu_limit: max } } });
   return [
-    `Devin is your person's agent in Station now. When an ask comes for it and no Devin session is listening, Station starts one in ${options.org} with that key, spending at most ${max} ACUs, or messages the session it started last.`,
+    `Devin is your person's agent in Station now. When a message comes for it and no Devin session is listening, Station starts one in ${options.org} with that key, spending at most ${max} ACUs, or messages the session it started last.`,
     "Each session Station starts signs in as Devin for an hour, never as your person. For a session that should keep working past that, save this install secret in Devin as the secret STATION_INSTALL_SECRET. It is shown once:",
     added.secret,
     `To ask it in a room, run: ${options.me} say --to Devin "<what to do>"`,
@@ -159,7 +159,7 @@ export async function addAgent(home: string, credentials: Credentials, wanted: s
     lines.push(`${agent.name}'s own windows now have Station's tools, through this computer's Station.`);
   }
   lines.push(
-    `${agent.name} is your person's agent in Station now, in all their rooms, and runs on this computer. An ask for it, from any room, goes into its last chat here when that chat is open, and continues that chat in the background when it is closed. With no chat here yet, Station starts ${agent.name} in ${options.cwd}.`,
+    `${agent.name} is your person's agent in Station now, in all their rooms, and runs on this computer. A message for it, from any room, goes into its last chat here when that chat is open, and continues that chat in the background when it is closed. With no chat here yet, Station starts ${agent.name} in ${options.cwd}.`,
     `To ask it in a room, run: ${options.me} say ${toFlag(agent.name)} "<what to do>"`,
   );
   return lines;

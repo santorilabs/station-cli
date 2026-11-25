@@ -135,15 +135,15 @@ describe("the person's agents a seat can ask", () => {
   });
 
   it("are named when an agent's message to no one woke nobody", () => {
-    const said = { thread: null, message: 32, asks: [] };
+    const said = { thread: null, message: 32, delivery: null };
     const lines = saidLines("station", seat, said, true, ["Codex"]);
     expect(lines[0]).toBe("Said in Login fix as message 32.");
     expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
     expect(saidLines("station", seat, said, true, [])[1]).toContain('Address one with: station say --to <name> "<what>"');
     // A reply, or a message to someone, says nothing of it.
-    expect(saidLines("station", seat, { thread: 12, message: 33, asks: [] }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix."]);
-    const asked = saidLines("station", seat, { thread: null, message: 34, asks: [{ name: "Codex", state: "sent" }] }, false, []);
-    expect(asked).toEqual(["Said in Login fix as message 34.", "To Codex: sent.", "See how it stands with: station read 34"]);
+    expect(saidLines("station", seat, { thread: 12, message: 33, delivery: null }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix."]);
+    const asked = saidLines("station", seat, { thread: null, message: 34, delivery: "Codex has not read it yet." }, false, []);
+    expect(asked).toEqual(["Said in Login fix as message 34.", "Codex has not read it yet.", "See how it stands with: station read 34"]);
   });
 
   it("are listed when --to names nobody", async () => {

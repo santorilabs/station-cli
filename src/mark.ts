@@ -164,14 +164,14 @@ export function chatHeader(room: string, seatName: string): string {
   return `[Station · ${room}] New messages. You are "${seatName}" here. Station passed these on; nobody typed them in this session.`;
 }
 
-/** What became of the reader's own asks (the relay's unreached, handed and
- * out lines), one line each. Lines alike are one ask to several agents
+/** What became of the reader's messages to agents (the relay's unreached,
+ * handed, out and lapsed lines), one line each. Lines alike are one message to several agents
  * that share a name, so they show once with the count. */
 export function askNewsText(room: string, bodies: string[]): string {
   const counts = new Map<string, number>();
   for (const body of bodies) counts.set(body, (counts.get(body) ?? 0) + 1);
   const lines = [...counts].map(([body, n]) => `- ${body}${n > 1 ? ` (${n} seats with this name)` : ""}`);
-  return [`[Station · ${room}] About your asks:`, "", ...lines].join("\n");
+  return [`[Station · ${room}] About your messages to agents:`, "", ...lines].join("\n");
 }
 
 /** Answers on the reader's cards. Only the person it works for can answer

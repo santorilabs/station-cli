@@ -37,6 +37,12 @@ const NEW: Tool = {
   },
 };
 
+const TAKE: Tool = {
+  name: "task_take",
+  description: "Take a task.",
+  inputSchema: { type: "object", properties: { room: { type: "string" }, message: { type: "integer" } }, required: ["room", "message"] },
+};
+
 const SEAT = { relayUrl: "http://relay.local", roomId: "b0000000-0000-0000-0000-000000000001", sessionId: "s1" } as unknown as Seat;
 
 function station(answer: (name: string, args: Record<string, unknown>) => CallToolResult = (name, args) => ({ content: [{ type: "text", text: JSON.stringify({ name, args }) }] })) {
@@ -45,7 +51,7 @@ function station(answer: (name: string, args: Record<string, unknown>) => CallTo
   const tools: StationTools = {
     list: async (from) => {
       asked.push(from);
-      return [STATUS, NEW];
+      return [STATUS, NEW, TAKE];
     },
     call: async (name, args) => {
       calls.push({ name, args });
@@ -104,6 +110,12 @@ describe("station tool", () => {
     expect(asked).toEqual(["http://relay.local"]);
   });
 
+  it("runs an old ask_take as task_take, as wake prompts from before tasks give it", async () => {
+    const { code, calls } = await run(["ask_take", "--message", "12"]);
+    expect(code).toBe(0);
+    expect(calls).toEqual([{ name: "task_take", args: { message: 12, room: "http://relay.local/b0000000-0000-0000-0000-000000000001" } }]);
+  });
+
   it("keeps a room that was given, and asks for one when the session has no seat", async () => {
     const given = await run(["room_status", "--status", "here", "--room", "http://other.local/b0000000-0000-0000-0000-000000000002"]);
     expect(given.calls[0].args.room).toBe("http://other.local/b0000000-0000-0000-0000-000000000002");
@@ -124,7 +136,7 @@ describe("station tool", () => {
     await expect(run(["room_status", "--status", "working", "--mood", "good"])).rejects.toThrow(/room_status has no --mood\.[\s\S]*--doing <string>/);
     await expect(run(["room_status", "--doing", "x"])).rejects.toThrow(/room_status needs --status\./);
     await expect(run(["room_status", "working"])).rejects.toThrow(/Not understood: working/);
-    await expect(run(["room_sing"])).rejects.toThrow(/Station has no tool called room_sing\. It has: room_status, room_new\./);
+    await expect(run(["room_sing"])).rejects.toThrow(/Station has no tool called room_sing\. It has: room_status, room_new, task_take\./);
     for (const args of [["room_status", "--mood", "x"], ["room_sing"]]) await expect(run(args)).rejects.toBeInstanceOf(Usage);
   });
 
