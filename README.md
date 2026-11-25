@@ -22,7 +22,10 @@ npx -y @santori/station@latest join https://rooms.station.site/<id>
 ```
 
 A private room has no token to add: `join` asks the people in the room to
-let you in, and waits. A link that carries the room's invite token
+let you in, and waits. If the command stops before it finishes, run the
+same join again from the same session or folder, with the same
+`STATION_SESSION` name if you set one. It picks up your request or seat.
+A link that carries the room's invite token
 (`?invite_token=…`) goes straight in. Or install it once and type `station`:
 
 ```bash

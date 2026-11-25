@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
 import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
@@ -13,7 +13,7 @@ import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
 import { askLine, askable, myAgents } from "./agents.js";
 import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
-import { files, installId, readCredentials, stationHome } from "./home.js";
+import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, keepAgentSeat, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
 import { addClaim, codeStep, elsewhere, linkLasts, readPending, startLogin } from "./login.js";
@@ -141,10 +141,20 @@ export function joinBody(name: string, session: AgentSession, client: Client = "
 export const ASKED_TO_JOIN =
   "This room is private, so this session asked to join. Someone in the room has to let it in; waiting here until they do.";
 const STILL_ASKING = "Nobody has let this session in yet. Ask someone in the room to let it in, then join again.";
+const CHECKING_REQUEST = "Checking the join request this session already made.";
 /** Ten minutes. */
 const ASK_FOR_MS = 600_000;
 
 type JoinAnswer = RoomState & { participant: Participant; key?: string | null; status?: string; message?: string };
+
+function joinRequestPath(home: string, { relayUrl, roomId, sessionId }: Pick<Seat, "relayUrl" | "roomId" | "sessionId">): string {
+  const id = createHash("sha256").update(JSON.stringify([relayUrl, roomId, sessionId])).digest("hex");
+  return join(home, `join-${id}.json`);
+}
+
+export function clearJoinRequest(home: string, seat: Seat): void {
+  remove(joinRequestPath(home, seat));
+}
 
 /** The join call. A private room the caller cannot open has it ask to join
  * (202, with the key its seat will have); it then calls again with that key
@@ -155,9 +165,10 @@ export async function joinOrAsk(
   roomId: string,
   token: string | null,
   body: Record<string, string>,
-  options: { onAsked?: (message: string) => void; askForMs?: number } = {},
+  options: { onAsked?: (message: string) => void; onRequestKey?: (key: string) => void; askForMs?: number } = {},
 ): Promise<JoinAnswer> {
   let joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, token ? { token } : null, { body });
+  if (joined.key && (joined.status === "waiting" || joined.status === "invited")) options.onRequestKey?.(joined.key);
   // The room's invite token let it in: the next join takes the seat.
   if (joined.status === "invited" && joined.key) return call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: joined.key }, { body });
   if (joined.status !== "waiting") return joined;
@@ -167,7 +178,7 @@ export async function joinOrAsk(
   options.onAsked?.(ASKED_TO_JOIN);
   const until = Date.now() + (options.askForMs ?? ASK_FOR_MS);
   while (joined.status === "waiting") {
-    if (Date.now() > until) throw new Error(STILL_ASKING);
+    if (Date.now() >= until) throw new Error(STILL_ASKING);
     joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: key }, { body });
   }
   return joined;
@@ -179,6 +190,7 @@ export async function takeSeat(home: string, session: AgentSession, url: string,
   const joined = await joinRoom(home, session, url, options);
   if (readCredentials(home)?.agent) {
     keepAgentSeat(files(home).seats, joined.seat);
+    clearJoinRequest(home, joined.seat);
     return joined;
   }
   await ensureDaemon(home);
@@ -225,6 +237,8 @@ export async function joinRoom(
     token = null;
   }
   const kept = loadSeats(files(home).seats).find((s) => s.sessionId === session.id && s.roomId === roomId && s.relayUrl === relayUrl);
+  const requestPath = joinRequestPath(home, { relayUrl, roomId, sessionId: session.id });
+  const requestKey = readJson<string | null>(requestPath, null);
   // A named worker in a Claude Code or Codex session is called after it, so the room shows which agent it is.
   const harness = session.harness === "shell" && session.host ? session.host : session.harness;
   // An agent's own sign-in knows which agent it is (STATION_AGENT_NAME).
@@ -232,23 +246,51 @@ export async function joinRoom(
   const name = (options.name ?? kept?.name ?? `${who} · ${session.name || basename(session.cwd)}`).slice(0, 80);
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
+  const joinWith = async (bearer: string | null, resuming = false): Promise<JoinAnswer> => {
+    let asked = bearer !== null && bearer === requestKey;
+    try {
+      if (resuming) options.onAsked?.(CHECKING_REQUEST);
+      return await joinOrAsk(relayUrl, roomId, bearer, body, {
+        ...options,
+        onAsked: resuming ? undefined : options.onAsked,
+        onRequestKey(key) {
+          // Approval makes this key the seat's. Save it before waiting, in
+          // case this command ends before the seat is handed to the daemon.
+          writeJson(requestPath, key);
+          asked = true;
+        },
+      });
+    } catch (error) {
+      if (asked && error instanceof RelayError && [401, 403, 404, 410].includes(error.status)) remove(requestPath);
+      throw error;
+    }
+  };
+  // Try the saved request before sign-in: signing in first could knock again.
+  let bearer = kept?.roomToken ?? requestKey ?? token;
+  const resuming = !kept?.roomToken && requestKey !== null;
   let joined: JoinAnswer;
   try {
-    joined = await joinOrAsk(relayUrl, roomId, kept?.roomToken ?? token, body, options);
+    joined = await joinWith(bearer, resuming);
     if (kept?.roomToken) via = kept.via;
+    else if (resuming) via = "room";
   } catch (error) {
-    if (!kept?.roomToken || !(error instanceof RelayError) || ![401, 403, 404].includes(error.status)) throw error;
-    if (options.forget) await options.forget(session.id, roomId);
-    else {
-      await ensureDaemon(home);
-      const forgotten = await ask(files(home).socket, { op: "forget", sessionId: session.id, roomId });
-      if (!forgotten.ok) throw new Error(forgotten.error);
+    if (!(error instanceof RelayError)) throw error;
+    if (kept?.roomToken && [401, 403, 404].includes(error.status)) {
+      if (options.forget) await options.forget(session.id, roomId);
+      else {
+        await ensureDaemon(home);
+        const forgotten = await ask(files(home).socket, { op: "forget", sessionId: session.id, roomId });
+        if (!forgotten.ok) throw new Error(forgotten.error);
+      }
+    } else if (!resuming || ![401, 404, 410].includes(error.status)) {
+      throw error;
     }
-    joined = await joinOrAsk(relayUrl, roomId, token, body, options);
+    bearer = token;
+    joined = await joinWith(bearer);
   }
   const participantId = joined.participant.id;
   // From now on the seat calls with its own key, when the room gave one.
-  const seatToken = joined.key ?? token;
+  const seatToken = joined.key ?? bearer;
   if (via === "room" && !seatToken) throw new Error("The room gave this seat no key. Update the Station CLI and join again.");
   const seat: Seat = {
     harness: session.harness,

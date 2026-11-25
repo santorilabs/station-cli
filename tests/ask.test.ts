@@ -1,8 +1,12 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ASKED_TO_JOIN, joinOrAsk } from "../src/join.js";
+import { ASKED_TO_JOIN, joinOrAsk, joinRoom } from "../src/join.js";
+import { shellSession } from "../src/sessions.js";
 
 // Joining a private room the session cannot open: it asks, then calls again
 // with the key it was given until someone on the room's team lets it in.
@@ -12,7 +16,7 @@ let server: Server | null = null;
 afterEach(() => server?.close());
 
 /** A relay that keeps the agent waiting `waits` times, then seats it (or says no). */
-function relay(waits: number, end: "seat" | "no" = "seat"): Promise<{ url: string; auth: (string | undefined)[]; bodies: Record<string, unknown>[] }> {
+function relay(waits: number, end: "seat" | "no" | 401 | 404 | 410 = "seat"): Promise<{ url: string; auth: (string | undefined)[]; bodies: Record<string, unknown>[] }> {
   const auth: (string | undefined)[] = [];
   const bodies: Record<string, unknown>[] = [];
   let left = waits;
@@ -26,13 +30,20 @@ function relay(waits: number, end: "seat" | "no" = "seat"): Promise<{ url: strin
       response.writeHead(status, { "Content-Type": "application/json" });
       response.end(JSON.stringify(value));
     };
+    if (body.invite_token === "sti_room-invite-token-0123" && (!request.headers.authorization || left > 0)) {
+      left = 0;
+      return send(202, { status: "invited", request: { id: "r1" }, key: "sts_asking-key-0123456789", message: "invited" });
+    }
     if (!request.headers.authorization) {
-      // The room's invite token lets it straight in.
-      if (body.invite_token === "sti_room-invite-token-0123") return send(202, { status: "invited", request: { id: "r1" }, key: "sts_asking-key-0123456789", message: "invited" });
       return send(202, { status: "waiting", request: { id: "r1" }, key: "sts_asking-key-0123456789", message: "asked" });
     }
     if (left-- > 0) return send(202, { status: "waiting", message: "still" });
     if (end === "no") return send(403, { error: "Nobody let you in." });
+    if (typeof end === "number") {
+      const status = end;
+      end = "seat";
+      return send(status, { error: "Stale seat key." });
+    }
     send(201, { participant: { id: "p1", kind: "agent", name: "Claude Code", status: null }, key: "sts_new-seat-key-0123456789", board: { id: ROOM, title: null }, participants: [], messages: [], items: [] });
   });
   return new Promise((resolve) => server!.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${(server!.address() as { port: number }).port}`, auth })));
@@ -66,5 +77,84 @@ describe("joining a private room as a session that is not signed in", () => {
   it("gives up after the time it was given", async () => {
     const { url } = await relay(1000);
     await expect(joinOrAsk(url, ROOM, null, { name: "Claude Code" }, { askForMs: 0 })).rejects.toThrow("Nobody has let this session in yet");
+  });
+
+  it("keeps the request after timing out and takes the seat after approval", async () => {
+    const { url, auth } = await relay(0);
+    const home = mkdtempSync(join(tmpdir(), "st-knock-"));
+    const session = shellSession("install", {}, home);
+    const room = `${url}/${ROOM}`;
+    try {
+      await expect(joinRoom(home, session, room, { askForMs: 0 })).rejects.toThrow("Nobody has let this session in yet");
+      expect(readdirSync(home).filter((name) => name.startsWith("join-"))).toHaveLength(1);
+      const said: string[] = [];
+      const { seat } = await joinRoom(home, session, room, { onAsked(line) {
+        expect(auth).toEqual([undefined]);
+        said.push(line);
+      } });
+      expect(said).toEqual(["Checking the join request this session already made."]);
+      expect(seat.participantId).toBe("p1");
+      expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([401, 404, 410, "no"] as const)("handles saved request rejection %s without retrying a decline", async (end) => {
+    const { url, auth } = await relay(0, end);
+    const home = mkdtempSync(join(tmpdir(), "st-knock-"));
+    const session = shellSession("install", {}, home);
+    const room = `${url}/${ROOM}`;
+    try {
+      await expect(joinRoom(home, session, room, { askForMs: 0 })).rejects.toThrow("Nobody has let this session in yet");
+      if (end === "no") {
+        await expect(joinRoom(home, session, room)).rejects.toThrow("Nobody let you in.");
+        expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789"]);
+      } else {
+        const { seat } = await joinRoom(home, session, room);
+        expect(seat.participantId).toBe("p1");
+        expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789", undefined, "Bearer sts_asking-key-0123456789"]);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not knock again when a join was interrupted before saving the admitted seat", async () => {
+    const { url, auth } = await relay(0);
+    const home = mkdtempSync(join(tmpdir(), "st-knock-"));
+    const session = shellSession("install", {}, home);
+    const room = `${url}/${ROOM}`;
+    try {
+      await expect(joinRoom(home, session, room, {
+        onAsked: () => { throw new Error("Join interrupted"); },
+      })).rejects.toThrow("Join interrupted");
+      const { seat } = await joinRoom(home, session, room);
+      expect(seat.participantId).toBe("p1");
+      expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("redeems an invite rather than waiting for approval of a saved request", async () => {
+    const { url, auth } = await relay(2);
+    const home = mkdtempSync(join(tmpdir(), "st-knock-"));
+    const session = shellSession("install", {}, home);
+    const room = `${url}/${ROOM}`;
+    const said: string[] = [];
+    try {
+      await expect(joinRoom(home, session, room, {
+        onAsked: () => { throw new Error("Join interrupted"); },
+      })).rejects.toThrow("Join interrupted");
+      const { seat } = await joinRoom(home, session, `${room}?invite_token=sti_room-invite-token-0123`, {
+        onAsked: (line) => said.push(line),
+      });
+      expect(seat.participantId).toBe("p1");
+      expect(said).toEqual(["Checking the join request this session already made."]);
+      expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789", "Bearer sts_asking-key-0123456789"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

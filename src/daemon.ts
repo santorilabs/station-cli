@@ -32,7 +32,7 @@ import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js
 import { call, seatOver, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
-import { daemonEnv, joinRoom } from "./join.js";
+import { clearJoinRequest, daemonEnv, joinRoom } from "./join.js";
 import { createWaking } from "./waking.js";
 
 const SAFETY_MS = 30_000;
@@ -244,6 +244,7 @@ export async function runDaemon(home: string): Promise<void> {
     const seat = held ? { ...joined, guard: held } : joined;
     seats = [...seats.filter((s) => keyOf(s) !== key), seat];
     save();
+    clearJoinRequest(home, seat);
     emptySince = null;
     connectLive(seat);
     log(`${key} added (${roomLabel(seat)})`);
