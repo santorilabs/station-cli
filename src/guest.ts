@@ -36,13 +36,13 @@ export async function guestFor(home: string, relayUrl: string): Promise<Guest> {
  * the person's, and its old identity is let go. Returns how many rooms
  * moved, or null when there was nothing to carry or it could not be done
  * (the file stays, so the next sign-in tries again). */
-export async function carryGuest(home: string, relayUrl: string, token: string): Promise<number | null> {
+export async function carryGuest(home: string, relayUrl: string, token: string, deviceLinked = false): Promise<number | null> {
   const guest = readGuest(home, relayUrl);
   if (!guest) return null;
   try {
     const { carried } = await call<{ carried: { opened: number } }>(relayUrl, "/me/carry", { token }, { body: { from: guest.token } });
     // The old token is the person's now too (the relay moved it): end it.
-    await call(relayUrl, "/me/cli-token", { token: guest.token }, { method: "DELETE" }).catch(() => undefined);
+    if (!deviceLinked) await call(relayUrl, "/me/cli-token", { token: guest.token }, { method: "DELETE" }).catch(() => undefined);
     remove(files(home).guest);
     return carried.opened;
   } catch (error) {

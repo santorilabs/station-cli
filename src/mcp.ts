@@ -45,8 +45,8 @@ import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Creden
 import { ensureDaemon, inSession, takeSeat } from "./join.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
-import { authFor, keepAgentSeat, loadSeats, seatFor, type Seat } from "./seats.js";
-import { delivers, workerName, type AgentSession } from "./sessions.js";
+import { authFor, keepAgentSeat, loadSeats, seatDelivers, seatFor, type Seat } from "./seats.js";
+import { workerName, type AgentSession } from "./sessions.js";
 import { VERSION, selfCommand } from "./self.js";
 
 /** What the agent is told when Station gave no rules of its own: it could
@@ -263,7 +263,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         headers.Authorization = `Bearer ${auth.token}`;
         if (auth.participant) headers["X-Participant"] = auth.participant;
         headers["X-Station-After"] = String(seat.after);
-        if (!seat.left && delivers(seat.harness)) headers["X-Station-Delivered"] = "1";
+        if (!seat.left && seatDelivers(seat)) headers["X-Station-Delivered"] = "1";
         if (joined) headers["X-Station-Joined"] = "1";
       } else Object.assign(headers, asPerson(credentials, relayUrl));
       // Not signed in: a call that is not a seat's goes as this computer's

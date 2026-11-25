@@ -33,7 +33,7 @@ import { hostname } from "node:os";
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
 import { callingAgentName } from "./caller.js";
 import { carryGuest } from "./guest.js";
-import { call, siteOf } from "./relay.js";
+import { call, RelayError, siteOf } from "./relay.js";
 
 /** How long the helper listens for the website's answer. */
 export const LISTEN_MS = 10 * 60_000;
@@ -116,6 +116,7 @@ export interface PendingLogin {
   trading?: boolean;
   /** Set by the helper when the sign-in failed. */
   error?: string;
+  device?: { proof: string; expires_at: string };
 }
 
 export function readPending(home: string): PendingLogin | null {
@@ -214,6 +215,7 @@ function listen(state: string, waitMs: number, lasts: string, trade: (code: stri
 export async function runHelper(home: string, waitMs?: number): Promise<void> {
   const pending = readPending(home);
   if (!pending) return;
+  if (pending.device) return runDeviceHelper(home, pending);
   const remote = Boolean(pending.remote);
   const mine = () => readPending(home)?.verifier === pending.verifier;
   // Only while the file is still this sign-in's: a newer login replaces it.
@@ -267,6 +269,102 @@ export async function runHelper(home: string, waitMs?: number): Promise<void> {
   }
 }
 
+type DeviceToken = {
+  status?: "pending" | "declined";
+  token?: string;
+  secret?: string;
+  agent?: { name: string };
+  user_id: string;
+  name?: string;
+  allow_hooks?: boolean;
+};
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+type LoginReply = { id: string; pid: number; reply?: string };
+
+async function runDeviceHelper(home: string, pending: PendingLogin): Promise<void> {
+  const device = pending.device!;
+  const file = files(home);
+  const mine = () => readPending(home)?.verifier === pending.verifier;
+  const replyState = () => readJson<LoginReply | null>(file.loginReply, null);
+  const tracking = { id: pending.verifier, pid: process.pid };
+  const body = { proof: device.proof };
+  const deadline = Date.parse(device.expires_at);
+  if (!mine()) return;
+  writeJson(file.login, { ...readPending(home), pid: process.pid });
+  try {
+    while (mine() && Date.now() < deadline) {
+      const answer = await call<DeviceToken>(pending.relayUrl, "/api/device/token", null, { body }).catch((error: unknown) => {
+        if (error instanceof RelayError && (error.status === 0 || error.status >= 500)) return null;
+        throw error;
+      });
+      if (!mine()) return;
+      if (!answer || answer.status === "pending") {
+        await pause(1500);
+        continue;
+      }
+      if (answer.status === "declined") throw new Error("The person declined this sign-in. Run station login to ask again.");
+      if (pending.asAgent ? !answer.secret : !answer.token) throw new Error("Station did not return the approved sign-in. Run station login again.");
+      const credentials: Credentials = {
+        relayUrl: pending.relayUrl,
+        ...(pending.webUrl === DEFAULT_WEB ? {} : { webUrl: pending.webUrl }),
+        token: answer.token ?? "",
+        userId: answer.user_id,
+        name: answer.agent?.name ?? answer.name ?? "",
+        ...(answer.secret ? { agent: true, secret: answer.secret, allowHooks: answer.allow_hooks === true } : {}),
+      };
+      const claims = readPending(home)?.claims ?? [];
+      writeJson(file.credentials, credentials);
+      if (!claims.length) writeJson(file.loginReply, tracking);
+      remove(file.login);
+      if (answer.token) {
+        for (const claim of claims) await claimSeat(pending.relayUrl, claim, answer.token);
+        await carryGuest(home, pending.relayUrl, answer.token);
+      } else if (answer.secret) await carryGuest(home, pending.relayUrl, answer.secret, true);
+      if (claims.length) return;
+      try {
+        while (replyState()?.id === tracking.id && Date.now() < deadline) {
+          const result = await call<{ reply: string | null }>(pending.relayUrl, "/api/device/hello", null, { body }).catch((error: unknown) => {
+            if (error instanceof RelayError && (error.status === 0 || error.status >= 500)) return null;
+            throw error;
+          });
+          if (replyState()?.id !== tracking.id) return;
+          if (result?.reply) {
+            writeJson(file.loginReply, { ...tracking, reply: result.reply });
+            return;
+          }
+          await pause(1500);
+        }
+      } finally {
+        const last = replyState();
+        if (last?.id === tracking.id && !last.reply) remove(file.loginReply);
+      }
+      return;
+    }
+    if (mine()) throw new Error("This sign-in link expired. Run station login again.");
+  } catch (error) {
+    if (mine()) writeJson(file.login, { ...readPending(home), error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+export function takeDeviceReply(home: string, id?: string): string | null {
+  const path = files(home).loginReply;
+  const state = readJson<LoginReply | null>(path, null);
+  if (!state?.reply || (id && state.id !== id)) return null;
+  remove(path);
+  return state.reply;
+}
+
+export async function waitForDeviceReply(home: string, id: string, deadline: number): Promise<string | null> {
+  for (;;) {
+    const state = readJson<LoginReply | null>(files(home).loginReply, null);
+    if (state?.id !== id) return null;
+    if (state.reply) return takeDeviceReply(home, id);
+    if (!alive(state.pid) || Date.now() >= deadline) return null;
+    await pause(250);
+  }
+}
+
 /** Makes a seat this computer took with no sign-in the signed-in person's:
  * the seat asks for its claim link and the person's new token answers it.
  * One that cannot be claimed (let go, or a private room the person cannot
@@ -301,7 +399,7 @@ export async function startLogin(
   const before = readPending(home);
   if (before?.pid && before.pid !== process.pid && alive(before.pid)) process.kill(before.pid, "SIGTERM");
   // Seats an earlier link was to make the person's stay on the new one.
-  if (before?.relayUrl === relayUrl) claims = [...(before.claims ?? []).filter((one) => !claims.some((it) => it.key === one.key)), ...claims];
+  if (!asAgent && before?.relayUrl === relayUrl) claims = [...(before.claims ?? []).filter((one) => !claims.some((it) => it.key === one.key)), ...claims];
   const pending: PendingLogin = {
     relayUrl,
     webUrl: site,
@@ -315,17 +413,18 @@ export async function startLogin(
     ...(asAgent ? { asAgent } : {}),
     ...(claims.length ? { claims } : {}),
   };
+  const device = await call<{ code: string; proof: string; expires_at: string }>(relayUrl, "/api/device/start", null, {
+    body: { label: pending.label, agent: asAgent },
+  });
+  const link = new URL("/cli/login", site);
+  link.searchParams.set("code", device.code);
+  if (signUp) link.searchParams.set("signup", "1");
+  remove(files(home).loginReply);
+  pending.device = { proof: device.proof, expires_at: device.expires_at };
+  pending.url = link.toString();
   writeJson(files(home).login, pending);
   launch(home);
-  // Up to 20 seconds: a new container's first run takes more than 5 to start the helper.
-  for (let i = 0; i < 400; i++) {
-    const now = readPending(home);
-    if (now?.verifier !== pending.verifier) break;
-    if (now.url) return now as PendingLogin & { url: string };
-    if (now.error) throw new Error(now.error);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`Could not start the sign-in. See ${files(home).log}.`);
+  return { ...pending, url: pending.url };
 }
 
 function spawnHelper(home: string): void {
@@ -356,7 +455,7 @@ export async function finishLogin(home: string, waitMs: number, waitForCode = tr
       // The helper's own words are a whole sentence already.
       throw new Error(pending.error);
     }
-    if (!alive(pending.pid)) {
+    if (!alive(pending.pid) && (pending.pid || !pending.device || Date.now() - pending.startedAt >= 20_000)) {
       // The helper is gone without a word: the login is over.
       if (readPending(home)?.verifier === pending.verifier) remove(files(home).login);
       continue;
@@ -416,6 +515,7 @@ export function waitingForCode(home: string): boolean {
 export function cancelLogin(home: string): void {
   const pending = readPending(home);
   remove(files(home).login);
+  remove(files(home).loginReply);
   if (pending?.pid && pending.pid !== process.pid && alive(pending.pid)) process.kill(pending.pid, "SIGTERM");
 }
 
@@ -424,7 +524,7 @@ export function cancelLogin(home: string): void {
 export function addClaim(home: string, relayUrl: string, claim: { roomId: string; key: string }): string | null {
   const pending = readPending(home);
   const url = waitingAt(home);
-  if (!pending || !url || pending.relayUrl !== relayUrl) return null;
+  if (!pending || !url || pending.relayUrl !== relayUrl || pending.asAgent) return null;
   const claims = [...(pending.claims ?? []).filter((one) => one.key !== claim.key), claim];
   writeJson(files(home).login, { ...pending, claims });
   return url;
@@ -433,5 +533,5 @@ export function addClaim(home: string, relayUrl: string, claim: { roomId: string
 /** The link of a login still waiting for the person, if there is one. */
 export function waitingAt(home: string): string | null {
   const pending = readPending(home);
-  return pending && !pending.error && alive(pending.pid) && pending.url ? pending.url : null;
+  return pending && !pending.error && (alive(pending.pid) || (!pending.pid && pending.device && Date.now() - pending.startedAt < 20_000)) && pending.url ? pending.url : null;
 }

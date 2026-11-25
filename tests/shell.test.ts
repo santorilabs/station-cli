@@ -200,12 +200,13 @@ describe("a seat the room records nobody for", () => {
     expect(asked).toHaveLength(1);
   });
 
-  it("gives the remote claim link's lifetime and explains how to return the code", async () => {
-    const start = (async () => ({ url: "https://station.site/cli/login?challenge=c" })) as never;
+  it("gives the same approval instructions for a remote claim link", async () => {
+    const start = (async () => ({ url: "https://station.site/cli/login?code=12345-ABCDE" })) as never;
     const mine = { ...seat(), via: "room" as const, roomToken: "sts_seat-key" };
     const lines = await ownerLines("/tmp/home", mine, room(null), "station", "https://station.site", start, true);
-    expect(lines.join("\n")).toContain("The link works for a day.");
-    expect(lines.join("\n")).toContain("station login --code=<the code>");
+    expect(lines.join("\n")).toContain("The link works for ten minutes.");
+    expect(lines.join("\n")).toContain("clicking Approve");
+    expect(lines.join("\n")).not.toContain("--code=");
   });
 
   it("points at station claim when the sign-in cannot start", async () => {

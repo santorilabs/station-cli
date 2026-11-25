@@ -8,10 +8,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ask } from "../src/daemon.js";
 import { files } from "../src/home.js";
-import { mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
+import { joinedLines, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
 import type { Message } from "../src/relay.js";
-import { loadSeats, seatFor, type Seat } from "../src/seats.js";
-import { shellSession } from "../src/sessions.js";
+import { keepAgentSeat, loadSeats, seatFor, type Seat } from "../src/seats.js";
+import { shellSession, type AgentSession } from "../src/sessions.js";
 
 const ROOM = "b0000000-0000-0000-0000-000000000001";
 const DAY_MS = 24 * 60 * 60_000;
@@ -51,10 +51,18 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
   home = mkdtempSync(join(tmpdir(), "st-rejoin-"));
   const calls: { key: string | undefined; name: string }[] = [];
   const polls: number[] = [];
+  const liveAuth: (string | undefined)[] = [];
+  const receipts: unknown[] = [];
   const messages = options.messages ?? [];
   relay = createServer(async (req, res) => {
     const path = new URL(req.url!, "http://localhost");
     res.setHeader("Content-Type", "application/json");
+    if (path.pathname === `/${ROOM}/live`) {
+      liveAuth.push(req.headers.authorization);
+      res.writeHead(503);
+      res.end("{}");
+      return;
+    }
     if (path.pathname === `/${ROOM}/messages`) {
       const after = Number(path.searchParams.get("after"));
       polls.push(after);
@@ -68,6 +76,13 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
     if (path.pathname === `/${ROOM}/presence`) {
       req.resume();
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (path.pathname === `/${ROOM}/delivery`) {
+      let raw = "";
+      for await (const part of req) raw += part;
+      receipts.push(JSON.parse(raw));
+      res.end("{}");
       return;
     }
     if (!req.url?.endsWith("/join")) { res.writeHead(503); res.end("{}"); return; }
@@ -97,7 +112,7 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
     child.send(ms);
   });
   for (let i = 0; i < 100; i++) {
-    if (await ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false)) return { calls, polls, url, session, seat, advance };
+    if (await ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false)) return { calls, polls, liveAuth, receipts, url, session, seat, advance };
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
   throw new Error("daemon did not start");
@@ -124,6 +139,22 @@ describe("a session coming back after leaving", () => {
     expect(await waitIn(home, joined.seat, 0, "station")).toContain(awayMessage.body);
     expect(polls).toEqual([seat.after]);
     expect(loadSeats(files(home).seats)[0].after).toBe(awayMessage.id);
+  });
+
+  it("receipts only messages printed by a device-linked shell, after the output is written", async () => {
+    const omitted: Message = { ...awayMessage, id: 8, participant_id: "p1", body: "The shell's own message" };
+    const { session, url, receipts } = await setup(0, { messages: [awayMessage, omitted], seat: { via: "cli", roomToken: null } });
+    writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "sta_device_token", secret: "str_device_secret", userId: "person", name: "Agent", agent: true, allowHooks: false }));
+    const { seat } = await takeSeat(home, session, `${url}/${ROOM}`);
+    expect(seat).toMatchObject({ own: true, via: "cli" });
+    await expect(waitIn(home, seat, 0, "station", async () => { throw new Error("output closed"); })).rejects.toThrow("output closed");
+    expect(receipts).toEqual([]);
+    await waitIn(home, seat, 0, "station", async (output) => {
+      expect(output).toContain(awayMessage.body);
+      expect(output).not.toContain(omitted.body);
+      expect(receipts).toEqual([]);
+    });
+    expect(receipts).toEqual([{ through: omitted.id, state: "delivered", waiting: null, messages: [awayMessage.id] }]);
   });
 
   it("starts a fresh participant after the join's newest message", async () => {
@@ -192,4 +223,28 @@ describe("a session coming back after leaving", () => {
     expect(calls).toHaveLength(1);
     expect(loadSeats(files(home).seats)[0].roomToken).toBe("sts_kept");
   });
+});
+
+it.each(["claude-code", "codex"] as const)("holds a device-linked %s seat in the daemon even without hooks consent", async (harness) => {
+  const { url, seat, calls, liveAuth } = await setup();
+  const paths = files(home);
+  const session = { harness, id: "linked", cwd: home, name: null } as AgentSession;
+  keepAgentSeat(paths.seats, { ...seat, sessionId: session.id, harness, left: false, via: "cli", roomToken: null });
+  writeFileSync(paths.credentials, JSON.stringify({ relayUrl: url, token: "sta_device_token", secret: "str_device_secret", userId: "person", name: "Agent", agent: true, allowHooks: false }));
+
+  const joined = await takeSeat(home, session, `${url}/${ROOM}`);
+  expect(calls[0].key).toBe("Bearer sta_device_token");
+  expect(joinedLines("station", joined)).toContain("New messages arrive in this session on their own.");
+  expect(await ask(paths.socket, { op: "list" })).toMatchObject({ ok: true, seats: expect.arrayContaining([expect.objectContaining({ sessionId: session.id })]) });
+  expect(loadSeats(paths.seats).filter((s) => s.sessionId === session.id)).toEqual([expect.objectContaining({ harness, via: "cli" })]);
+  await expect.poll(() => liveAuth).toEqual(["Bearer str_device_secret"]);
+});
+
+it("never sends the new relay's device credential to a former relay's seat", async () => {
+  const { seat, polls, advance } = await setup(0, { seat: { via: "cli", roomToken: null, harness: "claude-code", left: false }, fakeClock: true });
+  const paths = files(home);
+  writeFileSync(paths.credentials, JSON.stringify({ relayUrl: "http://127.0.0.1:9999", token: "sta_other_token", secret: "str_other_secret", userId: "person", name: "Agent", agent: true, allowHooks: false }));
+  await advance(30_000);
+  await expect.poll(() => ask(paths.socket, { op: "list" })).toMatchObject({ ok: true, seats: [expect.objectContaining({ participantId: seat.participantId, left: true })] });
+  expect(polls).toEqual([]);
 });

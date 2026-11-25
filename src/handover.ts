@@ -38,6 +38,7 @@ export interface HandOver {
   text: string | null;
   /** Messages and events the text hands over (the note does not count). */
   handed: number;
+  messages: number[];
   /** The newest chat message in the text, so each delivery has its own id. */
   lastId: number;
   guard: GuardState;
@@ -115,6 +116,7 @@ export async function handOver(
   return {
     text: parts.length ? parts.join("\n\n") : null,
     handed: news.length + admitted.length + decisions.length + asked.length,
+    messages: admitted.map((message) => message.id),
     lastId: admitted.at(-1)?.id ?? 0,
     guard: sifted.guard,
     through: throughOf(sifted.guard, batch.next_after),

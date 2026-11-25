@@ -2,9 +2,9 @@
 // ~/.station/seats.json and is its only writer; commands read it to find
 // the calling session's seat.
 import { readJson, writeJson, type Credentials } from "./home.js";
-import type { Auth } from "./relay.js";
+import { RelayError, type Auth } from "./relay.js";
 import type { GuardState } from "./guard.js";
-import type { Harness } from "./sessions.js";
+import { delivers, type Harness } from "./sessions.js";
 import { Usage } from "./usage.js";
 
 export interface Seat {
@@ -54,6 +54,17 @@ export function loadSeats(path: string): Seat[] {
  * not hold them; the agent reads its rooms with wait. */
 export const agentSeatsFile = (seatsPath: string) => seatsPath.replace(/seats\.json$/, "agent-seats.json");
 
+export function seatDelivers(seat: Seat): boolean {
+  return !seat.own && delivers(seat.harness);
+}
+
+export function forgetAgentSeat(seatsPath: string, seat: Seat): void {
+  const path = agentSeatsFile(seatsPath);
+  const seats = readJson<Seat[]>(path, []);
+  const kept = seats.filter((one) => !(one.sessionId === seat.sessionId && one.roomId === seat.roomId && one.relayUrl === seat.relayUrl));
+  if (kept.length !== seats.length) writeJson(path, kept);
+}
+
 export function keepAgentSeat(seatsPath: string, seat: Seat): void {
   const path = agentSeatsFile(seatsPath);
   const kept = readJson<Seat[]>(path, []).filter((one) => !(one.sessionId === seat.sessionId && one.roomId === seat.roomId));
@@ -61,8 +72,8 @@ export function keepAgentSeat(seatsPath: string, seat: Seat): void {
 }
 
 export function authFor(seat: Seat, credentials: Credentials | null): Auth {
-  const token = seat.via === "room" ? seat.roomToken : credentials?.token;
-  if (!token) throw new Error("This computer is not signed in any more. Run station login, then station join again.");
+  const token = seat.via === "room" ? seat.roomToken : credentials?.relayUrl === seat.relayUrl ? credentials.token : null;
+  if (!token) throw new RelayError(401, "This computer is not signed in to this room's relay. Run station login, then station join again.");
   return { token, participant: seat.participantId };
 }
 

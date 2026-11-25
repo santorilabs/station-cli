@@ -30,6 +30,7 @@ export const files = (home: string) => ({
   mcpTools: join(home, "tools-mcp.json"),
   /** A `station login` under way (login.ts). */
   login: join(home, "login.json"),
+  loginReply: join(home, "login-reply.json"),
   /** This computer's own identity while it has no sign-in (guest.ts). */
   guest: join(home, "guest.json"),
   /** This install's own id (installId). */
@@ -99,6 +100,7 @@ export interface Credentials {
   /** `station login --agent`: the agent's own secret, which the CLI trades
    * for its sign-in as STATION_INSTALL_SECRET would be (agentToken.ts). */
   secret?: string;
+  allowHooks?: boolean;
 }
 
 const OLD_WEB = "https://stationsite.netlify.app";
@@ -108,7 +110,8 @@ export function readCredentials(home: string, env: NodeJS.ProcessEnv = process.e
   // signs in as itself (agentToken.ts), never with the person's token.
   if (env.STATION_AGENT_TOKEN) {
     const saved = readJson<Credentials | null>(files(home).credentials, null);
-    return { relayUrl: (env.STATION_RELAY_URL || saved?.relayUrl || DEFAULT_RELAY).replace(/\/$/, ""), token: env.STATION_AGENT_TOKEN, userId: "", name: env.STATION_AGENT_NAME ?? "", agent: true };
+    const allowHooks = saved?.secret && saved.secret === env.STATION_INSTALL_SECRET ? saved.allowHooks : undefined;
+    return { relayUrl: (env.STATION_RELAY_URL || saved?.relayUrl || DEFAULT_RELAY).replace(/\/$/, ""), token: env.STATION_AGENT_TOKEN, userId: "", name: env.STATION_AGENT_NAME ?? "", agent: true, ...(allowHooks !== undefined ? { allowHooks } : {}) };
   }
   const credentials = readJson<Credentials | null>(files(home).credentials, null);
   if (credentials?.webUrl === OLD_WEB) delete credentials.webUrl;

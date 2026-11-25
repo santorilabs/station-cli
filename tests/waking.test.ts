@@ -326,6 +326,25 @@ describe("one start per ask", () => {
 describe("the agent's last chat", () => {
   const credentials = { relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" };
 
+  it("does not put a strict seat wake into a different open chat", async () => {
+    const asked = seat({ cwd: work });
+    const other = seat({ participantId: "seat-other", sessionId: "thread-other", cwd: work, left: false, joinedAt: "2026-11-22T00:00:00Z" });
+    const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+    const start = vi.fn();
+    let opened = false;
+    const { made } = waking([asked, other], { deliver, start, isOpen: (chat) => chat === other || opened });
+    const targeted = wake({ seat: asked.participantId, seat_only: true });
+    await made.handle(credentials, targeted);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(outcomes()).toEqual([["failed", "the addressed window is not open on this computer"]]);
+    opened = true;
+    await made.handle(credentials, targeted);
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledWith("codex", asked.sessionId, expect.any(String), expect.any(String));
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("gets the ask from any room when its window is open, and nothing is started", async () => {
     const chat = seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-other", left: false, cwd: work, joinedAt: "2026-11-21T05:00:00Z" });
     const start = vi.fn();

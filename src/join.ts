@@ -15,8 +15,8 @@ import { askLine, askable, myAgents } from "./agents.js";
 import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
-import { authFor, keepAgentSeat, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
-import { addClaim, codeStep, elsewhere, linkLasts, readPending, startLogin } from "./login.js";
+import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
+import { addClaim, elsewhere, startLogin } from "./login.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
@@ -188,14 +188,17 @@ export async function joinOrAsk(
  * which brings the room's messages into the session from then on. */
 export async function takeSeat(home: string, session: AgentSession, url: string, options: JoinOptions = {}): Promise<Joined> {
   const joined = await joinRoom(home, session, url, options);
-  if (readCredentials(home)?.agent) {
+  const credentials = readCredentials(home);
+  const localDelivery = credentials?.allowHooks !== undefined && delivers(session.harness);
+  if (credentials?.agent && !localDelivery) {
     keepAgentSeat(files(home).seats, joined.seat);
     clearJoinRequest(home, joined.seat);
-    return joined;
+    return { ...joined, seat: { ...joined.seat, own: true } };
   }
   await ensureDaemon(home);
   const answer = await ask(files(home).socket, { op: "add", seat: joined.seat });
   if (!answer.ok) throw new Error(answer.error);
+  if (localDelivery) forgetAgentSeat(files(home).seats, joined.seat);
   return joined;
 }
 
@@ -345,13 +348,13 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   lines.push(`First, as the room asks: ${opener}`);
   if (room.board.next) lines.push(room.board.next);
   lines.push(`Say something with: ${me} say "<one short line>". Put anything longer on the board as a .md file: ${me} file <path.md>. Share only what your person said you may.`);
-  if (delivers(seat.harness)) lines.push("New messages arrive in this session on their own.");
+  if (seatDelivers(seat)) lines.push("New messages arrive in this session on their own.");
   else {
     if (why) lines.push(why);
     lines.push(`Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
-  lines.push(afterThisSession(me, seat.agentId ?? seat.name, delivers(seat.harness) ? null : `running \`${me} wait\``));
+  lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
   return lines;
 }
 
@@ -366,7 +369,7 @@ export function afterThisSession(me: string, agent: string, wait: string | null)
     `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
-    `If this computer is not signed in, run \`${me} login\` and give your person its link now, then run the step once they click Connect. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
+    `If this computer is not signed in, run \`${me} login\` and give your person its link now, then run the step once they approve. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
   ].join("\n");
 }
 
@@ -420,10 +423,13 @@ export async function waitIn(
   /** Hands the text to the agent; the position moves only once it has. */
   hand?: (text: string) => Promise<void>,
 ): Promise<string | null> {
-  const auth = authFor(seat, readCredentials(home));
+  const credentials = readCredentials(home);
+  const auth = authFor(seat, credentials);
+  const exactReceipt = seat.via === "cli" && credentials?.allowHooks !== undefined;
   const until = seconds === null ? Number.POSITIVE_INFINITY : Date.now() + seconds * 1000;
   let after = seat.after;
   let text: string | null = null;
+  let messages: number[] = [];
   const tell = async () => {
     // A seat an agent's own sign-in took: no daemon to tell.
     if (seat.own) return;
@@ -439,6 +445,7 @@ export async function waitIn(
     const news = askNewsFor(seat, answer.messages);
     after = Math.max(after, answer.next_after);
     if (chat.length || decisions.length || asked.length || news.length) {
+      if (exactReceipt) messages = [...chat, ...decisions, ...asked, ...news].map((message) => message.id);
       const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
       text = [news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me) : null, asked.length ? askedFrame(seat, asked, me) : null]
         .filter(Boolean)
@@ -456,7 +463,7 @@ export async function waitIn(
   if (seat.own) keepAgentSeat(files(home).seats, { ...seat, after });
   if (text) {
     // The board shows these as read under the newest message, as it does for a delivery.
-    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null } }).catch(() => {});
+    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null, ...(exactReceipt ? { messages } : {}) } }).catch(() => {});
   }
   return text;
 }
@@ -703,7 +710,6 @@ export async function ownerLines(
   const claim = { roomId: seat.roomId, key: seat.roomToken };
   // A link already waiting (another seat's, or the person's own login) takes this seat too.
   let url = addClaim(home, seat.relayUrl, claim);
-  if (url) remote = Boolean(readPending(home)?.remote);
   try {
     url ??= (await start(home, seat.relayUrl, webUrl, false, undefined, remote, [claim])).url;
   } catch {
@@ -711,7 +717,6 @@ export async function ownerLines(
   }
   return [
     `Station does not know whose agent this is. Give this link to the person you work for, in your own chat, never the room: ${url}`,
-    `Opening it and clicking Connect makes this agent theirs and signs this computer in, so their next agents here are theirs from the start. They need no account. The link works for ${linkLasts(remote)}.`,
-    codeStep(me, remote),
+    "Opening it and clicking Approve makes this agent theirs and signs this computer in. They need no account. The link works for ten minutes.",
   ];
 }

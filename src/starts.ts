@@ -35,6 +35,7 @@ export interface Wake {
   /** The session of the agent it is for, when one is: the seat it was sent
    * to, or the one that began its thread. Its window gets it while open. */
   seat?: string | null;
+  seat_only?: true;
   from: string;
   text: string;
 }

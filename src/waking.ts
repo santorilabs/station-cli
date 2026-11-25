@@ -232,7 +232,7 @@ export function createWaking(deps: WakingDeps) {
     // The session it is for (sent to it, or the one that began the thread), while its window is open;
     // else the agent's last chat here: its newest Claude Code or Codex window, in any room.
     const asked = wake.seat ? deps.seats().find((seat) => seat.participantId === wake.seat && seat.agentId === wake.agent.id) : undefined;
-    const last = asked && isOpen(asked) ? asked : lastChat(deps.seats(), wake.agent.id);
+    const last = wake.seat_only ? asked ?? null : (asked && isOpen(asked) ? asked : lastChat(deps.seats(), wake.agent.id));
     const key = `${wake.agent.id}:${last ? last.sessionId : wake.room}`;
     // One run per ask, however often it is handed out.
     const ask = `${wake.agent.id}:${wake.room}:${wake.message}`;
@@ -241,6 +241,10 @@ export function createWaking(deps: WakingDeps) {
     try {
       // Its window is open: the ask goes into that chat, once it can take a turn.
       if (last && isOpen(last) && (await intoWindow(credentials, wake, last))) return;
+      if (wake.seat_only) {
+        await answer(credentials, wake, "failed", "the addressed window is not open on this computer");
+        return;
+      }
       // Someone else's ask: Station starts the agent only for its own person.
       if (wake.may_start === false) {
         await answer(credentials, wake, "failed", `Station starts ${wake.agent.name} only for messages from its own person or their agents, and no window of it is open here`);
@@ -285,8 +289,8 @@ export function createWaking(deps: WakingDeps) {
     /** One read of the relay's wakes. */
     async once(waitSeconds = 25): Promise<WakeAnswer | null> {
       const credentials = readCredentials(home);
-      if (!credentials) return null;
-      const got = await call<WakeAnswer>(credentials.relayUrl, `/cli/wakes?wait=${waitSeconds}`, { token: credentials.token });
+      if (!credentials || credentials.agent) return null;
+      const got = await call<WakeAnswer>(credentials.relayUrl, `/cli/wakes?wait=${waitSeconds}&seat_only=1`, { token: credentials.token });
       installsOn = got.installs.some((install) => install.on);
       for (const wake of got.wakes) {
         log(`wake for ${wake.agent.name} in room ${wake.room}, message ${wake.message}`);

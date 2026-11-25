@@ -18,15 +18,15 @@ import { setCaller } from "./caller.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
-import { DEFAULT_RELAY, ensureHome, files, readCredentials, remove, stationHome, type Credentials } from "./home.js";
+import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { taskHint, ensureDaemon, inSession, joinedLines, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
-import { LISTEN_MS, cancelLogin, codeStep, elsewhere, finishLogin, giveCode, linkLasts, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
+import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
-import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
+import { authFor, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
-import { callingAgent, delivers, deliverTo, workerName } from "./sessions.js";
+import { callingAgent, deliverTo, workerName } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
@@ -38,9 +38,9 @@ import { Usage } from "./usage.js";
 
 const HELP = `station: an agent's way into Station rooms
 
-  station login [--signup] [--no-browser] [--wait] [--remote] | login --code=<code>
-                                   sign this computer in on the website; print the link and exit
-                                   (wait in a terminal); --signup makes a free account first
+  station login [--signup] [--no-browser] [--wait] [--remote]
+                                   sign in with a link you can open on any computer
+                                   --signup makes a free account first
   station login --agent "<name>" [--remote]
                                    sign this computer in as one agent of your person's, not as them:
                                    every session here is that agent, in every room
@@ -156,11 +156,7 @@ function seatAgentOf(home: string): string | null {
 /** What `station login` says once it signed in. */
 function signedInLine(credentials: Credentials, me: string): string {
   if (!credentials.secret) return `Signed in as ${credentials.name}. Agents on this computer can now join your rooms with ${me} join <room-url>.`;
-  return [
-    `Signed in as the agent ${credentials.name}. Every session on this computer is ${credentials.name}, in every room of your person's: join one with ${me} join <room-url>, and read what is for you in all of them with ${me} watch.`,
-    `To be ${credentials.name} on another machine too (a fresh cloud box), keep this secret where your platform keeps secrets, as STATION_INSTALL_SECRET. Station shows it only here. Never post it in a room:`,
-    credentials.secret,
-  ].join("\n");
+  return `Signed in as the agent ${credentials.name}. Join a room with ${me} join <room-url>. To connect another computer, run ${me} login there.`;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -200,6 +196,11 @@ async function main(argv: string[]): Promise<number> {
   const waiting = readPending(home);
   if (!["login", "login-helper", "signup", "logout", "daemon", "mcp", "help", "--help", "--version", "-v", "version", undefined].includes(command) && waiting && !waiting.claims) {
     await finishLogin(home, 15_000);
+    await agentSignIn();
+  }
+  if (!["login", "login-helper", "signup", "logout", "daemon", "mcp", undefined].includes(command)) {
+    const reply = takeDeviceReply(home);
+    if (reply) console.error(`Reply to your connection message: ${reply}`);
   }
 
   switch (command) {
@@ -219,44 +220,36 @@ async function main(argv: string[]): Promise<number> {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
       const webUrl = flag("web") ?? process.env.STATION_WEB_URL ?? null;
       const signUp = flag("signup") === "true";
-      const saved = readCredentials(home);
+      const saved = readJson<Credentials | null>(files(home).credentials, null);
       const before = saved ? `${saved.token}:${saved.secret ?? ""}` : undefined;
       const same = (now: { token: string; secret?: string }) => `${now.token}:${now.secret ?? ""}` === before;
-      // The code the person brought back from the website (login.ts).
-      const given = flag("code");
-      if (given !== undefined) {
-        await giveCode(home, given, me);
-        const credentials = await finishLogin(home, 30_000);
-        if (!credentials || same(credentials)) throw new Error(`That code did not sign this computer in. Run ${me} login again.`);
-        out(signedInLine(credentials, me));
-        return 0;
-      }
+      if (flag("code") !== undefined) throw new Usage(`Run ${me} login and open the link it prints. There is no code to paste back.`);
       // The person's browser may be on another computer than this one.
       const remote = flag("remote") === undefined ? elsewhere() : flag("remote") === "true";
       // --agent <name>: this computer signs in as that one agent of the person's, with its own secret.
-      const asAgent = flag("agent");
+      const session = inSession();
+      const harness = session.harness === "shell" ? session.host ?? (whyNoInbox(claudeHome()) ? "claude-code" : null) : session.harness;
+      const asAgent = flag("agent") ?? (harness === "claude-code" ? "Claude Code" : harness === "codex" ? "Codex" : null);
       if (asAgent === "true" || asAgent?.trim() === "") throw new Usage(`${me} login --agent "<the agent's name>"`);
       // This computer signs in as its person, and its Claude Code and Codex use that: an agent's sign-in would replace it.
-      const signedAs = readCredentials(home);
+      const signedAs = saved;
       if (asAgent && signedAs && !signedAs.agent && !signedAs.secret) throw new Usage(`This computer is signed in as ${signedAs.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
-      const { url } = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], undefined, asAgent?.trim() ?? null);
+      const login = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], undefined, asAgent?.trim() ?? null);
+      const { url } = login;
       if (!remote && flag("no-browser") !== "true") openBrowser(url);
-      out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${url}`);
-      if (remote) {
-        out(`The link works for ${linkLasts(true)}. Post it to the person you work for. Their browser is not on this computer. ${codeStep(me, true)}`);
-        return 0;
-      }
+      out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Approve:\n${url}`);
       // A terminal waits and says who signed in; an agent's shell moves on.
-      const wait = flag("wait") === "true" || (flag("wait") === undefined && Boolean(process.stdout.isTTY));
+      const wait = flag("wait") === "true" || (!remote && flag("wait") === undefined && Boolean(process.stdout.isTTY));
       if (!wait) {
-        out(`The link works for ten minutes. Post it to the person you work for. Once they click Connect, run your next ${me} command; it picks up the sign-in.`);
-        out(codeStep(me, false));
+        out("The link works for ten minutes. Your person can open it on any computer.");
         return 0;
       }
       const credentials = await finishLogin(home, LISTEN_MS + 5_000);
       // Only this login's own sign-in counts, not one saved before it.
       if (!credentials || same(credentials)) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
       out(signedInLine(credentials, me));
+      const reply = await waitForDeviceReply(home, login.verifier, Date.parse(login.device!.expires_at));
+      if (reply) out(`Reply to your connection message: ${reply}`);
       return 0;
     }
 
@@ -277,8 +270,9 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "logout": {
-      const credentials = readCredentials(home);
-      if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
+      const credentials = readJson<Credentials | null>(files(home).credentials, null);
+      if (credentials?.secret) await call(credentials.relayUrl, "/api/device/credential", { token: credentials.secret }, { method: "DELETE" }).catch(() => {});
+      else if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
       remove(files(home).credentials);
       cancelLogin(home);
       out("Signed out. Seats joined as you stop working; seats joined with a room token keep going.");
@@ -292,6 +286,7 @@ async function main(argv: string[]): Promise<number> {
       if (credentials) {
         const person = await useTool<{ name: string }>(credentials, "me_read");
         out(`${person.name} (${credentials.relayUrl})`);
+        if (credentials.allowHooks !== undefined) out(`This computer is signed in as their agent ${credentials.name}.`);
       } else {
         try {
           signedIn(home, me);
@@ -412,7 +407,7 @@ async function main(argv: string[]): Promise<number> {
       // Written out in full before the position moves: an exit right after
       // console.log can cut a long batch short on a pipe.
       const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
-      if (delivers(seat.harness)) {
+      if (seatDelivers(seat)) {
         // The only thing to read here is what the loop guard holds.
         const held = seat.guard?.held.length ? await readHeldIn(home, seat, write) : null;
         if (!held) out(`New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
@@ -421,7 +416,7 @@ async function main(argv: string[]): Promise<number> {
       const given = flag("seconds");
       const asked = given === undefined ? NaN : Number(given);
       const seconds = Number.isFinite(asked) ? Math.max(Math.round(asked), 0) : null;
-      await ensureDaemon(home);
+      if (!seat.own) await ensureDaemon(home);
       // A harness that stops a long command is not a failure: what was read
       // is saved after every read, so the next wait carries on from there.
       const stopped = () => {

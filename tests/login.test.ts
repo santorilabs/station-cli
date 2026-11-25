@@ -1,4 +1,5 @@
 import { mkdtempSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,13 +8,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { agentSignIn } from "../src/agentToken.js";
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, linkLasts, listenFor, loginLabel, readPending, runHelper, startLogin, waitingAt, waitingForCode } from "../src/login.js";
+import { MAX_TRIES, addClaim, cancelLogin, codeIn, codeStep, elsewhere, finishLogin, giveCode, linkLasts, listenFor, loginLabel, newVerifier, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitingForCode, type PendingLogin } from "../src/login.js";
+import { siteOf } from "../src/relay.js";
 import { signedIn } from "../src/rooms.js";
 
 let relay: Server;
 let relayUrl = "";
 let tokenGate: Promise<void> | undefined;
 const seen: { path: string; auth: string | null; body: string }[] = [];
+const deviceProof = "test-device-proof";
+function reply(response: import("node:http").ServerResponse, status: number, body: unknown) {
+  return response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+}
 
 beforeAll(async () => {
   // Refuses a code that starts with "bad", as the relay refuses one it never made.
@@ -21,6 +27,10 @@ beforeAll(async () => {
     let body = "";
     for await (const chunk of request) body += chunk;
     seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body });
+    if (request.url === "/api/device/start") return reply(response, 201, { code: "12345-ABCDE", proof: deviceProof, expires_at: new Date(Date.now() + 60_000).toISOString() });
+    if (request.url === "/api/device/token") return reply(response, 201, { secret: "str_grok-secret-0123456789abcdef", agent: { name: "Grok Bot" }, user_id: "u1", allow_hooks: true });
+    if (request.url === "/api/device/hello") return reply(response, 200, { reply: "I can reach you" });
+    if (request.url === "/me/carry") return reply(response, 200, { carried: { opened: 1 } });
     if (request.url === "/cli/token") await tokenGate;
     if (request.url === "/.well-known/mcp.json") return response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site: "http://web.sandbox" }));
     const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
@@ -44,21 +54,20 @@ const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
 /** Starts a login with the helper in this process, the way `station login`
  * starts it in its own. */
 async function start(dir: string, webUrl: string, signUp = false, remote = false, claims: { roomId: string; key: string }[] = [], agent: string | null = null, asAgent: string | null = null) {
-  let helper: Promise<void> = Promise.resolve();
-  const started = await startLogin(
-    dir,
-    relayUrl,
-    webUrl,
-    signUp,
-    (h) => {
-      helper = runHelper(h, 5_000);
-    },
-    remote,
-    claims,
-    agent,
-    asAgent,
-  );
-  return { started, helper: () => helper };
+  const before = readPending(dir);
+  const pending: PendingLogin = {
+    relayUrl, webUrl, signUp, remote, verifier: newVerifier(), state: randomBytes(16).toString("base64url"),
+    label: "legacy computer", startedAt: Date.now(), agent: agent ?? undefined, asAgent: asAgent ?? undefined,
+    claims: [...(before?.claims ?? []), ...claims],
+  };
+  writeJson(files(dir).login, pending);
+  const helper = runHelper(dir, 3500);
+  for (let i = 0; i < 80; i++) {
+    const started = readPending(dir);
+    if (started?.url) return { started: { ...started, url: started.url }, helper: () => helper };
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("Legacy helper did not start");
 }
 
 /** Plays the website's part: the browser comes back to the helper with a code. */
@@ -69,6 +78,20 @@ async function connect(url: string) {
 }
 
 describe("login", () => {
+  it("starts a device link, polls with its private proof, saves consent and reads the reply", async () => {
+    const dir = home();
+    const guest = { relayUrl, token: "stc_guest-token-0123456789abcdef", userId: "guest" };
+    writeJson(files(dir).guest, guest);
+    let helper: Promise<void> = Promise.resolve();
+    const started = await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => { helper = runHelper(h); }, true, [], null, "Grok Bot");
+    expect(started.url).toBe(`${DEFAULT_WEB}/cli/login?code=12345-ABCDE`);
+    await helper;
+    expect(readCredentials(dir)).toMatchObject({ name: "Grok Bot", agent: true, allowHooks: true, token: "" });
+    expect(JSON.parse(seen.find((call) => call.path === "/api/device/token")!.body)).toEqual({ proof: deviceProof });
+    expect(seen).toContainEqual({ path: "/me/carry", auth: "Bearer str_grok-secret-0123456789abcdef", body: JSON.stringify({ from: guest.token }) });
+    expect(takeDeviceReply(dir)).toBe("I can reach you");
+    expect(takeDeviceReply(dir)).toBeNull();
+  });
   it("signs in as one agent with --agent: its secret is saved, never the person's token, and every command trades it", async () => {
     const dir = home();
     const { helper } = await start(dir, DEFAULT_WEB, false, true, [], null, "Grok Bot");
@@ -331,11 +354,11 @@ describe("login", () => {
     writeJson(files(local).credentials, { relayUrl, token: "stc_old", userId: "u0", name: "Someone else" });
     const first = await start(local, DEFAULT_WEB);
     // A failed 127.0.0.1 page still signs in with its address: whoami says so.
-    expect(() => signedIn(local)).toThrow(/station login --code='<that address>'/);
+    expect(() => signedIn(local)).toThrow(/after the person approves/);
     await connect(first.started.url);
     const remote = home();
     const second = await start(remote, DEFAULT_WEB, false, true);
-    expect(() => signedIn(remote)).toThrow(/station login --code=<the code>/);
+    expect(() => signedIn(remote)).toThrow(/after the person approves/);
     await giveCode(remote, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
     await second.helper();
   });
@@ -347,7 +370,7 @@ describe("login", () => {
     expect(linkLasts(false)).toBe("ten minutes");
     const dir = home();
     // The helper with its own wait, as `station login-helper` runs it.
-    const started = await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => void runHelper(h), true);
+    const { started } = await start(dir, DEFAULT_WEB, false, true);
     expect(waitingForCode(dir)).toBe(true);
     expect(new URL(started.url).searchParams.get("port")).toBeNull();
     await giveCode(dir, "heDyVsjZ0SueFgbAM_m2HlO8cbY0lKoG");
@@ -380,8 +403,7 @@ describe("login", () => {
     const v6 = createServer((_request, response) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site: "http://[::1]:5180" })));
     await new Promise<void>((resolve) => v6.listen(0, "127.0.0.1", resolve));
     try {
-      const started = await startLogin(home(), `http://127.0.0.1:${(v6.address() as { port: number }).port}`, null, false, (h) => void runHelper(h, 1_000));
-      expect(started.url.startsWith("http://[::1]:5180/cli/login?")).toBe(true);
+      expect(await siteOf(`http://127.0.0.1:${(v6.address() as { port: number }).port}`)).toBe("http://[::1]:5180");
     } finally {
       v6.close();
     }
@@ -391,8 +413,7 @@ describe("login", () => {
     const old = createServer((_request, response) => response.writeHead(404, { "Content-Type": "application/json" }).end("{}"));
     await new Promise<void>((resolve) => old.listen(0, "127.0.0.1", resolve));
     try {
-      const started = await startLogin(home(), `http://127.0.0.1:${(old.address() as { port: number }).port}`, null, false, (h) => void runHelper(h, 1_000));
-      expect(new URL(started.url).origin).toBe(DEFAULT_WEB);
+      expect(await siteOf(`http://127.0.0.1:${(old.address() as { port: number }).port}`)).toBe(DEFAULT_WEB);
     } finally {
       old.close();
     }

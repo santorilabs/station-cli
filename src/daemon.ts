@@ -92,15 +92,20 @@ export async function runDaemon(home: string): Promise<void> {
   const waitingSent = new Map<string, string | null>();
   /** Seats whose held messages `station wait` is writing out, and until when. */
   const lent = new Map<string, number>();
+  async function seatCall<T>(seat: Seat, path: string, init?: Parameters<typeof call>[3]): Promise<T> {
+    const credentials = readCredentials(home);
+    const secret = credentials?.allowHooks !== undefined ? credentials.secret : undefined;
+    return call<T>(seat.relayUrl, `/${seat.roomId}${path}`, authFor(seat, credentials && secret ? { ...credentials, token: secret } : credentials), init);
+  }
 
   /** Tells the room what happened to its messages, for the board. Best
    * effort: a relay without the route must not cost the seat. A wait is
    * sent once per reason, not on every retry. */
-  const report = (seat: Seat, receipt: { through?: number; state?: "delivered" | "in_doubt"; waiting: string | null }) => {
+  const report = (seat: Seat, receipt: { through?: number; state?: "delivered" | "in_doubt"; waiting: string | null; messages?: number[] }) => {
     const key = keyOf(seat);
     if (receipt.through === undefined && waitingSent.get(key) === receipt.waiting) return;
     waitingSent.set(key, receipt.waiting);
-    void call(seat.relayUrl, `/${seat.roomId}/delivery`, authFor(seat, readCredentials(home)), { body: receipt }).catch((error: unknown) =>
+    void seatCall(seat, "/delivery", { body: receipt }).catch((error: unknown) =>
       log(`${key} receipt not sent: ${error instanceof Error ? error.message : String(error)}`),
     );
   };
@@ -113,7 +118,7 @@ export async function runDaemon(home: string): Promise<void> {
     const key = keyOf(seat);
     const known = people.get(key) ?? [];
     if (authors.every((id) => known.some((p) => p.id === id))) return known;
-    const room = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, authFor(seat, readCredentials(home)));
+    const room = await seatCall<RoomState>(seat, "");
     people.set(key, room.participants);
     // Someone new spoke: maybe the person this seat works for, come in late.
     const learned = withOwner(seat, room.owner);
@@ -130,7 +135,7 @@ export async function runDaemon(home: string): Promise<void> {
     participants: (authors) => participantsFor(find(key)!, authors),
     messages: (ids) => {
       const seat = find(key)!;
-      return messagesById(ids, (after) => call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, authFor(seat, readCredentials(home))));
+      return messagesById(ids, (after) => seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${after}&all=1`));
     },
   });
 
@@ -148,10 +153,9 @@ export async function runDaemon(home: string): Promise<void> {
     try {
       let seat = find(key);
       while (seat) {
-        const answer = await call<{ messages: Message[]; next_after: number }>(
-          seat.relayUrl,
-          `/${seat.roomId}/messages?after=${seat.after}`,
-          authFor(seat, readCredentials(home)),
+        const answer = await seatCall<{ messages: Message[]; next_after: number }>(
+          seat,
+          `/messages?after=${seat.after}`,
         );
         if (!find(key)) break;
         const before = seat.guard ?? freshGuard();
@@ -176,7 +180,7 @@ export async function runDaemon(home: string): Promise<void> {
           if (outcome.kind === "in-doubt") log(`${key} may not have arrived, not resending: ${outcome.reason}`);
           else log(`${key} delivered ${handed} message(s) and answer(s)${guard.held.length ? `, holding ${guard.held.length}` : ""}`);
           // The receipt stops before the first held message: those did not go in.
-          if (handed) report(seat, { through: result.through, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: result.waiting });
+          if (handed) report(seat, { through: result.through, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: result.waiting, messages: result.messages });
           else report(seat, { waiting: result.waiting });
         } else if (guard.held.length) report(seat, { waiting: result.waiting });
         if (answer.next_after === seat.after && JSON.stringify(guard) === JSON.stringify(before)) break;
@@ -203,7 +207,7 @@ export async function runDaemon(home: string): Promise<void> {
     // asks waiting for a reader, long after the agent stopped.
     if (!delivers(seat.harness)) return;
     const key = keyOf(seat);
-    const ticket = () => call<LiveTicket>(seat.relayUrl, `/${seat.roomId}/live`, authFor(seat, readCredentials(home)));
+    const ticket = () => seatCall<LiveTicket>(seat, "/live");
     let client: Centrifuge | null = null;
     let closed = false;
     closers.set(key, () => {
@@ -261,7 +265,7 @@ export async function runDaemon(home: string): Promise<void> {
     save();
     if (!seats.some((s) => !s.left)) emptySince = Date.now();
     if (seat && leave) {
-      void call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } }).catch(() => {});
+      void seatCall(seat, "/presence", { body: { leaving: true } }).catch(() => {});
     }
     log(`${key} dropped${leave ? " and left the room" : ""}`);
   }
@@ -294,7 +298,7 @@ export async function runDaemon(home: string): Promise<void> {
     const guard = heldRead(seat.guard, ids);
     seats = seats.map((s) => (keyOf(s) === key ? { ...seat, guard } : s));
     save();
-    report(seat, { through: throughOf(guard, seat.after), state: "delivered", waiting: heldWaiting(guard.held.length) });
+    report(seat, { through: throughOf(guard, seat.after), state: "delivered", waiting: heldWaiting(guard.held.length), messages: ids });
     log(`${key} held messages read with station wait`);
     void pump(key);
   }

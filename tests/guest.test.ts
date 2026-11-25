@@ -28,7 +28,9 @@ beforeAll(async () => {
     if (request.url === "/.well-known/mcp.json") return json(200, { site: "http://web.sandbox" });
     if (request.url === "/cli/guest") return json(201, { token: `stc_guest-${seen.length}`, user_id: "g1" });
     if (request.url === "/") return json(201, { board: { id: "room1", is_public: true, room_url: `${relayUrl}/room1` }, paste: "Join this room." });
-    if (request.url === "/cli/token") return json(200, { token: "stc_account", user_id: "u1", name: "Albert" });
+    if (request.url === "/api/device/start") return json(201, { code: "12345-ABCDE", proof: "test-proof", expires_at: new Date(Date.now() + 60_000).toISOString() });
+    if (request.url === "/api/device/token") return json(201, { token: "stc_account", user_id: "u1", name: "Albert" });
+    if (request.url === "/api/device/hello") return json(200, { reply: "Hello back" });
     if (request.url === "/me/carry") return carryStatus === 200 ? json(200, { carried: { opened: 2, joined: 0, shared: 0 } }) : json(carryStatus, { error: "Sign in to carry this browser's rooms into your account." });
     if (request.url === "/me/cli-token") return response.writeHead(204).end();
     json(404, { error: "No such room." });
@@ -94,8 +96,7 @@ describe("a computer with no sign-in", () => {
     const started = await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => {
       helper = runHelper(h, 5_000);
     });
-    const back = new URL(started.url).searchParams;
-    await fetch(`http://127.0.0.1:${back.get("port")}/callback?state=${back.get("state")}&code=c1`);
+    expect(new URL(started.url).searchParams.get("code")).toBe("12345-ABCDE");
     await helper;
     expect(readCredentials(dir)?.token).toBe("stc_account");
     const carry = seen.find((call) => call.path === "/me/carry");
