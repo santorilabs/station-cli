@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { flags } from "../src/args.js";
+import { flags, unknownFlag } from "../src/args.js";
 import { agentCommand, newer, selfCommand } from "../src/self.js";
 import { callingSession, peerFrames, peerToken, readSession, whyNoInbox, type Ps } from "../src/claude.js";
 import {
@@ -47,6 +47,47 @@ describe("station file", () => {
     const noPath = run([]);
     expect(noPath.status).toBe(2);
     expect(noPath.stderr.trim()).toBe("station file <path>");
+  });
+});
+
+describe("a flag a command does not have", () => {
+  const cli = (args: string[]) =>
+    spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), ...args], {
+      env: { ...process.env, STATION_HOME: mkdtempSync(join(tmpdir(), "station-flag-")) }, encoding: "utf8",
+    });
+
+  it("stops say --reply-to before it posts, and names the flag it has", () => {
+    const said = cli(["say", "--reply-to", "280", "on it"]);
+    expect(said.status).toBe(2);
+    expect(said.stderr.trim()).toBe("--reply-to is not a flag of station say. Did you mean --reply? Nothing was done.");
+  });
+
+  it("names the closest flag, or the command's flags, or that it takes none", () => {
+    expect(unknownFlag("station", "say", ["hi", "--reply_to", "3"])).toBe("--reply_to is not a flag of station say. Did you mean --reply? Nothing was done.");
+    expect(unknownFlag("station", "wait", ["--secs", "30"])).toBe("--secs is not a flag of station wait. Did you mean --seconds? Nothing was done.");
+    expect(unknownFlag("station", "file", ["a.md", "--content", "x"])).toBe("--content is not a flag of station file. Its flags: --room, --name, --if-rev. Nothing was done.");
+    expect(unknownFlag("station", "whoami", ["--json"])).toBe("--json is not a flag of station whoami, which takes none. Run it again without --json.");
+    // Its own flags, --help, text that only starts with dashes, and commands that check their own.
+    expect(unknownFlag("station", "say", ["--reply", "3", "--to=Codex", "--room", "x", "--help", "-- not a flag", "--- line"])).toBeNull();
+    expect(unknownFlag("station", "tool", ["room_status", "--status", "here"])).toBeNull();
+    expect(unknownFlag("station", "board", ["ls", "--recursive"])).toBeNull();
+  });
+
+  it("is refused by every command the CLI defines, before anything else", () => {
+    for (const command of ["say", "join", "wait", "new", "login", "whoami", "webhook"]) {
+      const ran = cli([command, "--bogus-flag"]);
+      expect(ran.status, command).toBe(2);
+      expect(ran.stderr.trim(), command).toMatch(new RegExp(`^--bogus-flag is not a flag of station ${command}[.,]`));
+    }
+  });
+
+  it("throws when a command reads a flag it does not list", () => {
+    expect(flags(["hi", "--reply", "3"], "say").flag("reply")).toBe("3");
+    expect(() => flags(["hi"], "say").flag("seconds")).toThrow("station say reads --seconds, which COMMAND_FLAGS does not list for it.");
+    // --help is every command's.
+    expect(flags(["--help"], "say").flag("help")).toBe("true");
+    // A command that checks its own flags.
+    expect(flags(["room_status", "--status", "here"], "tool").flag("status")).toBe("here");
   });
 });
 

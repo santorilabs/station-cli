@@ -5,6 +5,7 @@
 // agent: it is asked for, not taken as a flag.
 import { createInterface } from "node:readline";
 
+import type { Flag } from "./args.js";
 import type { Credentials } from "./home.js";
 import { call } from "./relay.js";
 import { Usage } from "./usage.js";
@@ -89,7 +90,7 @@ export function webhookLines(hooks: Webhook[], agent: string): string[] {
 
 /** `seatAgent`: the agent of this session's seat, when there is one, for a
  * command run without --agent. */
-export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: string) => string | undefined, out: (line: string) => void, me: string, seatAgent: string | null = null): Promise<number> {
+export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: Flag) => string | undefined, out: (line: string) => void, me: string, seatAgent: string | null = null): Promise<number> {
   const [sub, id] = args;
   const usage = `${me} webhook add [--agent <name, kind or id>] --url <https url> [--header-name Authorization] [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
 ${me} webhook list [--agent <name>]

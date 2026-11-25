@@ -161,7 +161,9 @@ function signedInLine(credentials: Credentials, me: string): string {
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rawArgs] = argv;
-  const { rest: args, flag, all } = flags(rawArgs);
+  // A flag the command does not have stops it before it does anything:
+  // `say --reply-to 280` used to post with no thread.
+  const { rest: args, flag, all } = flags(rawArgs, command, agentCommand());
   const own = command === undefined || OWN.includes(command);
   // A cloud agent with its install's secret signs in as itself (agentToken.ts).
   // A secret that stopped working (its agent cut off, the relay out of
