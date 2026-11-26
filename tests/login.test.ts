@@ -1,7 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -69,6 +71,33 @@ async function start(dir: string, options: { webUrl?: string | null; signUp?: bo
 }
 
 describe("login", () => {
+  it("prints the approval link without opening a browser when stdout is piped", async () => {
+    const dir = home();
+    const preload = `
+      import childProcess from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      const { execFile, spawn } = childProcess;
+      childProcess.execFile = (file, ...args) => {
+        if (["open", "cmd", "xdg-open"].includes(file)) throw new Error("Login tried to open a browser.");
+        return execFile(file, ...args);
+      };
+      childProcess.spawn = (file, args, options) => args.at(-1) === "login-helper"
+        ? { unref() {} }
+        : spawn(file, args, options);
+      syncBuiltinESMExports();
+    `;
+    try {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+        "--import", `data:text/javascript,${encodeURIComponent(preload)}`, "--import", "tsx",
+        join(import.meta.dirname, "../src/cli.ts"), "login", "--remote=false", "--relay", relayUrl,
+      ], { env: { ...process.env, STATION_HOME: dir, STATION_WEB_URL: "" }, timeout: 5000 });
+      expect(stderr).toBe("");
+      expect(stdout).toContain("Sign in to Station, then click Approve:\nhttp://web.sandbox/cli/login?code=12345-ABCDE");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a device link, polls with its private proof, saves consent and reads the reply", async () => {
     const dir = home();
     const guest = { relayUrl, token: "stc_guest-token-0123456789abcdef", userId: "guest" };

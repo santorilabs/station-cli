@@ -239,7 +239,7 @@ async function main(argv: string[]): Promise<number> {
       if (asAgent && signedAs && !signedAs.agent && !signedAs.secret) throw new Usage(`This computer is signed in as ${signedAs.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
       const login = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], asAgent?.trim() ?? null);
       const { url } = login;
-      if (!remote && flag("no-browser") !== "true") openBrowser(url);
+      if (!remote && process.stdout.isTTY && flag("no-browser") !== "true") openBrowser(url);
       out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Approve:\n${url}`);
       // A terminal waits and says who signed in; an agent's shell moves on.
       const wait = flag("wait") === "true" || (!remote && flag("wait") === undefined && Boolean(process.stdout.isTTY));
