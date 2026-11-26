@@ -19,6 +19,13 @@ describe("agentProgram", () => {
     expect(agentProgram(900, tree({ 900: [1, "/opt/Tools/Cursor-Agent"] }))).toBe("cursor-agent");
   });
 
+  it("looks past a runner that shows its title, such as npx run from the room's line", () => {
+    // Linux shows npm's title cut to 15 characters; Grok's shell runs npx, which runs Station.
+    const ps = tree({ 900: [800, "sh"], 800: [700, "npm exec @santo"], 700: [600, "bash"], 600: [1, "grok"] });
+    expect(agentProgram(900, ps)).toBe("grok");
+    expect(agentProgram(900, tree({ 900: [800, "npm exec"], 800: [1, "cursor-agent"] }))).toBe("cursor-agent");
+  });
+
   it("is null when only shells are found", () => {
     expect(agentProgram(900, tree({ 900: [800, "bash"], 800: [1, "sh"] }))).toBeNull();
   });

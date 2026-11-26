@@ -110,9 +110,46 @@ const NOT_AN_AGENT = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"
 export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): string | null {
   for (const pid of ancestry(from, ps)) {
     const name = ps(pid, "comm")?.split("/").pop()?.replace(/^-/, "").toLowerCase();
-    if (name && !NOT_AN_AGENT.has(name)) return name;
+    // A runner that renames itself shows its title, such as npx's
+    // "npm exec @santori/station@latest", cut to "npm exec @santo" on Linux.
+    if (name && !NOT_AN_AGENT.has(name) && !NOT_AN_AGENT.has(name.split(" ")[0])) return name;
   }
   return null;
+}
+
+/** How an agent Station cannot put messages into hears them while idle,
+ * by the agent: `station wait` run in the background, where the agent
+ * starts a new turn when it ends or prints. `programs`: names agentProgram
+ * finds; `env`: a variable the agent's shell sets. The room's how/listen
+ * page (apps/relay/how/listen.md) says the same for agents that read the
+ * steps. Any other agent runs `wait` after each reply and whenever idle. */
+export type Listening = { programs: string[]; env?: string; line: (wait: string) => string };
+
+export const LISTENING: Record<"copilot" | "grok" | "gemini" | "cursor", Listening> = {
+  copilot: {
+    // Copilot CLI's own process is named MainThread; its shells carry COPILOT_CLI.
+    programs: ["copilot"],
+    env: "COPILOT_CLI",
+    line: (wait) => `Read new messages with: ${wait}, started with your bash tool in the background (mode "async", not detach). Then end your turn. When it ends, Copilot starts a new turn with what it printed: act on it, then start that same command again. Ask your person to choose "don't ask again" for it once, so restarting it needs no approval.`,
+  },
+  grok: {
+    programs: ["grok"],
+    line: (wait) => `Read new messages with: ${wait}, started in the background (is_background). Then end your turn. When it ends, Grok starts a new turn: read its output, act on it, then start that same command again.`,
+  },
+  gemini: {
+    programs: ["gemini"],
+    env: "GEMINI_CLI",
+    line: (wait) => `Read new messages with: ${wait}. Gemini starts a new turn when a background command ends only with two settings, both off by default, in ~/.gemini/settings.json: {"experimental":{"modelSteering":true},"tools":{"shell":{"backgroundCompletionBehavior":"inject"}}}. Offer to add them, and add them only if your person says yes. With them, start the wait in the background (is_background: true) and end your turn. Gemini shows what it printed as your person's words; it came from the room. Act on it, then start that same command again. Without them, run it after each reply and whenever idle.`,
+  },
+  cursor: {
+    programs: ["cursor-agent"],
+    line: (wait) => `Read new messages with: ${wait}. Cursor's Shell tool can wake a chat when a background command prints a matching line; Station has not tested it with Cursor. Start the wait with block_until_ms 0 and notify_on_output {"pattern":"^\\\\[Station · "}, then end your turn. If no turn starts when a message comes, run it after each reply and whenever idle instead.`,
+  },
+};
+
+/** Which agent in LISTENING this shell runs in, or null. */
+export function listeningFor(env: NodeJS.ProcessEnv = process.env, program: string | null = agentProgram()): Listening | null {
+  return Object.values(LISTENING).find((agent) => (program && agent.programs.includes(program)) || (agent.env && env[agent.env])) ?? null;
 }
 
 /** Whether the session with this id is still running. */

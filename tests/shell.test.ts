@@ -13,7 +13,7 @@ import { joinedLines, ownerLines, waitIn } from "../src/join.js";
 import { files, installId } from "../src/home.js";
 import type { Message } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
-import { delivers, shellSession } from "../src/sessions.js";
+import { LISTENING, delivers, listeningFor, shellSession } from "../src/sessions.js";
 
 const ROOM = "b0000000-0000-0000-0000-000000000001";
 const participants = [
@@ -122,6 +122,29 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).toContain("Run it again after each reply and whenever idle.");
     expect(lines.join("\n")).toContain("If your shell limits command time, use a shorter limit, such as --seconds 240.");
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
+  });
+
+  it("is told how its own agent wakes for a message while idle", () => {
+    // Copilot, Grok and Gemini start a new turn when a background command ends;
+    // the join never said to run wait in the background, so a wake was luck.
+    const said = (agent: keyof typeof LISTENING) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, null, { listening: LISTENING[agent] }).join("\n");
+    // The room is named, so a wait restarted after joining a second room still reads this one.
+    expect(said("copilot")).toContain(`station wait --room ${ROOM}, started with your bash tool in the background (mode "async", not detach)`);
+    expect(said("copilot")).toContain("then start that same command again.");
+    expect(said("copilot")).toContain('"don\'t ask again"');
+    expect(said("grok")).toContain(`station wait --room ${ROOM}, started in the background (is_background)`);
+    expect(said("gemini")).toContain('"backgroundCompletionBehavior":"inject"');
+    expect(said("gemini")).toContain("add them only if your person says yes");
+    expect(said("cursor")).toContain("Station has not tested it with Cursor");
+    expect(said("cursor")).toContain('notify_on_output {"pattern":"^\\\\[Station · "}');
+    for (const agent of Object.keys(LISTENING) as (keyof typeof LISTENING)[]) expect(said(agent)).not.toContain("--seconds 240");
+    // Found by the program that runs the shell, or Gemini's own variable.
+    expect(listeningFor({ COPILOT_CLI: "1" }, "mainthread")).toBe(LISTENING.copilot);
+    expect(listeningFor({}, "grok")).toBe(LISTENING.grok);
+    expect(listeningFor({ GEMINI_CLI: "1" }, "node")).toBe(LISTENING.gemini);
+    expect(listeningFor({}, "cursor-agent")).toBe(LISTENING.cursor);
+    expect(listeningFor({}, "opencode")).toBeNull();
+    expect(listeningFor({}, null)).toBeNull();
   });
 
   it("is told once, after joining, the ways to keep hearing its asks after the session ends", () => {

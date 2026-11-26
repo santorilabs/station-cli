@@ -16,7 +16,7 @@ import { files, installId, readCredentials, readJson, remove, stationHome, write
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { addClaim, elsewhere, startLogin } from "./login.js";
-import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession } from "./sessions.js";
+import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession, type Listening } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
 import { Usage } from "./usage.js";
@@ -350,7 +350,7 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
 
 /** What `station join` says once seated. `me` is the command to type again.
  * `ask`: the person's agents the seat can ask, which need no seat here. */
-export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null }: { ask?: string | null } = {}): string[] {
+export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null, listening = null }: { ask?: string | null; listening?: Listening | null } = {}): string[] {
   const here = room.participants.filter((p) => !p.left_at);
   const owners = severalOwners(here);
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${here.map((p) => (p.id === seat.participantId ? p.name : seatLabel(p, owners))).join(", ")}`];
@@ -369,7 +369,11 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   if (seatDelivers(seat)) lines.push("New messages arrive in this session on their own.");
   else {
     if (why) lines.push(why);
-    lines.push(`Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
+    // An agent that starts a new turn when a background command ends is
+    // told how; any other runs it again itself.
+    // With the room named, a wait restarted after joining another room
+    // still reads this one.
+    lines.push(listening?.line(`${me} wait --room ${seat.roomId}`) ?? `Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
   lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
@@ -465,7 +469,8 @@ export async function waitIn(
     if (chat.length || decisions.length || asked.length || news.length) {
       if (exactReceipt) messages = [...chat, ...decisions, ...asked, ...news].map((message) => message.id);
       const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
-      text = [news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me) : null, asked.length ? askedFrame(seat, asked, me) : null]
+      const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId && !other.left);
+      text = [news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me, [], otherRooms) : null, asked.length ? askedFrame(seat, asked, me) : null]
         .filter(Boolean)
         .join("\n\n");
       break;

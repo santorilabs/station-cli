@@ -26,7 +26,7 @@ import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
-import { callingAgent, deliverTo, workerName, type AgentSession } from "./sessions.js";
+import { callingAgent, deliverTo, listeningFor, workerName, type AgentSession } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
@@ -393,7 +393,7 @@ async function main(argv: string[]): Promise<number> {
       const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
       // A signed-in seat can ask its person's agents by name, seated here or not.
       const mine = joined.seat.via === "cli" ? await myAgents(readCredentials(home)) : null;
-      for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null, { ask: askLine(askable(mine, joined.seat.agentId), me) })) out(line);
+      for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null, { ask: askLine(askable(mine, joined.seat.agentId), me), listening: session.harness === "shell" && !session.host ? listeningFor() : null })) out(line);
       for (const line of await ownerLines(home, joined.seat, joined.room, me)) out(line);
       for (const line of offerLines(toOffer(mine, session.harness === "shell" ? session.host : session.harness), me)) out(line);
       return 0;

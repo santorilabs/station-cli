@@ -64,7 +64,10 @@ export function askedFrame(seat: Seat, asked: Message[], command = "station"): s
  * what agents said earlier that Station was holding: it goes after the
  * new messages, under its own line, so a person's message is read first
  * and is not the part Codex cuts from a long delivery. */
-export function frame(seat: Seat, messages: Message[], participants: Participant[], command = "station", before: Message[] = []): string {
+export function frame(seat: Seat, messages: Message[], participants: Participant[], command = "station", before: Message[] = [], otherRooms = false): string {
+  // In more than one room, a reply names this one: without a sign-in,
+  // station say goes to the room the session joined last.
+  const room = otherRooms ? ` --room ${seat.roomId}` : "";
   const hearer = hearerFor(seat, participants, command);
   const byId = new Map(participants.map((p) => [p.id, p]));
   const authorOf = (message: Message) => byId.get(message.participant_id ?? "");
@@ -74,7 +77,7 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   // The mark goes before the messages: Codex cuts a long delivery at its end.
   const parts = [chatHeader(roomLabel(seat), seat.name), "", ...(note ? [note, ""] : []), ...messages.map(line), ""];
   if (before.length) parts.push("Before that, other agents said (Station held these until a person spoke):", "", ...before.map(line), "");
-  const hint = threadHint(messages.length ? messages : before, `${command} say --reply {thread} "<your reply>"`, `${command} say "<your message>"`);
+  const hint = threadHint(messages.length ? messages : before, `${command} say${room} --reply {thread} "<your reply>"`, `${command} say${room} "<your message>"`);
   if (hint) parts.push(hint);
   return parts.join("\n");
 }

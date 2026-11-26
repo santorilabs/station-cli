@@ -109,7 +109,7 @@ export async function handOver(
   // Claude Code gets a one-line note and reads the messages with station read. Codex still gets every message
   // whole: a station command in Codex's sandbox needs its person to allow
   // network access, so reading after a note could cost an approval each time.
-  const chatFrame = seat().harness === "claude-code" ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before);
+  const chatFrame = seat().harness === "claude-code" ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before, otherRooms);
 
   const parts = [
     // What became of its own asks: could not reach, handed on, out of usage.
