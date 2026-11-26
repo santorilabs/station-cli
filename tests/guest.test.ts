@@ -103,7 +103,7 @@ describe("a computer with no sign-in", () => {
     const guest = await guestFor(dir, relayUrl);
     let helper: Promise<void> = Promise.resolve();
     const started = await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => {
-      helper = runHelper(h, 5_000);
+      helper = runHelper(h);
     });
     expect(new URL(started.url).searchParams.get("code")).toBe("12345-ABCDE");
     await helper;

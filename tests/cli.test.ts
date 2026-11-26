@@ -27,7 +27,6 @@ import {
 import { askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "../src/frame.js";
 import { sideOf } from "../src/mark.js";
 import { AGENT_LIMIT, freshGuard, sift, throughOf, WINDOW_MS } from "../src/guard.js";
-import { challengeOf, loginUrl } from "../src/login.js";
 import { parseRoomUrl, type Message, type Participant } from "../src/relay.js";
 import { loadSeats, seatFor, withOwner, type Seat } from "../src/seats.js";
 import { callingAgent } from "../src/sessions.js";
@@ -418,20 +417,6 @@ describe("command-line flags", () => {
 });
 
 describe("signing in and finding rooms", () => {
-  it("sends the website the same challenge the relay checks", () => {
-    // sha256 of "abc", base64url: the relay's cliAuth.challengeOf gives the same.
-    expect(challengeOf("abc")).toBe("ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
-    const url = new URL(loginUrl("https://station.site", 51234, "st", "ch", "laptop"));
-    expect(url.pathname).toBe("/cli/login");
-    expect(Object.fromEntries(url.searchParams)).toEqual({ port: "51234", state: "st", challenge: "ch", host: "laptop" });
-    // --signup: the sign-up page first, which sends the browser on to the same /cli/login.
-    const up = new URL(loginUrl("https://station.site", 51234, "st", "ch", "laptop", true));
-    expect(up.pathname).toBe("/signup");
-    expect(up.searchParams.get("next")).toBe(`${url.pathname}${url.search}`);
-    // The agent that asked rides along, so the page can show its mark.
-    expect(new URL(loginUrl("https://station.site", null, "st", "ch", "devin-box", false, "devin")).searchParams.get("agent")).toBe("devin");
-  });
-
   it("reads a room URL and picks the session's seat", () => {
     expect(parseRoomUrl("https://rooms.station.site/c5293b1c-60e3-4033-93a8-33269867842b")).toEqual({
       relayUrl: "https://rooms.station.site",
