@@ -256,7 +256,9 @@ describe("a session Station cannot put messages into", () => {
     const room = { participants, messages: [], items: [], board: { title: null }, who_can_read: audience };
     const lines = joinedLines("station", { seat: seat(), room: room as never });
     const first = lines.findIndex((line) => line.startsWith("First,"));
-    expect(lines[first - 1]).toBe(audience);
+    // Who can read it, then what the agent may say there, then what to say first.
+    expect(lines[first - 2]).toBe(audience);
+    expect(lines[first - 1]).toContain("pasting code or file contents");
   });
 });
 

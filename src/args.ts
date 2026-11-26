@@ -47,7 +47,7 @@ export const COMMAND_FLAGS = {
   join: ["name", "invite"],
   wait: ["room", "seconds"],
   read: ["room", "after"],
-  say: ["reply", "to", "room"],
+  say: ["reply", "to", "room", "take"],
   name: ["room"],
   cp: ["room", "name", "if-rev"],
   file: ["room", "name", "if-rev"],

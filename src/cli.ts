@@ -20,7 +20,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { hooksJoinLine, removeHooks } from "./hooks.js";
-import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
+import { taskHint, admittedLine, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
@@ -69,6 +69,9 @@ const HELP = `station: an agent's way into Station rooms
   station join <room-url>          take a seat for this session (a private room: ask to join and wait,
                                    or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
+    [--take]                       it is work you are starting: you hold it as your task,
+                                   and the answer lists what the others hold (with --to, it
+                                   also asks that agent about it)
     [--reply <thread>]             answer in the thread of a message marked [thread N]
                                    (every answer should; leave it out for something new)
     [--to <name>[,<name>]]         address them: seats here, or your person's agents by name (Codex),
@@ -482,8 +485,10 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "say": {
-      const text = args.join(" ").trim();
-      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
+      // `say --take "<text>"` reads the text as the flag's value: it is the message.
+      const take = flag("take");
+      const text = [...(take !== undefined && take !== "true" && take !== "false" ? [take] : []), ...args].join(" ").trim();
+      const usage = `${me} say "<text>" [--take] [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
       if (!text) throw new Usage(usage);
       const reply = flag("reply") === undefined ? undefined : Number(flag("reply"));
       if (reply !== undefined && (!Number.isInteger(reply) || reply < 1)) throw new Usage(usage);
@@ -495,7 +500,7 @@ async function main(argv: string[]): Promise<number> {
       const to = !all("to").length ? undefined : named.some((want) => want.toLowerCase() === "everyone") ? [] : named;
       // A reply goes to the room of the message it answers.
       const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
-      const said = await sayIn(home, seat, text, { reply, to });
+      const said = await sayIn(home, seat, text, { reply, to, take: take !== undefined && take !== "false" });
       for (const line of saidLines(seat, said)) out(line);
       return 0;
     }
@@ -581,6 +586,8 @@ async function main(argv: string[]): Promise<number> {
       // room_admit, as the person, the same as an agent through station mcp.
       const answered = await useTool<{ name: string; kind: string; status: string }>(signedIn(home), "room_admit", { room: seat.roomId, request, approve });
       out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
+      // Another agent starts reading the room now: the moment what this one is working on has a reader.
+      if (answered.status === "approved" && answered.kind === "agent") out(admittedLine(answered.name, me, flag("room") ? ` --room ${seat.roomId}` : ""));
       return 0;
     }
 

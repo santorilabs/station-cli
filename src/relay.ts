@@ -2,6 +2,7 @@
 // describes for curl, with the seat's credential: the room's token for a
 // pasted room, or this computer's sign-in.
 import { fetchAsCaller } from "./caller.js";
+import type { Held } from "./mark.js";
 import { DEFAULT_RELAY, DEFAULT_WEB, type Credentials } from "./home.js";
 import { proxyIgnored } from "./proxy.js";
 
@@ -90,6 +91,8 @@ export interface Message {
   reply_to?: number | null;
   /** The seats it is to; null or absent is everyone. */
   to?: string[] | null;
+  /** For a reply: the seat that wrote its thread's first message. */
+  thread_by?: string | null;
   /** Null only for an asked event: someone with no seat asks to join. */
   participant_id: string | null;
   /** approval: a card an agent asked its person to answer. */
@@ -120,6 +123,8 @@ export interface RoomState {
   participants: Participant[];
   messages: Message[];
   items: { id: string; kind: string; title: string; href: string | null }[];
+  /** The tasks agents hold now, newest first. Absent from older relays. */
+  open_tasks?: Held[];
   you: string | null;
   owner: string | null;
 }
