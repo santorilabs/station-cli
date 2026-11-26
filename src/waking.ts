@@ -24,6 +24,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import type { Outcome } from "./claude.js";
 import { readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { agentLimit, describeLimit, type Limit } from "./limits.js";
 import { call, RelayError } from "./relay.js";
@@ -50,8 +51,8 @@ export interface WakingDeps {
   wait?: (ms: number) => Promise<void>;
   /** An hour's sign-in for the install's agent; tests pass their own. */
   signIn?: (home: string, credentials: Credentials, install: string) => Promise<{ token: string }>;
-  /** Puts text into an open chat; tests pass their own. */
-  deliver?: typeof deliverTo;
+  /** Puts an ask into an open chat; tests pass their own. */
+  deliver?: (chat: Seat, messageId: string, text: string) => Promise<Outcome>;
   /** Whether a seat's window is open now; tests pass their own. */
   isOpen?: (seat: Seat) => boolean;
 }
@@ -99,7 +100,7 @@ export function createWaking(deps: WakingDeps) {
   const { home, log } = deps;
   const start = deps.start ?? startAgent;
   const limitOf = deps.limitOf ?? ((harness: Harness, id: string) => agentLimit(harness, id));
-  const deliver = deps.deliver ?? deliverTo;
+  const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome));
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   /** Runs under way, by agent and room. */
@@ -274,7 +275,7 @@ export function createWaking(deps: WakingDeps) {
   async function intoWindow(credentials: Credentials, wake: Wake, chat: Seat): Promise<boolean> {
     let told = false;
     for (let attempt = 0; attempt < 120 && isOpen(chat); attempt++) {
-      const outcome = await deliver(chat.harness, chat.sessionId, `station-ask-${wake.room}-${wake.message}`, startPrompt(wake, credentials.relayUrl, false), chat.codexHome);
+      const outcome = await deliver(chat, `station-ask-${wake.room}-${wake.message}`, startPrompt(wake, credentials.relayUrl, false));
       if (outcome.kind !== "retry") {
         log(`wake ${wake.message}: put into ${wake.agent.name}'s open chat ${chat.sessionId}`);
         await answer(credentials, wake, "started");

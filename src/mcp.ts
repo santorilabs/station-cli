@@ -115,8 +115,9 @@ export interface Computer {
    * it cannot hold a seat. `thread`: the Codex thread the call says it
    * comes from. */
   session(worker: string | null, thread?: string | null): AgentSession;
-  /** `name`: what the room calls the seat, when the call gave one. */
-  takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat>;
+  /** `name`: what the room calls the seat, when the call gave one. `note`:
+   * what the agent should know about this join (hooks not written). */
+  takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat & { note?: string }>;
   read(home: string, seat: Seat, after: number): Promise<void>;
   /** Lets go of a seat that left its room, as `station leave` does. */
   drop(home: string, seat: Seat): Promise<void>;
@@ -127,7 +128,10 @@ export interface Computer {
 
 export const thisComputer: Computer = {
   session: (worker, thread) => inSession(worker, thread ? { ...process.env, CODEX_THREAD_ID: thread } : process.env),
-  takeSeat: async (home, session, url, name) => (await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined })).seat,
+  takeSeat: async (home, session, url, name) => {
+    const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined });
+    return hooks && "failed" in hooks ? { ...seat, note: hooks.failed } : seat;
+  },
   read: async (home, seat, after) => {
     // A seat of an agent's own sign-in keeps its own place.
     if (seat.own) return keepAgentSeat(files(home).seats, { ...seat, after: Math.max(seat.after, after) });
@@ -233,6 +237,8 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       }
       let seat: Seat | null = roomId && caller ? seatFor(loadSeats(files(home).seats), caller.id, roomId) : null;
       let joined = false;
+      /** What the agent should know about the seat just taken, before Station's answer. */
+      let note: string | null = null;
       // A tool that acts as the session's seat takes one first; so does an action of mutate that does (ask.take).
       const meta = known.get(name)?._meta;
       const seatActions = meta?.["station/seat-for"];
@@ -241,7 +247,9 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         // The seat's name, when the call gives one (room_wait's `name`), as station join --name.
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
         const invite = inviteToken ? `?${new URLSearchParams({ invite_token: inviteToken })}` : "";
-        seat = await computer.takeSeat(home, caller ?? computer.session(worker, callerThread(sent)), `${relayUrl}/${roomId}${invite}`, name);
+        const { note: said, ...taken } = await computer.takeSeat(home, caller ?? computer.session(worker, callerThread(sent)), `${relayUrl}/${roomId}${invite}`, name);
+        seat = taken;
+        note = said ?? null;
         joined = true;
       }
       if (!seat && roomId && caller) {
@@ -290,6 +298,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       }
       // The seat left the room: nothing here holds it any longer.
       if (seat && result._meta?.["station/seat"] === "drop") await computer.drop(home, seat).catch(() => undefined);
+      if (note) return { ...result, content: [{ type: "text", text: note }, ...(result.content ?? [])] };
       return result;
     } catch (error) {
       return failed(error);

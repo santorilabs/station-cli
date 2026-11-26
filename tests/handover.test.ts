@@ -287,3 +287,19 @@ describe("news about the session's own asks", () => {
     expect(result.text).toBeNull();
   });
 });
+
+describe("a session with seats in more than one room", () => {
+  it.each([
+    ["Claude Code's hooks", "claude-code", true],
+    ["Codex", "codex", false],
+  ] as const)("is told to answer in the room the messages came from, whole messages from %s", async (_name, harness, whole) => {
+    const room = makeRoom();
+    room.post("b", "Can you check the login page?");
+    const result = await handOver(() => seatOf("a", harness), freshGuard(), room.after(0), room.reader, 1000, "station", true, whole);
+    expect(result.text).toContain(`station say --room ${ROOM} --reply`);
+    expect(result.text).toContain(`station say --room ${ROOM} "<your message>"`);
+    // One room: the commands stay as they were.
+    const alone = await handOver(() => seatOf("a", harness), freshGuard(), room.after(0), room.reader, 1000, "station", false, whole);
+    expect(alone.text).not.toContain("--room");
+  });
+});

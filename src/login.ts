@@ -23,6 +23,7 @@ import { hostname } from "node:os";
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
 import { carryGuest } from "./guest.js";
 import { call, RelayError, siteOf } from "./relay.js";
+import { loadSeats } from "./seats.js";
 
 /** How long a sign-in link works: the relay's DEVICE_MS. */
 export const LISTEN_MS = 10 * 60_000;
@@ -117,12 +118,11 @@ async function runDeviceHelper(home: string, pending: PendingLogin): Promise<voi
   const mine = () => readPending(home)?.verifier === pending.verifier;
   const replyState = () => readJson<LoginReply | null>(file.loginReply, null);
   const tracking = { id: pending.verifier, pid: process.pid };
-  const body = { proof: device.proof };
   const deadline = Date.parse(device.expires_at);
   // Why the relay last failed to answer, while it still does not.
   let down: string | null = null;
-  const poll = <T>(path: string) =>
-    call<T>(pending.relayUrl, path, null, { body }).then(
+  const poll = <T>(path: string, more: Record<string, unknown> = {}) =>
+    call<T>(pending.relayUrl, path, null, { body: { proof: device.proof, ...more } }).then(
       (result) => {
         down = null;
         return result;
@@ -138,7 +138,9 @@ async function runDeviceHelper(home: string, pending: PendingLogin): Promise<voi
   writeJson(file.login, { ...readPending(home), pid: process.pid });
   try {
     while (mine() && Date.now() < deadline) {
-      const answer = await poll<DeviceToken>("/api/device/token");
+      // The seats this computer joined with no sign-in go with it: once the person approves, the relay makes them theirs.
+      const seats = claimsFor(home, pending.relayUrl, readPending(home)?.claims).map((claim) => claim.key);
+      const answer = await poll<DeviceToken>("/api/device/token", { seats });
       if (!mine()) return;
       if (!answer || answer.status === "pending") {
         await pause(1500);
@@ -154,15 +156,13 @@ async function runDeviceHelper(home: string, pending: PendingLogin): Promise<voi
         name: answer.agent?.name ?? answer.name ?? "",
         ...(answer.secret ? { agent: true, secret: answer.secret, allowHooks: answer.allow_hooks === true } : {}),
       };
-      const claims = readPending(home)?.claims ?? [];
+      const waited = readPending(home)?.claims ?? [];
       writeJson(file.credentials, credentials);
-      if (!claims.length) writeJson(file.loginReply, tracking);
+      if (!waited.length) writeJson(file.loginReply, tracking);
       remove(file.login);
-      if (answer.token) {
-        for (const claim of claims) await claimSeat(pending.relayUrl, claim, answer.token);
-        await carryGuest(home, pending.relayUrl, answer.token);
-      } else if (answer.secret) await carryGuest(home, pending.relayUrl, answer.secret, true);
-      if (claims.length) return;
+      if (answer.token) await carryGuest(home, pending.relayUrl, answer.token);
+      else if (answer.secret) await carryGuest(home, pending.relayUrl, answer.secret, true);
+      if (waited.length) return;
       try {
         while (replyState()?.id === tracking.id && Date.now() < deadline) {
           const result = await poll<{ reply: string | null }>("/api/device/hello");
@@ -205,8 +205,21 @@ export async function waitForDeviceReply(home: string, id: string, deadline: num
   }
 }
 
+/** The seats a device sign-in on `relayUrl` sends with it, each once: the
+ * seats a waiting link was given (join.ts), then every seat this computer
+ * still holds there that joined with no sign-in and that, as far as it
+ * knows, is nobody's yet. The relay claims only those still nobody's else. */
+export function claimsFor(home: string, relayUrl: string, waited: PendingLogin["claims"] = []): { roomId: string; key: string }[] {
+  const unsigned = loadSeats(files(home).seats)
+    .filter((seat) => seat.via === "room" && !seat.left && !seat.own && !seat.ownerSeat && seat.relayUrl === relayUrl && seat.roomToken)
+    .map((seat) => ({ roomId: seat.roomId, key: seat.roomToken as string }));
+  const all = [...waited, ...unsigned];
+  return all.filter((one, at) => all.findIndex((it) => it.key === one.key) === at);
+}
+
 /** Makes a seat this computer took with no sign-in the signed-in person's:
- * the seat asks for its claim link and the person's new token answers it.
+ * the seat asks for its claim link and the new sign-in (the person's token,
+ * or the agent's own secret from a device link) answers it.
  * One that cannot be claimed (let go, or a private room the person cannot
  * open) stays as it was. */
 export async function claimSeat(relayUrl: string, claim: { roomId: string; key: string }, token: string): Promise<boolean> {

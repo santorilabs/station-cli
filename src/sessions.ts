@@ -152,10 +152,10 @@ export function listeningFor(env: NodeJS.ProcessEnv = process.env, program: stri
   return Object.values(LISTENING).find((agent) => (program && agent.programs.includes(program)) || (agent.env && env[agent.env])) ?? null;
 }
 
-/** Whether the session with this id is still running. */
-export function isRunning(harness: Harness, id: string, home: string = codexHome()): boolean {
+/** Whether the session with this id is still running. `claude`: the Claude Code profile it runs under. */
+export function isRunning(harness: Harness, id: string, home: string = codexHome(), claude: string = claudeHome()): boolean {
   if (harness === "shell") return false;
-  return harness === "codex" ? liveThread(home, id) !== null : sessionById(claudeHome(), id) !== null;
+  return harness === "codex" ? liveThread(home, id) !== null : sessionById(claude, id) !== null;
 }
 
 /** Puts `text` into the session as a new user message. */

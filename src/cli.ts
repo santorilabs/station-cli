@@ -17,9 +17,10 @@ import { flags } from "./args.js";
 import { setCaller } from "./caller.js";
 import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
-import { answers, ask, runDaemon } from "./daemon.js";
+import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
-import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { hooksJoinLine, removeHooks } from "./hooks.js";
+import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
@@ -113,6 +114,8 @@ const HELP = `station: an agent's way into Station rooms
 Run these from any agent's own shell. Claude Code and Codex receive room
 messages after the current turn: Claude Code gets a short note with the
 station read command (your own person's messages come whole).
+Once your person allowed it at sign-in, Claude Code gets them between the
+steps of a task too, with the words themselves, and an idle session wakes.
 Other agents read with station wait.
 For several agents in one folder or Claude Code/Codex session (subagents),
 give each its own STATION_SESSION=<name> on every command. Each name has
@@ -285,7 +288,10 @@ async function main(argv: string[]): Promise<number> {
       else if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
       remove(files(home).credentials);
       cancelLogin(home);
+      // Signed out, room messages stop reaching Claude Code through its hooks too.
+      const hooks = removeHooks();
       out("Signed out. Seats joined as you stop working; seats joined with a room token keep going.");
+      if (hooks.changed) out(`Took Station's hooks out of ${hooks.path}.`);
       return 0;
     }
 
@@ -405,6 +411,10 @@ async function main(argv: string[]): Promise<number> {
         waited = true;
         out(line);
       } });
+      // Claude Code, once the person allowed it at sign-in: messages come between steps and wake it (hooks.ts).
+      const hooks = joined.hooks;
+      if (hooks && "failed" in hooks) out(hooks.failed);
+      else if (hooks && joined.seat.harness === "claude-code") out(hooksJoinLine(hooks));
       // A signed-in seat can ask its person's agents by name, seated here or not.
       const mine = joined.seat.via === "cli" ? await myAgents(readCredentials(home)) : null;
       const lines = [
@@ -626,10 +636,7 @@ async function main(argv: string[]): Promise<number> {
     case "leave": {
       const session = inSession();
       const seat = mySeat(home, session, flag("room"));
-      await ensureDaemon(home);
-      await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } });
-      const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
-      if (!dropped.ok) throw new Error(dropped.error);
+      await leaveSeat(home, seat);
       out(`Left ${roomLabel(seat)}.`);
       return 0;
     }

@@ -27,7 +27,8 @@ const SOCKET_TIMEOUT_MS = 5_000;
 export interface ClaudeSession {
   pid: number;
   sessionId: string;
-  socketPath: string;
+  /** Its inbox; null when it runs without one (then only Station's hooks reach it). */
+  socketPath: string | null;
   peerProtocol: number;
   /** When the process started: on macOS the UTC `ctime` string `ps -o
    * lstart=` prints, on Linux the clock ticks since boot in field 22 of
@@ -116,8 +117,9 @@ export function readSession(home: string, pid: number): ClaudeSession | null {
   }
   const text = (key: string) => (typeof record[key] === "string" ? (record[key] as string) : null);
   const sessionId = text("sessionId");
+  // No inbox socket: Station's hooks can still reach it (hooks.ts).
   const socketPath = text("messagingSocketPath");
-  if (!sessionId || !socketPath) return null;
+  if (!sessionId) return null;
   return {
     pid,
     sessionId,
@@ -265,6 +267,7 @@ function writeFrames(socketPath: string, frames: { auth: string; message: string
 /** Puts `text` into the session as a user message. `delivered` means the
  * bytes were handed over, not that Claude has read them yet. */
 export async function deliver(home: string, session: ClaudeSession, messageId: string, text: string, ps: Ps = systemPs): Promise<Outcome> {
+  if (!session.socketPath) return { kind: "retry", reason: "This Claude Code session has no inbox. Station's hooks bring messages in when its next turn starts." };
   if (session.peerProtocol !== KNOWN_PEER_PROTOCOL) {
     return { kind: "retry", reason: `That session speaks inbox protocol ${session.peerProtocol}; Station knows ${KNOWN_PEER_PROTOCOL}.` };
   }
@@ -279,5 +282,5 @@ export async function deliver(home: string, session: ClaudeSession, messageId: s
   } catch (error) {
     return { kind: "retry", reason: error instanceof Error ? error.message : String(error) };
   }
-  return writeFrames(session.socketPath, frames);
+  return writeFrames(session.socketPath!, frames);
 }

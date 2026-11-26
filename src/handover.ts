@@ -82,6 +82,8 @@ export async function handOver(
   command: string,
   /** The session has seats in other rooms too: the note's read command names this room. */
   otherRooms = false,
+  /** For Claude Code's hooks: every message whole, as for Codex, not a note to read them. */
+  whole = false,
 ): Promise<HandOver> {
   const chat = batch.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat().participantId);
   const decisions = decisionsFor(seat(), batch.messages);
@@ -109,7 +111,9 @@ export async function handOver(
   // Claude Code gets a one-line note and reads the messages with station read. Codex still gets every message
   // whole: a station command in Codex's sandbox needs its person to allow
   // network access, so reading after a note could cost an approval each time.
-  const chatFrame = seat().harness === "claude-code" ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before, otherRooms);
+  // Its hooks give the words themselves (hook/hook.mjs): added context
+  // between steps, or what wakes it, the way Claude Code documents.
+  const chatFrame = seat().harness === "claude-code" && !whole ? noteFrame(seat(), said, participants, command, before, otherRooms) : frame(seat(), said, participants, command, before, otherRooms);
 
   const parts = [
     // What became of its own asks: could not reach, handed on, out of usage.

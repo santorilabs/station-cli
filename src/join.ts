@@ -16,6 +16,7 @@ import { files, installId, readCredentials, readJson, remove, stationHome, write
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { addClaim, elsewhere, startLogin } from "./login.js";
+import { hooksReady, type HooksChange } from "./hooks.js";
 import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession, type Listening } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
@@ -55,7 +56,14 @@ export function inSession(worker: string | null = workerName(process.env.STATION
     // Its own seat, by its session: two agents in one folder are two seats.
     return { ...shellSession(installId(stationHome()), env, session.cwd, "claude -p runs one turn and ends, so Station cannot put room messages into it.", null, "claude-code"), id: `shell-${createHash("sha256").update(`${installId(stationHome())}\nclaude-code:${session.id}`).digest("hex").slice(0, 32)}` };
   }
-  if (session.harness === "claude-code" && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
+  // No inbox: its hooks reach it, once the person allowed them and they are written; else it reads with wait.
+  // Writing them changes nothing when they are already what Station would write.
+  // Its seat is keyed by its own session id either way, so allowing hooks later finds the same seat when it joins again.
+  if (session.harness === "claude-code" && !session.claude.socketPath) {
+    const hooks = hooksReady(stationHome(), env);
+    if (!hooks.change) return { ...shellSession(installId(stationHome()), env, session.cwd, hooks.failed ?? whyNoInbox(claudeHome()), null, "claude-code"), id: session.id };
+  }
+  if (session.harness === "claude-code" && session.claude.socketPath && session.claude.peerProtocol !== KNOWN_PEER_PROTOCOL) {
     return shellSession(installId(stationHome()), env, session.cwd, `This Claude Code speaks inbox protocol ${session.claude.peerProtocol}; this Station CLI knows ${KNOWN_PEER_PROTOCOL}. Update the CLI to have messages arrive on their own.`, null, "claude-code");
   }
   if (session.harness === "codex" && session.codex.host === "exec") {
@@ -142,6 +150,10 @@ export function seatsOf(seats: Seat[], sessionId: string): Seat[] {
 export interface Joined {
   seat: Seat;
   room: RoomState & { who_can_read?: string };
+  /** Station's hooks for a Claude Code session, written by this join when
+   * its person allowed them at sign-in; null when nothing was done; `failed`
+   * when they could not be written, in words for the agent. */
+  hooks?: HooksChange | { failed: string } | null;
 }
 
 /** What holds a seat, as its join says: the `station` commands or `station mcp`. */
@@ -218,16 +230,33 @@ export async function takeSeat(home: string, session: AgentSession, url: string,
     throw new Usage("Inside Codex's sandbox, Station cannot start what puts room messages into this thread. Run the same command again with full access.");
   }
   const joined = await joinRoom(home, session, url, options);
+  // Claude Code gets Station's hooks however it took its seat (station join,
+  // the MCP's wait, a rejoin). When they cannot be written, it gets messages
+  // as when its person did not allow them, and the join says why.
+  const claudeCode = session.harness === "claude-code" || (session.harness === "shell" && session.host === "claude-code");
+  const ready = claudeCode ? hooksReady(home) : { change: null, failed: null };
+  const hooks: Joined["hooks"] = ready.failed ? { failed: `${ready.failed} ${session.harness === "claude-code" ? "Room messages still come in after each turn." : "Read room messages with wait."}` } : ready.change;
   if (ownSeat) {
     keepAgentSeat(files(home).seats, joined.seat);
     clearJoinRequest(home, joined.seat);
-    return { ...joined, seat: { ...joined.seat, own: true } };
+    return { ...joined, seat: { ...joined.seat, own: true }, hooks };
   }
   await ensureDaemon(home);
   const answer = await ask(files(home).socket, { op: "add", seat: joined.seat });
   if (!answer.ok) throw new Error(answer.error);
   if (localDelivery) forgetAgentSeat(files(home).seats, joined.seat);
-  return joined;
+  return { ...joined, hooks };
+}
+
+/** `station leave`: the room hears the seat go, and its record, the
+ * daemon's or an agent sign-in's own, is marked left so a later join or
+ * wait takes the same seat back. */
+export async function leaveSeat(home: string, seat: Seat): Promise<void> {
+  await call(seat.relayUrl, `/${seat.roomId}/presence`, authFor(seat, readCredentials(home)), { body: { leaving: true } });
+  if (seat.own) return keepAgentSeat(files(home).seats, { ...seat, left: true });
+  await ensureDaemon(home);
+  const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
+  if (!dropped.ok) throw new Error(dropped.error);
 }
 
 export interface JoinOptions {

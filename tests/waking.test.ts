@@ -103,7 +103,7 @@ describe("a wake on this computer", () => {
 
     sent = [];
     const delivered: string[] = [];
-    const { made: open } = waking([seat({ cwd: work, left: false })], { start, isOpen: () => true, deliver: async (_h, id) => (delivered.push(id), { kind: "delivered" }) });
+    const { made: open } = waking([seat({ cwd: work, left: false })], { start, isOpen: () => true, deliver: async (chat) => (delivered.push(chat.sessionId), { kind: "delivered" }) });
     await open.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ may_start: false, message: 13 }));
     expect(start).not.toHaveBeenCalled();
     expect(delivered).toEqual(["thread-1"]);
@@ -343,7 +343,7 @@ describe("the agent's last chat", () => {
     opened = true;
     await made.handle(credentials, targeted);
     expect(deliver).toHaveBeenCalledOnce();
-    expect(deliver).toHaveBeenCalledWith("codex", asked.sessionId, expect.any(String), expect.any(String), undefined);
+    expect(deliver).toHaveBeenCalledWith(asked, expect.any(String), expect.any(String));
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -351,7 +351,7 @@ describe("the agent's last chat", () => {
     const chat = seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-other", left: false, cwd: work, joinedAt: "2026-11-21T05:00:00Z" });
     const start = vi.fn();
     const given: string[] = [];
-    const { made } = waking([seat({ cwd: work }), chat], { start, isOpen: (one) => one.sessionId === "thread-desktop", deliver: async (_h, id, _m, text) => (given.push(`${id}: ${text}`), { kind: "delivered" }) });
+    const { made } = waking([seat({ cwd: work }), chat], { start, isOpen: (one) => one.sessionId === "thread-desktop", deliver: async (chat, _id, text) => (given.push(`${chat.sessionId}: ${text}`), { kind: "delivered" }) });
     await made.handle(credentials, wake());
     expect(start).not.toHaveBeenCalled();
     expect(given).toHaveLength(1);

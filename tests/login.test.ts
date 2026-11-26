@@ -106,10 +106,33 @@ describe("login", () => {
     expect(started.url).toBe(`${DEFAULT_WEB}/cli/login?code=12345-ABCDE`);
     await helper();
     expect(readCredentials(dir)).toMatchObject({ name: "Grok Bot", agent: true, allowHooks: true, token: "" });
-    expect(JSON.parse(seen.find((call) => call.path === "/api/device/token")!.body)).toEqual({ proof: deviceProof });
+    expect(JSON.parse(seen.find((call) => call.path === "/api/device/token")!.body)).toEqual({ proof: deviceProof, seats: [] });
     expect(seen).toContainEqual({ path: "/me/carry", auth: "Bearer str_grok-secret-0123456789abcdef", body: JSON.stringify({ from: guest.token }) });
     expect(takeDeviceReply(dir)).toBe("I can reach you");
     expect(takeDeviceReply(dir)).toBeNull();
+  });
+  it("a device link sends the seats this computer joined with no sign-in with its sign-in, for the relay to claim", async () => {
+    const dir = home();
+    const seat = (roomId: string, key: string | null, more: Record<string, unknown> = {}) => ({ harness: "claude-code", sessionId: "s1", relayUrl, roomId, roomTitle: null, participantId: `p-${roomId}`, name: "Claude Code", via: key ? "room" : "cli", roomToken: key, ownerSeat: null, after: 0, joinedAt: new Date().toISOString(), ...more });
+    writeJson(files(dir).seats, [
+      seat("r1", "sts_unsigned-one"),
+      seat("r2", null),
+      seat("r3", "sts_left", { left: true }),
+      seat("r4", "sts_other-relay", { relayUrl: "http://elsewhere.local" }),
+      seat("r5", "sts_unsigned-two"),
+      // Someone already claimed it: the room told the seat whose it is.
+      seat("r6", "sts_claimed", { ownerSeat: "p-someone" }),
+    ]);
+    seen.length = 0;
+    let helper: Promise<void> = Promise.resolve();
+    await startLogin(dir, relayUrl, DEFAULT_WEB, false, (h) => { helper = runHelper(h); }, true, [], "Claude Code");
+    await helper;
+    expect(readCredentials(dir)).toMatchObject({ agent: true, secret: "str_grok-secret-0123456789abcdef" });
+    // The keys of its unsigned seats go with the sign-in; the relay claims them once the person approves. No claim link is answered.
+    expect(JSON.parse(seen.filter((call) => call.path === "/api/device/token").at(-1)!.body)).toEqual({ proof: deviceProof, seats: ["sts_unsigned-one", "sts_unsigned-two"] });
+    expect(seen.filter(({ path }) => /claim/.test(path))).toEqual([]);
+    // The connection message's reply still comes back.
+    expect(takeDeviceReply(dir)).toBe("I can reach you");
   });
 
   it("signs in as one agent with --agent: its secret is saved, never the person's token, and every command trades it", async () => {
@@ -149,13 +172,9 @@ describe("login", () => {
     const { helper } = await start(dir, { claims: [{ roomId: "r1", key: "sts_seat-key" }] });
     await helper();
     expect(readCredentials(dir)?.token).toBe("stc_test-token-0123456789abcdef");
-    // The seat asks for its claim link with its own key; the new sign-in answers it.
-    const claims = seen.filter(({ path }) => path.startsWith("/r"));
-    expect(claims.map(({ path, auth }) => [path, auth])).toEqual([
-      ["/r1/claim", "Bearer sts_seat-key"],
-      ["/r1/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
-    ]);
-    expect(JSON.parse(claims[1].body)).toEqual({ code: "stk_c1", confirm: true });
+    // The seat's key goes with the sign-in; the relay claims it once the person approves.
+    expect(JSON.parse(seen.filter(({ path }) => path === "/api/device/token").at(-1)!.body).seats).toEqual(["sts_seat-key"]);
+    expect(seen.filter(({ path }) => path.startsWith("/r"))).toEqual([]);
   });
 
   it("a seat that joins while the link waits rides on the same link, and a newer login keeps both", async () => {
@@ -170,12 +189,7 @@ describe("login", () => {
     seen.length = 0;
     answer = "approved";
     await Promise.all([first.helper(), helper()]);
-    expect(seen.filter(({ path }) => path.startsWith("/r")).map(({ path, auth }) => [path, auth])).toEqual([
-      ["/r1/claim", "Bearer sts_one"],
-      ["/r1/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
-      ["/r2/claim", "Bearer sts_two"],
-      ["/r2/claim/answer", "Bearer stc_test-token-0123456789abcdef"],
-    ]);
+    expect(JSON.parse(seen.filter(({ path }) => path === "/api/device/token").at(-1)!.body).seats).toEqual(["sts_one", "sts_two"]);
   });
 
   it("saves a website someone chose with --web, and --signup asks for the sign-up page", async () => {

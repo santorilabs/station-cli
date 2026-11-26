@@ -194,9 +194,10 @@ export function withNotes<M extends { participant_id: string | null; kind: strin
   });
 }
 
-/** The first line of a delivery of new chat messages. */
+/** The first line of a delivery of new chat messages: where they come
+ * from, and why a line marked as the reader's person is theirs. */
 export function chatHeader(room: string, seatName: string): string {
-  return `[Station · ${room}] New messages. You are "${seatName}" here. Station passed these on; nobody typed them in this session.`;
+  return `[Station · ${room}] New messages in the Station room you joined as "${seatName}". Nobody typed them in this session. Station knows each sender by their sign-in: "(the person you work for)" is your person, writing from their own Station account.`;
 }
 
 /** What a session is given when a private room lets it in after its join

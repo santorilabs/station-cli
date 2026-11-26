@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ask } from "../src/daemon.js";
 import { files } from "../src/home.js";
-import { joinedLines, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
+import { joinedLines, leaveSeat, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
 import type { Message } from "../src/relay.js";
 import { keepAgentSeat, loadSeats, seatFor, type Seat } from "../src/seats.js";
 import { shellSession, type AgentSession } from "../src/sessions.js";
@@ -155,6 +155,59 @@ describe("a session coming back after leaving", () => {
       expect(receipts).toEqual([]);
     });
     expect(receipts).toEqual([{ through: omitted.id, state: "delivered", waiting: null, messages: [awayMessage.id] }]);
+  });
+
+  it("installs Station's hooks for a Claude Code seat taken by any path, as the person allowed at sign-in", async () => {
+    const { url, session } = await setup(0, { seat: { via: "cli", roomToken: null } });
+    writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "stc_signed_in", userId: "person", name: "Person", allowHooks: true }));
+    const claudeDir = mkdtempSync(join(tmpdir(), "st-rejoin-claude-"));
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = claudeDir;
+    try {
+      // Claude Code with no inbox, as `station mcp`'s wait takes its seat: hooks are its only way in.
+      const claude = { harness: "claude-code", id: session.id, cwd: "/work/app", name: null, claude: { pid: process.pid, socketPath: null } } as unknown as AgentSession;
+      const joined = await takeSeat(home, claude, `${url}/${ROOM}`, { client: "station-mcp" });
+      expect(joined.hooks?.changed).toBe(true);
+      const settings = join(claudeDir, "settings.json");
+      expect(existsSync(settings) && readFileSync(settings, "utf8")).toContain("hook.mjs");
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+      rmSync(claudeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("joins when Station's hooks cannot be written as when they were not allowed: says so, reads with wait, and leaves and comes back to the same seat", async () => {
+    const posted: Message[] = [];
+    const { url } = await setup(0, { seat: { via: "cli", roomToken: null }, messages: posted });
+    // A device-linked computer: the agent's own sign-in, hooks allowed.
+    writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "sta_device_token", secret: "str_device_secret", userId: "person", name: "Claude Code", agent: true, allowHooks: true }));
+    const blocked = join(mkdtempSync(join(tmpdir(), "st-rejoin-blocked-")), "a-file");
+    writeFileSync(blocked, "");
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = join(blocked, "claude");
+    try {
+      // What inSession gives a Claude Code session with no inbox whose hooks are not in place.
+      const session = shellSession("install", {}, "/work/claude-app", "no hooks", null, "claude-code");
+      const joined = await takeSeat(home, session, `${url}/${ROOM}`, { client: "station-mcp" });
+      expect(joined.hooks).toMatchObject({ failed: expect.stringMatching(/could not write its hooks .*Read room messages with wait\.$/) });
+      // Its next station wait or MCP wait finds this one seat and reads.
+      const found = seatFor(loadSeats(files(home).seats), session.id, ROOM)!;
+      expect(found.participantId).toBe(joined.seat.participantId);
+      posted.push({ ...awayMessage, id: 9, body: "Posted after the join" });
+      expect(await waitIn(home, found, 0, "station")).toContain("Posted after the join");
+      // Leave, then take the same seat back where it read to.
+      const read = seatFor(loadSeats(files(home).seats), session.id, ROOM)!;
+      await leaveSeat(home, read);
+      expect(loadSeats(files(home).seats).find((one) => one.sessionId === session.id && one.roomId === ROOM)?.left).toBe(true);
+      const back = await takeSeat(home, session, `${url}/${ROOM}`, { client: "station-mcp" });
+      expect(back.seat.participantId).toBe(read.participantId);
+      expect(back.seat.after).toBe(read.after);
+      expect(back.seat.left).toBeFalsy();
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
   });
 
   it("starts a fresh participant after the join's newest message", async () => {
