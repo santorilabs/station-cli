@@ -134,10 +134,17 @@ export function createWaking(deps: WakingDeps) {
     }
   }
 
-  const answer = (credentials: Credentials, wake: Wake, outcome: WakeOutcome, why?: string) =>
-    call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { body: { room: wake.room, message: wake.message, agent: wake.agent.id, outcome, ...(why ? { why } : {}) } }).catch((error: unknown) =>
-      log(`wake ${wake.message} answer ${outcome} not sent: ${error instanceof Error ? error.message : String(error)}`),
-    );
+  async function answer(credentials: Credentials, wake: Wake, outcome: WakeOutcome, why?: string): Promise<void> {
+    const send = () => call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { body: { room: wake.room, message: wake.message, agent: wake.agent.id, outcome, ...(why ? { why } : {}) } });
+    try {
+      await send().catch((error: unknown) => {
+        if (outcome === "started" && error instanceof RelayError && error.status === 0) return send();
+        throw error;
+      });
+    } catch (error) {
+      log(`wake ${wake.message} answer ${outcome} not sent: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   /** Out of usage, by the agent's newest session here, or the room's earlier start. */
   function outOfUsage(kind: LocalKind, wake: Wake): string | null {

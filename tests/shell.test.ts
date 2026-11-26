@@ -7,10 +7,10 @@ import { createServer as createSocket } from "node:net";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { joinedLines, ownerLines, waitIn } from "../src/join.js";
-import { files, installId } from "../src/home.js";
+import { inSession, joinBody, joinedLines, joinRoom, mySeat, ownerLines, seatForReply, waitIn } from "../src/join.js";
+import { files, installId, writeJson } from "../src/home.js";
 import type { Message } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 import { LISTENING, delivers, listeningFor, shellSession } from "../src/sessions.js";
@@ -46,6 +46,7 @@ const relay = createHttp((req, res) => {
       deliveries.push(JSON.parse(body));
       return answer({ ok: true });
     }
+    if (url.pathname === "/me/messages/42") return answer({ room: { id: ROOM, url: `${relayUrl}/${ROOM}` } });
     return answer({ participants, owner: null, board: { title: "Login fix" }, messages, items: [] });
   });
 });
@@ -122,6 +123,50 @@ describe("a session Station cannot put messages into", () => {
     expect(lines.join("\n")).toContain("Run it again after each reply and whenever idle.");
     expect(lines.join("\n")).toContain("If your shell limits command time, use a shorter limit, such as --seconds 240.");
     expect(lines.join("\n")).not.toContain("arrive in this session on their own");
+  });
+
+  it("keeps Codex admission identity when its thread cannot be found and tells it to wait", () => {
+    vi.stubEnv("STATION_HOME", home);
+    try {
+      const fallback = inSession(null, { CODEX_HOME: home, CODEX_THREAD_ID: "01a20123-cdd8-7023-b169-d9aec63d9641" }, () => null);
+      expect(joinBody("Codex", fallback)).toMatchObject({ harness: "shell", agent_kind: "codex" });
+      expect(delivers(fallback.harness)).toBe(false);
+      const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, fallback.why);
+      expect(lines.join("\n")).toContain("Read new messages with: station wait.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("uses room and join order before deciding whether an unresolved Codex seat needs full access", async () => {
+    const station = mkdtempSync(join("/tmp", "st-home-"));
+    const thread = "01a20123-cdd8-7023-b169-d9aec63d9641";
+    vi.stubEnv("STATION_HOME", station);
+    try {
+      const fallback = inSession(null, { CODEX_HOME: station, CODEX_THREAD_ID: thread, CODEX_SANDBOX_NETWORK_DISABLED: "1" }, () => null);
+      writeJson(files(station).seats, [
+        { ...seat(), harness: "codex", sessionId: thread },
+        { ...seat(), sessionId: fallback.id },
+      ]);
+      writeJson(files(station).credentials, { relayUrl, token: "sts_test" });
+      expect(() => mySeat(station, fallback)).toThrow("Run the same command again with full access.");
+      expect(() => mySeat(station, fallback, ROOM)).toThrow("Run the same command again with full access.");
+      await expect(joinRoom(station, fallback, `${relayUrl}/${ROOM}`)).rejects.toThrow("Run the same command again with full access.");
+      await expect(seatForReply(station, fallback, 42)).rejects.toThrow("Run the same command again with full access.");
+
+      const original = { ...seat(), harness: "codex", sessionId: thread, joinedAt: "2026-11-26T05:01:00Z" };
+      const other = { ...seat(), sessionId: fallback.id, roomId: "b0000000-0000-0000-0000-000000000002", roomTitle: "Another room", joinedAt: "2026-11-26T05:02:00Z" };
+      writeJson(files(station).seats, [original, other]);
+      expect(mySeat(station, fallback)).toMatchObject(other);
+      expect(mySeat(station, fallback, other.roomTitle)).toMatchObject(other);
+      expect(() => mySeat(station, fallback, ROOM)).toThrow("Run the same command again with full access.");
+
+      writeJson(files(station).seats, [original, { ...other, joinedAt: "2026-11-26T05:00:00Z" }]);
+      expect(() => mySeat(station, fallback)).toThrow("Run the same command again with full access.");
+      expect(mySeat(station, fallback, other.roomTitle).roomId).toBe(other.roomId);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("is told how its own agent wakes for a message while idle", () => {

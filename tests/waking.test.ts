@@ -378,6 +378,23 @@ describe("the agent's last chat", () => {
     await made.handle(credentials, wake({ agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
     expect(outcomes()).toEqual([["queued", null], ["started", null]]);
   });
+
+  it("retries a lost receipt without putting the ask into Codex twice", async () => {
+    const fetchAnswer = globalThis.fetch;
+    const posts = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockImplementationOnce(fetchAnswer);
+    vi.stubGlobal("fetch", posts);
+    const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+    const { made } = waking([seat({ left: false })], { isOpen: () => true, deliver });
+
+    await made.handle(credentials, wake());
+
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(posts).toHaveBeenCalledTimes(2);
+    expect(posts.mock.calls[1]).toEqual(posts.mock.calls[0]);
+    expect(outcomes()).toEqual([["started", null]]);
+  });
 });
 
 describe("a room named as a seat's", () => {
@@ -489,4 +506,3 @@ describe("a session here that holds a Station ask", () => {
     expect(limits().at(-1)).toEqual({ seat: "seat-open", out: null });
   });
 });
-

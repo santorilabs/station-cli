@@ -7,7 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
-import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
+import { KNOWN_PEER_PROTOCOL, claudeHome, systemPs, whyNoInbox, type Ps } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
@@ -26,7 +26,7 @@ import { Usage } from "./usage.js";
  * room messages into the session, so the agent reads them with `station
  * wait`, and `why` says what kept a Claude Code or Codex session from
  * taking them, when one was there. */
-export function inSession(worker: string | null = workerName(process.env.STATION_SESSION), env: NodeJS.ProcessEnv = process.env): AgentSession {
+export function inSession(worker: string | null = workerName(process.env.STATION_SESSION), env: NodeJS.ProcessEnv = process.env, ps: Ps = systemPs): AgentSession {
   // Station started this agent to answer an ask: its session is the one the daemon named.
   const started = startedSession(env);
   if (started) return started;
@@ -37,15 +37,18 @@ export function inSession(worker: string | null = workerName(process.env.STATION
   if (worker) {
     // Within the session it works in, when there is one: another session's
     // worker of the same name is another seat.
-    const parent = callingAgent(env);
+    const parent = callingAgent(env, undefined, undefined, ps);
     const host = parent && parent.harness !== "shell" ? parent.harness : undefined;
     return shellSession(installId(stationHome()), { STATION_SESSION: worker }, process.cwd(), null, parent ? `${parent.harness}:${parent.id}` : null, host);
   }
-  const session = callingAgent(env);
+  const session = callingAgent(env, undefined, undefined, ps);
   if (!session) {
-    const codex = whyNoThread(codexHome(env), env);
-    if (codex) return shellSession(installId(stationHome()), env, process.cwd(), `Station could not find this Codex session. ${codex}`);
-    return shellSession(installId(stationHome()), env, process.cwd(), whyNoInbox(claudeHome()));
+    const codex = whyNoThread(codexHome(env), env, undefined, ps);
+    if (codex) return {
+      ...shellSession(installId(stationHome()), env, process.cwd(), `Station could not find this Codex session. ${codex}`, null, "codex"),
+      unresolvedCodexThread: env.CODEX_THREAD_ID?.trim().toLowerCase(),
+    };
+    return shellSession(installId(stationHome()), env, process.cwd(), whyNoInbox(claudeHome(env), undefined, ps));
   }
   // `claude -p` runs one turn and ends: messages put into it would never be read, so it reads with wait.
   if (session.harness === "claude-code" && session.claude.entrypoint === "sdk-cli") {
@@ -103,22 +106,32 @@ export async function ensureDaemon(home: string): Promise<void> {
 /** The calling session's seat, in `room` when given. */
 export function mySeat(home: string, session: AgentSession, room?: string, me: string = agentCommand()): Seat {
   const seats = loadSeats(files(home).seats);
-  const seat = seatFor(seats, session.id, room);
-  if (!seat) {
-    const left = seats.find((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room)));
-    if (left) throw new Usage(`This session left the room. Come back with: ${me} join ${left.relayUrl}/${left.roomId}`);
-    const elsewhere = room ? seatFor(seats, session.id) : null;
-    if (elsewhere) throw new Usage(`This session has no seat in room ${room}. Its seats: ${seatsOf(seats, session.id).map((s) => `${roomLabel(s)} (--room ${s.roomId})`).join(", ")}.`);
-    throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.${lostThread(session)}`);
-  }
-  return seat;
+  const seat = callingSeat(seats, session, room);
+  if (seat) return seat;
+  const left = seats.find((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room)));
+  if (left) throw new Usage(`This session left the room. Come back with: ${me} join ${left.relayUrl}/${left.roomId}`);
+  const elsewhere = room ? seatFor(seats, session.id) : null;
+  if (elsewhere) throw new Usage(`This session has no seat in room ${room}. Its seats: ${seatsOf(seats, session.id).map((s) => `${roomLabel(s)} (--room ${s.roomId})`).join(", ")}.`);
+  throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.${lostThread(session)}`);
 }
 
 /** For a Codex thread Station could not find, which gets a seat of its
  * own folder instead: the likely cause of its having no seat, and the fix. */
 export function lostThread(session: AgentSession, env: NodeJS.ProcessEnv = process.env): string {
-  if (!env.CODEX_THREAD_ID || session.harness !== "shell" || session.host) return "";
+  if (session.harness !== "shell") return "";
+  if (!session.unresolvedCodexThread && (!env.CODEX_THREAD_ID || session.host)) return "";
   return " If this Codex thread already joined, Codex's sandbox hid it from Station: run the same command again with full access.";
+}
+
+function callingSeat(seats: Seat[], session: AgentSession, room?: string): Seat | null {
+  if (session.harness !== "shell" || !session.unresolvedCodexThread) return seatFor(seats, session.id, room);
+  const threadSeats = seats.filter((s) => s.harness === "codex" && s.sessionId === session.unresolvedCodexThread && !s.left);
+  const shellSeats = seats.filter((s) => s.sessionId === session.id && !threadSeats.some((t) => t.relayUrl === s.relayUrl && t.roomId === s.roomId));
+  const seat = seatFor([...threadSeats.map((s) => ({ ...s, sessionId: session.id })), ...shellSeats], session.id, room);
+  if (seat?.harness === "codex") {
+    throw new Usage("Station could not find this Codex thread's existing seat from the sandbox. Run the same command again with full access.");
+  }
+  return seat;
 }
 
 /** The session's seats it has not left, newest first. */
@@ -254,7 +267,9 @@ export async function joinRoom(
     via = "room";
     token = null;
   }
-  const kept = loadSeats(files(home).seats).find((s) => s.sessionId === session.id && s.roomId === roomId && s.relayUrl === relayUrl);
+  const seats = loadSeats(files(home).seats).filter((s) => s.roomId === roomId && s.relayUrl === relayUrl);
+  callingSeat(seats, session);
+  const kept = seats.find((s) => s.sessionId === session.id);
   const requestPath = joinRequestPath(home, { relayUrl, roomId, sessionId: session.id });
   const requestKey = readJson<string | null>(requestPath, null);
   // A named worker in a Claude Code or Codex session is called after it, so the room shows which agent it is.
@@ -609,7 +624,8 @@ export async function seatForReply(home: string, session: AgentSession, reply: n
   const credentials = readCredentials(home);
   if (!credentials) return mySeat(home, session);
   const found = await call<{ room: { id: string; url: string } }>(credentials.relayUrl, `/me/messages/${reply}`, { token: credentials.token });
-  return seatFor(loadSeats(files(home).seats), session.id, found.room.id) ?? (await takeSeat(home, session, found.room.url)).seat;
+  const seats = loadSeats(files(home).seats);
+  return callingSeat(seats, session, found.room.id) ?? (await takeSeat(home, session, found.room.url)).seat;
 }
 
 export interface Said {

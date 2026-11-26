@@ -24,7 +24,7 @@ export type AgentSession =
    * cannot put messages into it, when a known harness was found but cannot
    * take them. `host`: the Claude Code or Codex session a named worker
    * runs in, which names its seat ("Claude Code · reviewer"). */
-  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null; host?: "claude-code" | "codex" };
+  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null; host?: "claude-code" | "codex"; unresolvedCodexThread?: string };
 
 /** Whether Station puts room messages into this kind of session itself.
  * Every other session reads them with `station wait`. */
@@ -36,7 +36,7 @@ export function workerName(given: unknown): string | null {
 }
 
 /** The session for an agent Station cannot put messages into. */
-export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null, within: string | null = null, host?: "claude-code" | "codex"): AgentSession {
+export function shellSession(install: string, env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd(), why: string | null = null, within: string | null = null, host?: "claude-code" | "codex"): Extract<AgentSession, { harness: "shell" }> {
   const named = workerName(env.STATION_SESSION);
   // Hashed: the join sends the session id to the room, which may be public,
   // and the folder's whole path is not the room's business. A worker in a
