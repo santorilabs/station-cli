@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,6 +110,27 @@ describe("login", () => {
     expect(seen).toContainEqual({ path: "/me/carry", auth: "Bearer str_grok-secret-0123456789abcdef", body: JSON.stringify({ from: guest.token }) });
     expect(takeDeviceReply(dir)).toBe("I can reach you");
     expect(takeDeviceReply(dir)).toBeNull();
+  });
+  it("sends the local agents installed here with the person's own sign-in, and none with an agent's", async () => {
+    const dir = home();
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "codex"), "#!/bin/sh\n");
+    chmodSync(join(bin, "codex"), 0o755);
+    mkdirSync(join(dir, "codex"));
+    const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    // Codex is installed (its program and its folder); Claude Code's folder is here but not its program.
+    Object.assign(process.env, { PATH: bin, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: dir });
+    const sent = () => JSON.parse(seen.filter((call) => call.path === "/api/device/start").at(-1)!.body);
+    try {
+      await (await start(dir)).helper();
+      expect(sent()).toMatchObject({ agent: null, agents: ["codex"] });
+      await (await start(dir, { asAgent: "Grok Bot" })).helper();
+      expect(sent()).not.toHaveProperty("agents");
+    } finally {
+      for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   it("a device link sends the seats this computer joined with no sign-in with its sign-in, for the relay to claim", async () => {
     const dir = home();

@@ -55,6 +55,11 @@ export const LOCAL_AGENTS: LocalAgent[] = [
 
 const installed = (agent: LocalAgent, env: NodeJS.ProcessEnv) => onPath(agent.program, env) !== null && existsSync(agent.home(env));
 
+/** The kinds of local agent installed on this computer: its program on PATH and its own folder. */
+export function foundHere(env: NodeJS.ProcessEnv = process.env): LocalKind[] {
+  return LOCAL_AGENTS.filter((agent) => installed(agent, env)).map((agent) => agent.kind);
+}
+
 export interface Mine {
   agents: { id: string; name: string; kind: string; cut_off?: boolean; installs: { start: string; this_computer?: boolean }[] }[];
   declined: string[];
