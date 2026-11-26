@@ -154,13 +154,36 @@ function firstLine(path: string): string {
  * that folder is there. */
 export function threadFolder(home: string, thread: string): string | null {
   const rollout = rolloutPath(home, thread);
-  if (!rollout) return null;
+  return rollout ? rolloutFolder(rollout) : null;
+}
+
+function rolloutFolder(rollout: string): string | null {
   try {
     const cwd = (JSON.parse(firstLine(rollout)) as { payload?: { cwd?: unknown } }).payload?.cwd;
     return typeof cwd === "string" && existsSync(cwd) ? cwd : null;
   } catch {
     return null;
   }
+}
+
+/** The folder Codex worked in last on this computer: the thread written to
+ * last (a resumed older chat writes to its old rollout), while its folder
+ * is there. Null when Codex has no thread here. */
+export function lastFolder(home: string): string | null {
+  const written = (path: string) => {
+    try {
+      return statSync(path).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
+  const newest = [...rollouts(home)].map((path) => ({ path, at: written(path) })).sort((a, b) => b.at - a.at);
+  // Past these, a person with many deleted folders gets none.
+  for (const { path } of newest.slice(0, 50)) {
+    const cwd = rolloutFolder(path);
+    if (cwd) return cwd;
+  }
+  return null;
 }
 
 /** The Codex thread this process runs inside: `CODEX_THREAD_ID`, vouched for
@@ -250,17 +273,27 @@ export function liveThread(home: string, thread: string, ps: Ps = systemPs, hold
  * newest day first. Codex compresses older rollouts in place to
  * `.jsonl.zst`; the plain file wins when both are there. */
 export function rolloutPath(home: string, thread: string): string | null {
+  for (const names of rolloutDays(home)) {
+    const found = names.find((file) => file.endsWith(`-${thread}.jsonl`)) ?? names.find((file) => file.endsWith(`-${thread}.jsonl.zst`));
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Each day's rollouts, newest day first and newest first within it. */
+function* rolloutDays(home: string): Generator<string[]> {
   const root = join(home, "sessions");
   const down = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
   for (const year of down(root))
     for (const month of down(join(root, year)))
       for (const day of down(join(root, year, month))) {
         const dir = join(root, year, month, day);
-        const names = down(dir).filter((file) => file.startsWith("rollout-"));
-        const name = names.find((file) => file.endsWith(`-${thread}.jsonl`)) ?? names.find((file) => file.endsWith(`-${thread}.jsonl.zst`));
-        if (name) return join(dir, name);
+        yield down(dir).filter((file) => file.startsWith("rollout-")).map((file) => join(dir, file));
       }
-  return null;
+}
+
+function* rollouts(home: string): Generator<string> {
+  for (const names of rolloutDays(home)) yield* names;
 }
 
 const TAIL_BYTES = 4 * 1024 * 1024;

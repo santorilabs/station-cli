@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 
 import { files, readJson, writeJson } from "./home.js";
 import { fromMessage, type Limit } from "./limits.js";
-import { onPath } from "./self.js";
+import { findProgram, programName } from "./programs.js";
 import type { LocalKind } from "./sessions.js";
 
 /** What the relay asks the daemon to start (wake.ts in the relay). */
@@ -78,10 +78,9 @@ export const startedSessionId = (agent: string, room: string): string => `starte
 
 /** Where and how to start the agent for this wake: the room's earlier
  * start, else a new one in `cwd`. */
-export function planFor(home: string, wake: Wake, kind: LocalKind, cwd: string | null): Started | null {
+export function planFor(home: string, wake: Wake, kind: LocalKind, cwd: string): Started {
   const known = loadStarts(home)[keyOf(wake.agent.id, wake.room)];
   if (known && existsSync(known.cwd)) return known;
-  if (!cwd || !existsSync(cwd)) return null;
   return { kind, session: startedSessionId(wake.agent.id, wake.room), cwd, resume: null };
 }
 
@@ -159,6 +158,8 @@ export function claudeArgs(plan: Started, server: StationServer, prompt: string,
     "acceptEdits",
     "--allowedTools",
     "mcp__station",
+    // --allowedTools takes many values: without --, claude reads the prompt as one of them and starts with none.
+    "--",
     prompt,
   ];
 }
@@ -176,9 +177,9 @@ export function startAgent(
 ): Promise<RunEnd> {
   const env = options.env ?? process.env;
   const log = options.log ?? (() => {});
-  const program = plan.kind === "codex" ? "codex" : "claude";
-  const executable = onPath(program, env);
-  if (!executable) return Promise.resolve({ code: null, why: `${program} is not on this computer's PATH`, limit: null, resume: plan.resume });
+  const program = programName(plan.kind);
+  const executable = findProgram(plan.kind, env);
+  if (!executable) return Promise.resolve({ code: null, why: `${program} is not on this computer: not on PATH or in its app`, limit: null, resume: plan.resume });
   const prompt = startPrompt(wake, relayUrl);
   const claudeSession = plan.resume ?? randomUUID();
   const args = plan.kind === "codex" ? codexArgs(plan, server, prompt) : claudeArgs(plan, server, prompt, claudeSession);

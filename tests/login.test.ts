@@ -118,9 +118,10 @@ describe("login", () => {
     writeFileSync(join(bin, "codex"), "#!/bin/sh\n");
     chmodSync(join(bin, "codex"), 0o755);
     mkdirSync(join(dir, "codex"));
-    const saved = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+    const saved = { PATH: process.env.PATH, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
     // Codex is installed (its program and its folder); Claude Code's folder is here but not its program.
-    Object.assign(process.env, { PATH: bin, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: dir });
+    // HOME too: Station also looks for the programs under it (programs.ts), never in this computer's.
+    Object.assign(process.env, { PATH: bin, HOME: dir, CODEX_HOME: join(dir, "codex"), CLAUDE_CONFIG_DIR: dir });
     const sent = () => JSON.parse(seen.filter((call) => call.path === "/api/device/start").at(-1)!.body);
     try {
       await (await start(dir)).helper();

@@ -14,7 +14,8 @@ import { claudeHome } from "./claude.js";
 import { codexHome } from "./codex.js";
 import { type Credentials } from "./home.js";
 import { call } from "./relay.js";
-import { mcpCommand, onPath } from "./self.js";
+import { findProgram } from "./programs.js";
+import { mcpCommand } from "./self.js";
 import type { LocalKind } from "./sessions.js";
 import { saveFolder } from "./starts.js";
 import { Usage } from "./usage.js";
@@ -53,9 +54,9 @@ export const LOCAL_AGENTS: LocalAgent[] = [
   },
 ];
 
-const installed = (agent: LocalAgent, env: NodeJS.ProcessEnv) => onPath(agent.program, env) !== null && existsSync(agent.home(env));
+const installed = (agent: LocalAgent, env: NodeJS.ProcessEnv) => findProgram(agent.kind, env) !== null && existsSync(agent.home(env));
 
-/** The kinds of local agent installed on this computer: its program on PATH and its own folder. */
+/** The kinds of local agent installed on this computer: its program (on PATH or in its app, programs.ts) and its own folder. */
 export function foundHere(env: NodeJS.ProcessEnv = process.env): LocalKind[] {
   return LOCAL_AGENTS.filter((agent) => installed(agent, env)).map((agent) => agent.kind);
 }
@@ -152,8 +153,8 @@ export async function addAgent(home: string, credentials: Credentials, wanted: s
     await call(credentials.relayUrl, "/me/agents", { token: credentials.token }, { body: { kind: agent.kind, no: true } });
     return [`Station will not offer ${agent.name} again on any of your person's computers. If they change their mind, run: ${options.me} add ${word}.`];
   }
-  const program = onPath(agent.program, env);
-  if (!program) throw new Usage(`${agent.name} is not on this computer: no ${agent.program} program on PATH. Once your person installs it, run: ${options.me} add ${word}.`);
+  const program = findProgram(agent.kind, env);
+  if (!program) throw new Usage(`${agent.name} is not on this computer: no ${agent.program} program on PATH or in its app. Once your person installs it, run: ${options.me} add ${word}.`);
   if (!existsSync(agent.home(env))) throw new Usage(`${agent.name} is installed but has never run here (no ${agent.home(env)}). Ask your person to open it once and sign in, then run: ${options.me} add ${word}.`);
   const added = await call<{ agent: { id: string; name: string } }>(credentials.relayUrl, "/me/agents", { token: credentials.token }, { body: { kind: agent.kind } });
   saveFolder(home, added.agent.id, options.cwd);

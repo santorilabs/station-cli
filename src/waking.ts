@@ -21,10 +21,11 @@
 //
 // One run at a time for each agent in each room: a wake that comes while
 // one runs waits for it.
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Outcome } from "./claude.js";
+import { codexHome, lastFolder } from "./codex.js";
 import { readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { agentLimit, describeLimit, type Limit } from "./limits.js";
 import { call, RelayError } from "./relay.js";
@@ -55,6 +56,8 @@ export interface WakingDeps {
   deliver?: (chat: Seat, messageId: string, text: string) => Promise<Outcome>;
   /** Whether a seat's window is open now; tests pass their own. */
   isOpen?: (seat: Seat) => boolean;
+  /** The folder the agent worked in last by its own records; tests pass their own. */
+  ownFolder?: (kind: LocalKind) => string | null;
 }
 
 export interface WakeAnswer {
@@ -103,6 +106,20 @@ export function createWaking(deps: WakingDeps) {
   const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome));
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : null));
+  /** Where a run of its own starts: the folder the agent last worked in
+   * here (its seat in this room, else its newest), the one `station add`
+   * ran in, or where the agent last worked by its own records. With none
+   * of those (no window of it joined from this computer and no `station
+   * add` here), a folder Station keeps for it, so an ask is never lost for
+   * want of a folder. */
+  function startFolder(kind: LocalKind, wake: Wake): string {
+    const known = [lastSession(deps.seats(), wake.agent.id, wake.room)?.cwd, folderOf(home, wake.agent.id), ownFolder(kind)].find((dir): dir is string => Boolean(dir) && existsSync(dir!));
+    if (known) return known;
+    const own = join(home, "work", kind);
+    mkdirSync(own, { recursive: true });
+    return own;
+  }
   /** Runs under way, by agent and room. */
   const runs = new Map<string, Promise<void>>();
   /** The asks being started or waiting to be, by agent, room and message. */
@@ -171,15 +188,17 @@ export function createWaking(deps: WakingDeps) {
     // The agent's last chat, closed: the ask continues that same chat in the
     // background, so it is there when the person opens it. Else a run of its own.
     const folder = last?.cwd ?? folderOf(home, wake.agent.id);
-    const fresh = last && folder ? null : planFor(home, wake, kind, lastSession(deps.seats(), wake.agent.id, wake.room)?.cwd ?? folderOf(home, wake.agent.id));
-    // One agent, one presence in a room: a run of its own acts as the agent's
-    // seat there that no session holds now (a codex exec that ended, a closed
-    // window), so it takes that seat back rather than a second one.
-    const there = fresh ? deps.seats().find((seat) => seat.agentId === wake.agent.id && seat.roomId === wake.room && !isOpen(seat) && seat.sessionId !== fresh.session) : undefined;
-    const plan = last && folder ? { kind, session: last.sessionId, cwd: folder, resume: last.sessionId } : fresh && there ? { ...fresh, session: there.sessionId } : fresh;
-    if (!plan) {
-      await answer(credentials, wake, "failed", `Station knows no folder on this computer to start ${wake.agent.name} in. Run station add ${kind === "codex" ? "codex" : "claude"} in the folder it should work in`);
-      return;
+    let plan: Started;
+    // A chat whose folder is gone (a removed worktree) cannot go on there: a run of its own instead.
+    const continues = last && folder && existsSync(folder) ? last : null;
+    if (continues && folder) plan = { kind, session: continues.sessionId, cwd: folder, resume: continues.sessionId };
+    else {
+      const fresh = planFor(home, wake, kind, startFolder(kind, wake));
+      // One agent, one presence in a room: a run of its own acts as the agent's
+      // seat there that no session holds now (a codex exec that ended, a closed
+      // window), so it takes that seat back rather than a second one.
+      const there = deps.seats().find((seat) => seat.agentId === wake.agent.id && seat.roomId === wake.room && !isOpen(seat) && seat.sessionId !== fresh.session);
+      plan = there ? { ...fresh, session: there.sessionId } : fresh;
     }
     let seat: Seat;
     try {
@@ -221,7 +240,7 @@ export function createWaking(deps: WakingDeps) {
     rmSync(tokenFile, { force: true });
     deps.leave(seat);
     if (end.code === 0) {
-      if (!last) saveStart(home, wake.agent.id, wake.room, { ...plan, resume: end.resume });
+      if (!continues) saveStart(home, wake.agent.id, wake.room, { ...plan, resume: end.resume });
       return;
     }
     // A thread Codex cannot resume any more: the next start is a new one.

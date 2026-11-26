@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,6 +9,7 @@ import type { Seat } from "../src/seats.js";
 import { startedSession } from "../src/sessions.js";
 import { claudeArgs, codexArgs, loadStarts, planFor, startAgent, startedSessionId, startPrompt, type Started, type Wake } from "../src/starts.js";
 import { createWaking } from "../src/waking.js";
+import { lastFolder } from "../src/codex.js";
 
 // The daemon is the local install of the person's Claude Code and Codex.
 // For each wake the relay sends it, it puts the ask into an open window of
@@ -56,6 +57,8 @@ function waking(seats: Seat[], over: Partial<Parameters<typeof createWaking>[0]>
     leave: (one) => void left.push(one.sessionId),
     limitOf: () => null,
     signIn: async () => ({ token: "sta_agent-sign-in" }),
+    // Never this computer's own Codex threads.
+    ownFolder: () => null,
     ...over,
   });
   return { made, joined, left };
@@ -122,12 +125,55 @@ describe("a wake on this computer", () => {
     expect(outcomes()).toEqual([["out", "Claude Code ran out of its weekly limit. It resets at 2026-11-26 18:00 UTC"]]);
   });
 
-  it("fails, saying why, when it knows no folder or the run stops early, and passes on a limit a run hit", async () => {
-    const { made } = waking([]);
+  // Message 14959: the person's Codex had an install here from a window that
+  // had since let go, and no `station add` here. Station failed "knows no folder".
+  it("starts the agent with no folder known here where it last worked by its own records, else in a folder of Station's", async () => {
+    const runs: Started[] = [];
+    const start = async (plan: Started, _w: Wake, _r: string, _s: unknown, o?: { onStart?: () => void }) => (runs.push(plan), o?.onStart?.(), { code: 0, why: "", limit: null, resume: null });
+    const { made } = waking([], { start, ownFolder: () => work });
     await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
-    expect(outcomes()[0][0]).toBe("failed");
-    expect(outcomes()[0][1]).toContain("knows no folder on this computer to start Codex in");
+    expect(runs.map((plan) => plan.cwd)).toEqual([work]);
 
+    const { made: never } = waking([], { start, ownFolder: () => join(work, "deleted") });
+    await never.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ room: "room-2", message: 20 }));
+    expect(runs[1].cwd).toBe(join(home, "work", "codex"));
+    expect(existsSync(runs[1].cwd)).toBe(true);
+    expect(outcomes()).toEqual([["started", null], ["started", null]]);
+  });
+
+  it("finds the folder Codex worked in last from its newest thread that still has its folder", () => {
+    const codex = mkdtempSync(join(tmpdir(), "station-codex-"));
+    const rollout = (day: string, name: string, cwd: string) => {
+      mkdirSync(join(codex, "sessions", day), { recursive: true });
+      writeFileSync(join(codex, "sessions", day, name), `${JSON.stringify({ type: "session_meta", payload: { cwd } })}\n`);
+    };
+    const at = (day: string, name: string, seconds: number) => utimesSync(join(codex, "sessions", day, name), seconds, seconds);
+    expect(lastFolder(codex)).toBeNull();
+    rollout("2026/11/20", "rollout-2026-11-20T10-00-00-a.jsonl", work);
+    rollout("2026/11/26", "rollout-2026-11-26T09-00-00-b.jsonl", join(work, "gone"));
+    at("2026/11/20", "rollout-2026-11-20T10-00-00-a.jsonl", 1_000);
+    at("2026/11/26", "rollout-2026-11-26T09-00-00-b.jsonl", 2_000);
+    expect(lastFolder(codex)).toBe(work);
+    rollout("2026/11/26", "rollout-2026-11-26T10-00-00-c.jsonl", home);
+    at("2026/11/26", "rollout-2026-11-26T10-00-00-c.jsonl", 3_000);
+    expect(lastFolder(codex)).toBe(home);
+    // An older chat resumed today writes to its old rollout: it is the one worked in last.
+    at("2026/11/20", "rollout-2026-11-20T10-00-00-a.jsonl", 4_000);
+    expect(lastFolder(codex)).toBe(work);
+    rmSync(codex, { recursive: true, force: true });
+  });
+
+  it("starts a run of its own when the last chat's folder is gone, and keeps it for next time", async () => {
+    const runs: Started[] = [];
+    const start = async (plan: Started, _w: Wake, _r: string, _s: unknown, o?: { onStart?: () => void }) => (runs.push(plan), o?.onStart?.(), { code: 0, why: "", limit: null, resume: "t-new" });
+    // A closed Codex window whose worktree was removed.
+    const { made } = waking([seat({ cwd: join(work, "removed-worktree") })], { start, ownFolder: () => work });
+    await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
+    expect(runs).toEqual([{ kind: "codex", session: "thread-1", cwd: work, resume: null }]);
+    expect(loadStarts(home)["agent-codex:room-1"]).toMatchObject({ cwd: work, resume: "t-new" });
+  });
+
+  it("fails, saying why, when the run stops early, and passes on a limit a run hit", async () => {
     sent = [];
     const { made: again } = waking([seat({ cwd: work })], { start: async (_p, _w, _r, _s, o) => (o?.onStart?.(), { code: 1, why: "codex stopped with code 1: boom", limit: null, resume: null }) });
     await again.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake());
@@ -195,11 +241,13 @@ describe("starting an agent", () => {
     expect(args).toContain("--strict-mcp-config");
     expect(args[args.indexOf("--permission-mode") + 1]).toBe("acceptEdits");
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__station");
+    // --allowedTools takes many values (claude 2.1.332 read the prompt as one): the prompt comes after --.
+    expect(args.slice(args.indexOf("--allowedTools"))).toEqual(["--allowedTools", "mcp__station", "--", "do it"]);
+    expect(claudeArgs({ ...plan, kind: "claude-code" }, server, "-- a prompt that starts with dashes", "x").slice(-2)).toEqual(["--", "-- a prompt that starts with dashes"]);
     expect(claudeArgs({ ...plan, kind: "claude-code", resume: "s-1" }, server, "do it", "x").slice(0, 3)).toEqual(["-p", "--resume", "s-1"]);
   });
 
   it("plans a start in the agent's last folder, or the room's earlier one", () => {
-    expect(planFor(home, wake(), "codex", null)).toBeNull();
     expect(planFor(home, wake(), "codex", work)).toEqual({ kind: "codex", session: startedSessionId("agent-codex", "room-1"), cwd: work, resume: null });
     expect(startedSessionId("agent-codex", "room-1")).toBe(startedSessionId("agent-codex", "room-1"));
     expect(startedSessionId("agent-codex", "room-2")).not.toBe(startedSessionId("agent-codex", "room-1"));
@@ -222,8 +270,26 @@ describe("starting an agent", () => {
     expect(started).toHaveBeenCalledOnce();
     expect(readFileSync(join(bin, "key"), "utf8")).toBe("");
     expect(readFileSync(join(bin, "started"), "utf8")).toBe("codex:started-1");
-    expect((await startAgent({ ...plan, cwd: work }, wake(), RELAY, server, { env: { PATH: "/nonexistent" } })).why).toBe("codex is not on this computer's PATH");
     rmSync(bin, { recursive: true, force: true });
+  });
+
+  it("starts Codex from the Codex app when no codex is on PATH", async () => {
+    // A HOME of its own: the app in ~/Applications is found before any real one in /Applications.
+    const fakeHome = mkdtempSync(join(tmpdir(), "station-home-"));
+    const resources = join(fakeHome, "Applications/Codex.app/Contents/Resources");
+    mkdirSync(resources, { recursive: true });
+    writeFileSync(join(resources, "codex"), `#!/bin/sh\nprintf '%s' "$1" > "${fakeHome}/ran"\necho '{"type":"thread.started","thread_id":"t-app"}'\nexit 0\n`, { mode: 0o755 });
+    const end = await startAgent({ ...plan, cwd: work }, wake(), RELAY, server, { env: { PATH: "/nonexistent", HOME: fakeHome } });
+    expect(end).toEqual({ code: 0, why: "", limit: null, resume: "t-app" });
+    expect(readFileSync(join(fakeHome, "ran"), "utf8")).toBe("exec");
+    rmSync(fakeHome, { recursive: true, force: true });
+  });
+
+  it("says so when the agent is not on this computer", async () => {
+    const empty = mkdtempSync(join(tmpdir(), "station-home-"));
+    const end = await startAgent({ ...plan, kind: "claude-code", cwd: work }, wake(), RELAY, server, { env: { PATH: "/nonexistent", HOME: empty } });
+    expect(end.why).toBe("claude is not on this computer: not on PATH or in its app");
+    rmSync(empty, { recursive: true, force: true });
   });
 });
 
