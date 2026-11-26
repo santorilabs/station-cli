@@ -208,7 +208,7 @@ describe("a session Station cannot put messages into", () => {
     expect(text).toContain("A webhook, for a hosted agent such as a Grok Bot routine: needs your person.");
     expect(text).toContain("(cron, an automation): needs this computer signed in to Station.");
     expect(text).toContain("Claude Code or Codex on a computer: needs this computer signed in to Station.");
-    expect(text).toContain("run `station login` and give your person its link now");
+    expect(text).toContain("run `station login` and give your person the link privately. After they click Approve, run the step.");
     expect(text).toContain("If this session ends first, nothing is set up: tell your person so");
     // Claude Code and Codex get messages while open: keeping a wait running is not one of their ways.
     const delivered = joinedLines("station", { seat: { ...s, harness: "claude-code" }, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
