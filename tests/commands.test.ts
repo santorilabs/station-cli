@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 
-import { answerText, asideText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, usageLine } from "../src/commands.js";
+import { answerText, asideText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, unknownCommand, usageLine } from "../src/commands.js";
 
 // The CLI knows no command Station defines by name: a tool's listing says
 // it is a command, and its schema says what the flags are. These tools
@@ -133,5 +133,58 @@ describe("commands Station defines", () => {
     const read = { content: [{ type: "text" as const, text: "a.md at rev 3.", annotations: { audience: ["assistant" as const] } }, { type: "text" as const, text: "# A\n" }] };
     expect(answerText(read)).toBe("# A\n");
     expect(asideText(read)).toBe("a.md at rev 3.");
+  });
+
+  // The task tools and the recipes as Station lists them (apps/relay/src/mcp.ts),
+  // and what real agents typed with only a shell: Grok Build ran
+  // `station task done 1684 --report "..."` and `station handoff`, Codex `station take`.
+  const number = { type: "integer", description: "The task's message id in this room." };
+  const TAKE = tool("task_take", { command: "task take", args: ["message"], aliases: { take: "task take" }, usage: "take a message as your task" }, { message: number }, ["message"]);
+  const DONE = tool("task_done", { command: "task done", args: ["message"], usage: "mark your task done" }, { message: number, result: { type: "integer", description: "A different reply of yours." } }, ["message"]);
+  const RELEASE = tool("task_release", { command: "task release", args: ["message"], usage: "give up a task you took" }, { message: number }, ["message"]);
+  const RECIPE: Tool = { ...tool("recipe", { command: "recipe", args: ["name"], aliases: { handoff: "recipe handoff" }, usage: "print a recipe's steps" }, { name: { type: "string" } }), inputSchema: { type: "object", properties: { name: { type: "string" } } } };
+  const STATION = [...TOOLS, TAKE, DONE, RELEASE, RECIPE];
+  const OWN = ["join", "say", "wait", "read", "status", "leave"];
+  const typed = async (argv: string[]) => {
+    const found = commandFrom(STATION, argv);
+    return found ? { tool: found.tool.name, inputs: await inputs(found.tool, found.rest) } : null;
+  };
+
+  it("station task take, done and release each run their tool on the message named", async () => {
+    expect(await typed(["task", "take", "12"])).toEqual({ tool: "task_take", inputs: { message: 12 } });
+    expect(await typed(["task", "done", "12"])).toEqual({ tool: "task_done", inputs: { message: 12 } });
+    expect(await typed(["task", "done", "12", "--result", "15"])).toEqual({ tool: "task_done", inputs: { message: 12, result: 15 } });
+    expect(await typed(["task", "release", "12", "--room", "r1"])).toEqual({ tool: "task_release", inputs: { message: 12, room: "r1" } });
+    await expect(typed(["task", "take"])).rejects.toThrow("task take needs <message>.");
+    expect(groupOf(STATION, "task").map((one) => cliOf(one)!.command)).toEqual(["task take", "task done", "task release"]);
+  });
+
+  it("refuses a flag a task command does not have, and shows the ones it has", async () => {
+    await expect(typed(["task", "done", "1684", "--report", "Joined and listening."])).rejects.toThrow("task done has no --report.\n\nstation task done <message> [--room <room>] [--result <result>]\nstation task done --help says what each one is.");
+  });
+
+  it("reads another word for a command as the words it stands for: station take 12, station handoff", async () => {
+    expect(await typed(["take", "12"])).toEqual({ tool: "task_take", inputs: { message: 12 } });
+    expect(await typed(["handoff"])).toEqual({ tool: "recipe", inputs: { name: "handoff" } });
+    // Only the first word, and only once: a word that stands for itself finds nothing.
+    expect(commandFrom(STATION, ["task", "handoff"])).toBeNull();
+    expect(commandFrom([tool("loop", { command: "loop go", args: [], aliases: { again: "again" } }, {})], ["again"])).toBeNull();
+    // A listing from before aliases has none.
+    expect(cliOf(LIST)!.aliases).toEqual({});
+  });
+
+  it("answers an unknown command with the closest real one, then the names", () => {
+    const names = "The commands: join, say, wait, read, status, leave, shelf, put, mark, task, recipe. station help says what each does.";
+    expect(unknownCommand("station", "tasks", OWN, STATION)).toBe(`Unknown command: tasks. Did you mean station task? ${names}`);
+    expect(unknownCommand("station", "done", OWN, STATION)).toBe(`Unknown command: done. Did you mean station task done? ${names}`);
+    expect(unknownCommand("station", "recipes", OWN, STATION)).toBe(`Unknown command: recipes. Did you mean station recipe? ${names}`);
+    expect(unknownCommand("station", "statu", OWN, STATION)).toBe(`Unknown command: statu. Did you mean station status? ${names}`);
+    expect(unknownCommand("station", "task_s", OWN, STATION)).toBe(`Unknown command: task_s. Did you mean station task? ${names}`);
+    // A short word names no command it merely starts or resembles: following a wrong guess runs it.
+    for (const word of ["s", "st", "lea", "send", "sya", "r", "me"]) expect(unknownCommand("station", word, OWN, STATION), word).toBe(`Unknown command: ${word}. ${names}`);
+    expect(unknownCommand("station", "hand-off", OWN, STATION)).toBe(`Unknown command: hand-off. Did you mean station handoff? ${names}`);
+    expect(unknownCommand("station", "xyzzy", OWN, STATION)).toBe(`Unknown command: xyzzy. ${names}`);
+    // Station out of reach and no list kept: the CLI's own commands still answer.
+    expect(unknownCommand("station", "reed", OWN, [])).toBe("Unknown command: reed. Did you mean station read? The commands: join, say, wait, read, status, leave. station help says what each does.");
   });
 });

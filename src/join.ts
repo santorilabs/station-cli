@@ -422,6 +422,8 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
     lines.push(listening?.line(`${me} wait --room ${seat.roomId}`) ?? `Read new messages with: ${me} wait. It prints new messages when they arrive; waiting costs nothing. Run it again after each reply and whenever idle. If your shell limits command time, use a shorter limit, such as --seconds 240.`);
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
+  // The task and handoff commands, where a CLI seat reads them: the page that has them (how/cli) is one it may never open.
+  lines.push(`When a message asks for work you will do (not a question or news), take it before you start: ${me} task take <its number>. After your reply in its thread: ${me} task done <its number>. When you are asked to hand this session off to another agent: ${me} handoff.`);
   lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
   return lines;
 }

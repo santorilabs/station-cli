@@ -7,7 +7,9 @@
 // A tool is offered as a command when its listing carries
 // _meta "station/cli": { command, args, stdin?, usage }. `command` is the
 // word after `station`, or two words ("board ls") for one of a group, and
-// `station board` alone lists the group; `args` are the inputs given in order without a
+// `station board` alone lists the group; `aliases` are other words for it
+// ({ "take": "task take" }: `station take 12` runs `station task take 12`);
+// `args` are the inputs given in order without a
 // flag; every other input is --its-name (an input named if_rev is
 // --if-rev; a list of objects takes each as JSON); `stdin` names the input read from stdin when it is not given,
 // and that input also takes @<path> for a file's text. What the flags are,
@@ -18,6 +20,7 @@ import { readFileSync } from "node:fs";
 
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 
+import { distance } from "./args.js";
 import { files, readJson } from "./home.js";
 import { Usage } from "./usage.js";
 
@@ -26,6 +29,8 @@ interface CliMeta {
   args: string[];
   stdin?: string;
   usage?: string;
+  /** Other words for it, each with the words it stands for. */
+  aliases: Record<string, string>;
 }
 
 /** One input as the tool's JSON Schema describes it. */
@@ -41,7 +46,8 @@ interface Prop {
 export function cliOf(tool: Tool): CliMeta | null {
   const meta = tool._meta?.["station/cli"] as Partial<CliMeta> | undefined;
   if (!meta || typeof meta.command !== "string" || !/^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*)?$/.test(meta.command)) return null;
-  return { command: meta.command, args: Array.isArray(meta.args) ? meta.args.filter((arg) => typeof arg === "string") : [], stdin: typeof meta.stdin === "string" ? meta.stdin : undefined, usage: typeof meta.usage === "string" ? meta.usage : undefined };
+  const aliases = Object.fromEntries(Object.entries(meta.aliases ?? {}).filter(([word, means]) => /^[a-z][a-z0-9-]*$/.test(word) && typeof means === "string"));
+  return { command: meta.command, args: Array.isArray(meta.args) ? meta.args.filter((arg) => typeof arg === "string") : [], stdin: typeof meta.stdin === "string" ? meta.stdin : undefined, usage: typeof meta.usage === "string" ? meta.usage : undefined, aliases };
 }
 
 /** The tools Station listed last, without asking it. */
@@ -55,12 +61,39 @@ export function commandNamed(tools: Tool[], command: string): Tool | null {
 }
 
 /** The command the words after `station` start with, two words before
- * one, and the words left for it. */
-export function commandFrom(tools: Tool[], argv: string[]): { tool: Tool; rest: string[] } | null {
+ * one, and the words left for it. A first word that is another word for a
+ * command (`take` for "task take") is read as the words it stands for. */
+export function commandFrom(tools: Tool[], argv: string[], aliased = false): { tool: Tool; rest: string[] } | null {
   const two = argv.length > 1 ? commandNamed(tools, `${argv[0]} ${argv[1]}`) : null;
   if (two) return { tool: two, rest: argv.slice(2) };
   const one = argv.length ? commandNamed(tools, argv[0]) : null;
-  return one ? { tool: one, rest: argv.slice(1) } : null;
+  if (one) return { tool: one, rest: argv.slice(1) };
+  const means = aliased || !argv.length ? undefined : tools.map((tool) => cliOf(tool)?.aliases[argv[0]]).find(Boolean);
+  return means ? commandFrom(tools, [...means.split(" "), ...argv.slice(1)], true) : null;
+}
+
+/** The command a mistyped word most likely is, or null. Stricter than for
+ * a flag, since following a wrong guess runs another command (`log` must
+ * not suggest `logout`): the word with letters after it (`tasks`), the
+ * first 4 letters or more of one, or 1 letter off (2 in a word of 7 or more). */
+function closestCommand(word: string, known: string[]): string | null {
+  const starts = known.filter((one) => (one.length >= 3 && word.startsWith(one)) || (word.length >= 4 && one.startsWith(word))).sort((a, b) => b.length - a.length)[0];
+  if (starts) return starts;
+  const near = known.map((one) => ({ one, far: distance(word, one) })).sort((a, b) => a.far - b.far)[0];
+  return near && near.far <= (word.length >= 7 ? 2 : 1) ? near.one : null;
+}
+
+/** What a word that is no command gets back: the closest real command,
+ * then the names only. The whole help is over 5 KB, and an agent asked
+ * for none of it. `own`: the CLI's own commands, as the help lists them. */
+export function unknownCommand(me: string, word: string, own: readonly string[], tools: Tool[]): string {
+  const offered = tools.flatMap((tool) => cliOf(tool)?.command ?? []);
+  const groups = [...new Set(offered.map((command) => command.split(" ")[0]))];
+  const aliases = tools.flatMap((tool) => Object.keys(cliOf(tool)?.aliases ?? {}));
+  const typed = word.toLowerCase().replace(/_/g, "-");
+  // The second word of a command, typed alone: `done` is "task done".
+  const near = offered.find((command) => command.split(" ")[1] === typed) ?? closestCommand(typed, [...own, ...groups, ...aliases]);
+  return `Unknown command: ${word}.${near ? ` Did you mean ${me} ${near}?` : ""} The commands: ${[...own, ...groups].join(", ")}. ${me} help says what each does.`;
 }
 
 /** The tools whose command is one of this group: `board` for "board ls". */

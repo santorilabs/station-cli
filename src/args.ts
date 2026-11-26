@@ -66,7 +66,8 @@ export const COMMAND_FLAGS = {
 export type Flag = (typeof COMMAND_FLAGS)[keyof typeof COMMAND_FLAGS][number] | "help";
 
 
-function distance(a: string, b: string): number {
+/** How many letters to add, drop or change to get from one word to the other. */
+export function distance(a: string, b: string): number {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const next = [i];

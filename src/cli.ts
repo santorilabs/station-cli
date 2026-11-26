@@ -22,7 +22,7 @@ import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, st
 import { hooksJoinLine, removeHooks } from "./hooks.js";
 import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
-import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
+import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { letInText } from "./mark.js";
 import { nodeTooOld } from "./node.js";
@@ -732,11 +732,9 @@ async function main(argv: string[]): Promise<number> {
       if (!found) {
         // `station board`: the commands of that group, and nothing done.
         const group = groupOf(tools, command);
-        if (!group.length) {
-          // The names only: the whole help is over 5 KB, and an agent asked for none of it.
-          const groups = [...new Set(tools.flatMap((tool) => cliOf(tool)?.command.split(" ")[0] ?? []))];
-          throw new Usage(`Unknown command: ${command}. The commands: ${[...VISIBLE, ...groups].join(", ")}. ${me} help says what each does.`);
-        }
+        // A tool's own name, as the recipes give it: `station room_item --title handoff.md` is `station tool room_item ...`.
+        if (!group.length && tools.some((tool) => tool.name === command)) return toolCommand({ home, args: argv, out, me });
+        if (!group.length) throw new Usage(unknownCommand(me, command, VISIBLE, tools));
         const lines = commandLines(me, group).slice(1).join("\n");
         const asked = rawArgs.filter((word) => word !== "--help" && word !== "help");
         if (asked.length) throw new Usage(`${me} ${command} has no ${asked[0]}.\n\n${lines}`);
@@ -750,7 +748,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const inputs = await inputsFrom(me, tool, rest);
       // With no --room, the room this session has a seat in.
-      if ("room" in (tool.inputSchema.properties ?? {}) && inputs.room === undefined) {
+      if ("room" in (tool.inputSchema.properties ?? {}) && inputs.room === undefined && (seat || ((tool.inputSchema.required as string[] | undefined) ?? []).includes("room"))) {
         if (!seat) throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.${session ? lostThread(session) : ""}`);
         inputs.room = `${seat.relayUrl}/${seat.roomId}`;
       }

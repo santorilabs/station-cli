@@ -144,6 +144,30 @@ describe("station help", () => {
   });
 });
 
+describe("a word that is no command", () => {
+  // Station out of reach, so the list it gave last is used.
+  const run = (args: string[]) => {
+    const home = mkdtempSync(join(tmpdir(), "station-unknown-"));
+    const item = { name: "room_item", title: "Put something on the board", description: "Put text on the board.", inputSchema: { type: "object", properties: { title: { type: "string", description: "Its name." } } } };
+    const take = { name: "task_take", inputSchema: { type: "object" }, _meta: { "station/cli": { command: "task take", args: ["message"], aliases: { take: "task take" } } } };
+    writeFileSync(join(home, "tools.json"), JSON.stringify([item, take]));
+    return spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), ...args], { env: { ...process.env, STATION_HOME: home, STATION_RELAY_URL: "http://127.0.0.1:9" }, encoding: "utf8" });
+  };
+
+  it("names the closest command and lists the rest, as Grok Build's station tasks got none", () => {
+    const answer = run(["tasks"]);
+    expect(answer.status).toBe(2);
+    expect(answer.stderr).toMatch(/^Unknown command: tasks\. Did you mean station task\? The commands: login, .*, webhook, task\. station help says what each does\.\n$/);
+  });
+
+  it("runs a tool typed by its own name, as the recipes name them: station room_item is station tool room_item", () => {
+    const answer = run(["room_item", "--help"]);
+    expect(answer.status).toBe(0);
+    expect(answer.stdout).toContain("station tool room_item [flags]");
+    expect(answer.stdout).toContain("--title <string>");
+  });
+});
+
 function claudeHomeWith(entries: { pid: number; start?: string; keys?: { token: string; start?: string }[]; protocol?: number; inbox?: boolean }[]): string {
   const home = mkdtempSync(join(tmpdir(), "station-claude-"));
   mkdirSync(join(home, "sessions"));
