@@ -41,7 +41,7 @@ export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[
 }
 
 export function askNewsFrame(seat: Seat, news: Message[]): string {
-  return askNewsText(roomLabel(seat), news.map((m) => m.body));
+  return askNewsText(roomLabel(seat), news.map((m) => ({ body: m.body, message: m.event?.message })));
 }
 
 /** Someone asking to join the room: an asked event in the stream. */

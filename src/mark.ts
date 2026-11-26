@@ -200,12 +200,17 @@ export function chatHeader(room: string, seatName: string): string {
 }
 
 /** What became of the reader's messages to agents (the relay's unreached,
- * handed, out and lapsed lines), one line each. Lines alike are one message to several agents
- * that share a name, so they show once with the count. */
-export function askNewsText(room: string, bodies: string[]): string {
+ * handed, out and lapsed lines), one line each, with the message it is
+ * about (its event's message) when the line has it. Lines alike about one
+ * message are one message to several agents that share a name, so they
+ * show once with the count. */
+export function askNewsText(room: string, news: { body: string; message?: number | null }[]): string {
   const counts = new Map<string, number>();
-  for (const body of bodies) counts.set(body, (counts.get(body) ?? 0) + 1);
-  const lines = [...counts].map(([body, n]) => `- ${body}${n > 1 ? ` (${n} seats with this name)` : ""}`);
+  for (const { body, message } of news) {
+    const line = typeof message === "number" ? `${body} (message ${message})` : body;
+    counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  const lines = [...counts].map(([line, n]) => `- ${line}${n > 1 ? ` (${n} seats with this name)` : ""}`);
   return [`[Station · ${room}] About your messages to agents:`, "", ...lines].join("\n");
 }
 

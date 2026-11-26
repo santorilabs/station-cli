@@ -97,7 +97,7 @@ export interface Message {
   body: string;
   /** approved and declined name the card (approval), its agent's seat
    * (agent), its request, and where it was answered (in: room|session). */
-  event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string; page?: string } | null;
+  event?: { type: string; approval?: number; agent?: string; request?: string; in?: string; kind?: string; name?: string; page?: string; message?: number } | null;
   approval?: { state: "pending" | "approved" | "declined"; approver: string } | null;
   /** Once an agent took the message as its task: who has it and where it stands. */
   task?: { state: "taken" | "out" | "done"; by: { name: string; seat: string; agent?: string | null }; why?: string; result?: number | null };
