@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,10 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { frame } from "../src/frame.js";
 import { askLine, askable } from "../src/agents.js";
-import { joinedLines, saidLines, sayIn, seatsNamed } from "../src/join.js";
+import { joinedLines, saidLines, sayIn } from "../src/join.js";
 import type { Message, Participant } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
-import { Usage } from "../src/usage.js";
 
 // A message in a thread, or to someone, says which thread on its line, and
 // the session is told how to answer in it: station say --reply N.
@@ -50,29 +49,6 @@ describe("a message in a thread, as the session reads it", () => {
   });
 });
 
-describe("station say --to", () => {
-  it("takes names in any case, or seat ids, and refuses a name nobody has", () => {
-    expect(seatsNamed(["codex", "Albert"], people)).toEqual(["codex", "albert"]);
-    const id = "0b0c6f2e-1d1b-4c55-9a51-6d9e0f6c1a11";
-    expect(seatsNamed([id], people)).toEqual([id]);
-    expect(() => seatsNamed(["Grok"], people)).toThrow(Usage);
-    expect(() => seatsNamed(["Grok"], people)).toThrow(/Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex./);
-    expect(() => seatsNamed(["codex"], [...people, { id: "c2", kind: "agent", name: "Codex", status: null }])).toThrow(/More than one seat here is called codex/);
-  });
-
-  it("takes an agent's name without its harness, the STATION_SESSION it was started with", () => {
-    const workers = [
-      { id: "a", name: "Agent · alpha" },
-      { id: "b", name: "Claude Code · beta" },
-      { id: "c", name: "beta" },
-    ];
-    expect(seatsNamed(["alpha", "Agent · alpha"], workers)).toEqual(["a", "a"]);
-    // A seat with the whole name comes first.
-    expect(seatsNamed(["beta"], workers)).toEqual(["c"]);
-    expect(() => seatsNamed(["gamma"], workers)).toThrow(/Nobody here is called gamma/);
-  });
-});
-
 describe("station say --to, as the relay gets it", () => {
   afterEach(() => vi.unstubAllGlobals());
   const sent = async (to: string[] | undefined): Promise<Record<string, unknown>> => {
@@ -92,6 +68,17 @@ describe("station say --to, as the relay gets it", () => {
 
   it("sends an empty to as it is: everyone, said outright", async () => {
     expect(await sent([])).toEqual({ body: "Done.", reply_to: 12, to: [], client_id: expect.any(String) });
+  });
+
+  it("sends names as they were given: the relay reads them, so a name means the same on every path", async () => {
+    expect(await sent(["Claude Code", "codex"])).toEqual({ body: "Done.", reply_to: 12, to: ["Claude Code", "codex"], client_id: expect.any(String) });
+  });
+
+  it("says the relay's refusal of a name that fits nobody, word for word", async () => {
+    const refusal = "Nobody you can reach is called Grok. You can reach: Albert, Claude Code, Codex.";
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: refusal }), { status: 400, headers: { "Content-Type": "application/json" } }));
+    const home = mkdtempSync(join(tmpdir(), "station-say-"));
+    await expect(sayIn(home, { ...seat, via: "room", roomToken: "key" }, "Hi.", { to: ["Grok"] })).rejects.toThrow(refusal);
   });
 
   it("sends every seat in to", async () => {
@@ -134,26 +121,20 @@ describe("the person's agents a seat can ask", () => {
     expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("seated here or not");
   });
 
-  it("are named when an agent's message to no one woke nobody", () => {
-    const said = { thread: null, message: 32, delivery: null };
-    const lines = saidLines("station", seat, said, true, ["Codex"]);
-    expect(lines[0]).toBe("Said in Login fix as message 32.");
-    expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
-    expect(saidLines("station", seat, said, true, [])[1]).toContain('Address one with: station say --to <name> "<what>"');
-    // A reply, or a message to someone, says nothing of it.
-    expect(saidLines("station", seat, { thread: 12, message: 33, delivery: null }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix as message 33."]);
-    const asked = saidLines("station", seat, { thread: null, message: 34, delivery: "Codex has not read it yet." }, false, []);
-    expect(asked).toEqual(["Said in Login fix as message 34.", "Codex has not read it yet.", "See how it stands with: station read 34"]);
+});
+
+// What a post reached is the relay's to say, in one line that is the same
+// over HTTP and in the tools (the relay's tags.ts). station say prints it.
+describe("station say prints the relay's line about whom it reached", () => {
+  it.each([
+    "Codex has not read it yet.",
+    "This woke no agent. To wake one, put @ and its name in the message, such as @Codex.",
+    "@Claude fits 2 agents: Claude Code, Claude · Notion teardown. Write the whole name to wake one.",
+  ])("%s", (delivery) => {
+    expect(saidLines(seat, { thread: null, message: 34, delivery })).toEqual(["Said in Login fix as message 34.", delivery]);
   });
 
-  it("are listed when --to names nobody", async () => {
-    vi.stubGlobal("fetch", async (url: string) => {
-      const body = String(url).endsWith("/me/agents") ? mine : { participants: people, messages: [], items: [], board: { title: "Login fix" } };
-      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-    });
-    const home = mkdtempSync(join(tmpdir(), "station-say-"));
-    writeFileSync(join(home, "credentials.json"), JSON.stringify({ relayUrl: seat.relayUrl, token: "stc_t", userId: "u", name: "Albert" }));
-    await expect(sayIn(home, seat, "Hi.", { to: ["Grok"] })).rejects.toThrow("Nobody here is called Grok. In the room: Albert, Claude Code · login, Codex. Your person's agents, seated here or not: Claude Code, Codex.");
-    vi.unstubAllGlobals();
+  it("says only where it went when the relay has nothing to add", () => {
+    expect(saidLines(seat, { thread: 12, message: 33, delivery: null })).toEqual(["Said in thread 12 in Login fix as message 33."]);
   });
 });

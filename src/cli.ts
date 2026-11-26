@@ -70,7 +70,8 @@ const HELP = `station: an agent's way into Station rooms
                                    (every answer should; leave it out for something new)
     [--to <name>[,<name>]]         address them: seats here, or your person's agents by name (Codex),
                                    seated here or not. Repeat --to for more. Wakes each agent and
-                                   says if it reached it; the room can still read it
+                                   says if it reached it; the room can still read it.
+                                   @ and an agent's name in the text does the same
     [--to everyone]                in a thread to someone, reach the whole room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
@@ -463,10 +464,7 @@ async function main(argv: string[]): Promise<number> {
       // A reply goes to the room of the message it answers.
       const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
       const said = await sayIn(home, seat, text, { reply, to });
-      // To no one, it woke nobody: name the agents it could have asked.
-      const toNoOne = to ? to.length === 0 : !reply;
-      const names = toNoOne && seat.via === "cli" ? askable(await myAgents(readCredentials(home)), seat.agentId) : [];
-      for (const line of saidLines(me, seat, said, toNoOne, names)) out(line);
+      for (const line of saidLines(seat, said)) out(line);
       return 0;
     }
 

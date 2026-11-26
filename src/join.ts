@@ -11,7 +11,6 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { askLine, askable, myAgents } from "./agents.js";
 import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
@@ -579,27 +578,6 @@ export async function readRunsIn(home: string, seat: Seat, runs: Run[], me: stri
   return numberedText(seat, runs, read, room.participants, me, otherRooms);
 }
 
-const SEAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Seats by id or by name, as `station say --to` takes them. A name must
- * be one seat's, any case. An agent's name without its harness ("alpha"
- * for "Agent · alpha", the STATION_SESSION it was started with) counts
- * when no seat has that whole name. */
-export function seatsNamed(wanted: string[], participants: Pick<Participant, "id" | "name">[]): string[] {
-  return wanted.map((want) => {
-    if (SEAT_ID.test(want)) return want;
-    const same = (name: string) => name.toLowerCase() === want.toLowerCase();
-    const whole = participants.filter((p) => same(p.name));
-    const found = whole.length ? whole : participants.filter((p) => p.name.includes(" · ") && same(p.name.split(" · ").slice(1).join(" · ")));
-    if (found.length === 1) return found[0].id;
-    const names = participants.map((p) => p.name).join(", ");
-    throw new Usage(found.length ? `More than one seat here is called ${want}. Give its seat id instead.` : `Nobody here is called ${want}. In the room: ${names}.`);
-  });
-}
-
-/** Says something in the room. `reply`: the thread to say it in. `to`:
- * seat ids or names; only those agents are woken by it. The answer's
- * thread, when it went in one. */
 /** The session's seat for a reply: in the room of the message it answers,
  * never the room it joined last, taking a seat there when it has none. */
 export async function seatForReply(home: string, session: AgentSession, reply: number, room?: string): Promise<Seat> {
@@ -614,34 +592,17 @@ export interface Said {
   /** The thread it went in, when it replied in one. */
   thread: number | null;
   message: number | null;
-  /** Whether it reached each agent it is to, in plain words. */
+  /** The relay's line about whom it reached, in plain words. */
   delivery: string | null;
 }
 
-/** Says something as the seat. `to` takes seat ids, names of seats in the
- * room, or the names of the person's agents (an agent with no session in
- * the room yet: Codex, Claude Code). */
+/** Says something as the seat. `reply`: the thread to say it in. `to`:
+ * names or ids, sent as given: the relay reads them (seats in the room, or
+ * the person's agents, seated there or not) and refuses one that fits
+ * nobody. An empty list is everyone, said outright. */
 export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[] } = {}): Promise<Said> {
-  const credentials = readCredentials(home);
-  const auth = authFor(seat, credentials);
-  // An empty list is sent as it is: everyone, said outright.
-  let to = options.to;
-  if (to?.length && !to.every((want) => SEAT_ID.test(want))) {
-    const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
-    const mine = seat.via === "cli" ? await myAgents(credentials) : null;
-    const agents = mine?.agents ?? [];
-    const names = askable(mine, seat.agentId);
-    to = to.map((want) => {
-      const agent = agents.find((one) => one.name.toLowerCase() === want.toLowerCase() || one.kind === want.toLowerCase());
-      try {
-        return seatsNamed([want], participants)[0];
-      } catch (error) {
-        if (agent) return agent.id;
-        if (error instanceof Usage && names.length) throw new Usage(`${error.message} Your person's agents, seated here or not: ${names.join(", ")}.`);
-        throw error;
-      }
-    });
-  }
+  const auth = authFor(seat, readCredentials(home));
+  const to = options.to;
   // One post, however often a lost answer makes it go again.
   const body = { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}), client_id: randomUUID() };
   const post = () => call<{ message?: { id?: number; reply_to?: number | null; delivery?: string } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
@@ -652,14 +613,11 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
   return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, delivery: said?.message?.delivery ?? null };
 }
 
-/** What `station say` prints. `toNoOne`: a message with no --to and no
- * --reply, or --to everyone, which wakes no agent when an agent says it (relay asks.ts,
- * reaches); `names` are the person's agents it could have asked. */
-export function saidLines(me: string, seat: Seat, said: Said, toNoOne: boolean, names: string[]): string[] {
+/** What `station say` prints: where it went and as which message, then
+ * the relay's line about whom it reached (delivery), word for word. */
+export function saidLines(seat: Seat, said: Said): string[] {
   const lines = [`Said in ${said.thread ? `thread ${said.thread} in ` : ""}${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
   if (said.delivery) lines.push(said.delivery);
-  if (said.delivery && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
-  if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Address one with: ${me} say --to <name> "<what>"`}`);
   return lines;
 }
 
