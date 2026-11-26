@@ -4,11 +4,12 @@ import { Usage } from "./usage.js";
  * flag or nothing), which reads as "true". Everything else is positional.
  * `flag` is a name's last value, `all` every one (`--to A --to B`).
  * With `command`, one in COMMAND_FLAGS: a flag it does not have is refused
- * (Usage), and reading one it does not list throws. */
-export function flags(args: string[], command?: string, me = "station"): { rest: string[]; flag: (name: Flag) => string | undefined; all: (name: Flag) => string[] } {
+ * (Usage), and reading one it does not list throws. `shown`: the command's
+ * name as the help has it, when that is not `command` (own.ts). */
+export function flags(args: string[], command?: string, me = "station", shown = command): { rest: string[]; flag: (name: Flag) => string | undefined; all: (name: Flag) => string[] } {
   const known: readonly string[] | undefined = command === undefined ? undefined : (COMMAND_FLAGS as Record<string, readonly string[]>)[command];
   if (known) {
-    const wrong = unknownFlag(me, command!, args);
+    const wrong = unknownFlag(me, command!, args, shown);
     if (wrong) throw new Usage(wrong);
   }
   const rest: string[] = [];
@@ -22,7 +23,7 @@ export function flags(args: string[], command?: string, me = "station"): { rest:
     else set(match[1], "true");
   }
   const values = (name: Flag) => {
-    if (known && name !== "help" && !known.includes(name)) throw new Error(`${me} ${command} reads --${name}, which COMMAND_FLAGS does not list for it.`);
+    if (known && name !== "help" && !known.includes(name)) throw new Error(`${me} ${shown} reads --${name}, which COMMAND_FLAGS does not list for it.`);
     return named.get(name) ?? [];
   };
   return { rest, flag: (name) => values(name).at(-1), all: values };
@@ -48,13 +49,16 @@ export const COMMAND_FLAGS = {
   wait: ["room", "seconds"],
   read: ["room", "after"],
   say: ["reply", "to", "room"],
-  name: ["room"],
+  // Each of an action's inputs is also a flag by its name, as mutate has it and as a CLI before 0.9.11 takes it.
+  name: ["room", "name"],
+  "board cp": ["room", "if-rev"],
+  // From before `station board cp`: installed CLIs and older instructions still say them. No help or page does.
   cp: ["room", "name", "if-rev"],
   file: ["room", "name", "if-rev"],
-  ask: ["room", "for", "command", "answered"],
-  admit: ["room", "no"],
+  ask: ["room", "for", "command", "answered", "request", "decision", "card"],
+  admit: ["room", "no", "approve", "request"],
   claim: ["room"],
-  status: ["room", "doing"],
+  status: ["room", "doing", "status"],
   trace: ["room"],
   leave: ["room"],
   seats: [],
@@ -114,7 +118,18 @@ function sayTake(me: string, args: string[]): string {
   return `--take is not a flag of ${me} say. ${take}${start} Nothing was done.`;
 }
 
-export function unknownFlag(me: string, command: string, args: string[]): string | null {
+/** The commands that put a file from this computer on the board. */
+const PUTS_A_FILE = ["board cp", "cp", "file"];
+
+/** Said to `station file notes.md --content "..."`: these commands copy a
+ * file, and text that is in no file goes up with board write. Agents told
+ * only `station file <path.md>` typed --content with the text 14 times. */
+function textNotAFile(me: string, command: string, flag: string, args: string[]): string {
+  const name = args.find((word) => !word.startsWith("--") && args[args.indexOf(word) - 1] !== flag);
+  return `${flag} is not a flag of ${me} ${command}, which puts up a file from this computer. To put text on the board: ${me} board write ${name ?? "<path>"} --text "<the text>". Nothing was done.`;
+}
+
+export function unknownFlag(me: string, command: string, args: string[], shown = command): string | null {
   const known: readonly string[] | undefined = (COMMAND_FLAGS as Record<string, readonly string[]>)[command];
   if (!known) return null;
   for (const word of args) {
@@ -123,10 +138,11 @@ export function unknownFlag(me: string, command: string, args: string[]): string
     const flag = `--${match[1]}`;
     // No flag turns saying something into a task action: the task commands are their own family.
     if (command === "say" && match[1] === "take") return sayTake(me, args);
-    if (!known.length) return `${flag} is not a flag of ${me} ${command}, which takes none. Run it again without ${flag}.`;
+    if (PUTS_A_FILE.includes(command) && ["content", "text"].includes(match[1])) return textNotAFile(me, command, flag, args);
+    if (!known.length) return `${flag} is not a flag of ${me} ${shown}, which takes none. Run it again without ${flag}.`;
     const near = closestFlag(match[1].toLowerCase().replace(/_/g, "-"), known);
-    if (near) return `${flag} is not a flag of ${me} ${command}. Did you mean --${near}? Nothing was done.`;
-    return `${flag} is not a flag of ${me} ${command}. Its flags: ${known.map((one) => `--${one}`).join(", ")}. Nothing was done.`;
+    if (near) return `${flag} is not a flag of ${me} ${shown}. Did you mean --${near}? Nothing was done.`;
+    return `${flag} is not a flag of ${me} ${shown}. Its flags: ${known.map((one) => `--${one}`).join(", ")}. Nothing was done.`;
   }
   return null;
 }

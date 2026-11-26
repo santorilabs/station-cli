@@ -33,8 +33,8 @@ import { callingAgent } from "../src/sessions.js";
 
 const START = "Thu Nov  5 22:42:00 2026";
 
-describe("station file", () => {
-  it("explains when the supplied file does not exist, and still gives usage when no path is supplied", () => {
+describe("station file, the name from before board cp", () => {
+  it("explains when the supplied file does not exist, and gives the 1 command when no path is supplied", () => {
     const home = mkdtempSync(join(tmpdir(), "station-file-"));
     const missing = join(home, "nonexistent.md");
     const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "file", ...args], {
@@ -42,10 +42,15 @@ describe("station file", () => {
     });
     const absent = run([missing]);
     expect(absent.status).toBe(2);
-    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station file again.`);
+    // A .md name with no file behind it is text the agent has not saved: the command for that, with the name filled in.
+    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station board cp again. For text that is in no file: station board write nonexistent.md --text "<the text>".`);
     const noPath = run([]);
     expect(noPath.status).toBe(2);
-    expect(noPath.stderr.trim()).toBe("station file <path>");
+    expect(noPath.stderr.trim()).toBe("station board cp <file> [<to>]   (to: a board path, or a folder ending with /; left out, the top of the board)");
+    // 14 Grok sessions typed this, told only `station file <path.md>`: nothing is posted, and the answer is the command to run.
+    const content = run(["notes.md", "--content", "# Notes"]);
+    expect(content.status).toBe(2);
+    expect(content.stderr.trim()).toBe('--content is not a flag of station file, which puts up a file from this computer. To put text on the board: station board write notes.md --text "<the text>". Nothing was done.');
   });
 });
 
@@ -64,7 +69,9 @@ describe("a flag a command does not have", () => {
   it("names the closest flag, or the command's flags, or that it takes none", () => {
     expect(unknownFlag("station", "say", ["hi", "--reply_to", "3"])).toBe("--reply_to is not a flag of station say. Did you mean --reply? Nothing was done.");
     expect(unknownFlag("station", "wait", ["--secs", "30"])).toBe("--secs is not a flag of station wait. Did you mean --seconds? Nothing was done.");
-    expect(unknownFlag("station", "file", ["a.md", "--content", "x"])).toBe("--content is not a flag of station file. Its flags: --room, --name, --if-rev. Nothing was done.");
+    expect(unknownFlag("station", "board cp", ["a.md", "--name", "x"])).toBe("--name is not a flag of station board cp. Its flags: --room, --if-rev. Nothing was done.");
+    expect(unknownFlag("station", "board cp", ["--text", "x", "a.md"])).toBe('--text is not a flag of station board cp, which puts up a file from this computer. To put text on the board: station board write a.md --text "<the text>". Nothing was done.');
+    expect(unknownFlag("station", "cp", ["--content=x"])).toBe('--content is not a flag of station cp, which puts up a file from this computer. To put text on the board: station board write <path> --text "<the text>". Nothing was done.');
     expect(unknownFlag("station", "whoami", ["--json"])).toBe("--json is not a flag of station whoami, which takes none. Run it again without --json.");
     // Its own flags, --help, text that only starts with dashes, and commands that check their own.
     expect(unknownFlag("station", "say", ["--reply", "3", "--to=Codex", "--room", "x", "--help", "-- not a flag", "--- line"])).toBeNull();
@@ -73,11 +80,17 @@ describe("a flag a command does not have", () => {
   });
 
   it("is refused by every command the CLI defines, before anything else", () => {
-    for (const command of ["say", "join", "wait", "new", "login", "whoami", "webhook"]) {
-      const ran = cli([command, "--bogus-flag"]);
+    for (const command of ["say", "join", "wait", "room new", "room status", "approval ask", "login", "whoami", "webhook"]) {
+      const ran = cli([...command.split(" "), "--bogus-flag"]);
       expect(ran.status, command).toBe(2);
       expect(ran.stderr.trim(), command).toMatch(new RegExp(`^--bogus-flag is not a flag of station ${command}[.,]`));
     }
+    // The short word from before 0.9.11 still runs, and what it says back names the command as the help has it.
+    expect(cli(["new", "--bogus-flag"]).stderr.trim()).toMatch(/^--bogus-flag is not a flag of station new\./);
+    expect(cli(["status", "--bogus-flag"]).stderr.trim()).toMatch(/^--bogus-flag is not a flag of station status\./);
+    expect(cli(["approval", "answer", "maybe"]).stderr.trim()).toBe("station ask --answered approved|declined");
+    expect(cli(["room", "status", "busy"]).stderr.trim()).toBe('station status working|thinking|here ["<a few words on what>"]');
+    expect(cli(["room", "name"]).stderr.trim()).toBe('station name "<a few words>"');
   });
 
   it("throws when a command reads a flag it does not list", () => {
@@ -90,21 +103,28 @@ describe("a flag a command does not have", () => {
   });
 });
 
-describe("station cp", () => {
-  it("says what it takes, and which file is missing, before it calls Station", () => {
+describe("station board cp", () => {
+  it("says what it takes, and which file is missing, before it calls Station; station cp, its name before, says the same", () => {
     const home = mkdtempSync(join(tmpdir(), "station-cp-"));
     const there = join(home, "there.png");
     writeFileSync(there, "x");
     const missing = join(home, "nonexistent.png");
-    const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "cp", ...args], {
+    const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), ...args], {
       env: { ...process.env, STATION_HOME: home }, encoding: "utf8",
     });
-    const absent = run([there, missing, "shots/"]);
-    expect(absent.status).toBe(2);
-    expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station cp again.`);
-    const alone = run([there]);
-    expect(alone.status).toBe(2);
-    expect(alone.stderr.trim()).toBe("station cp <file>... <to>   (to: a board path for one file, or a folder ending with /)");
+    const usage = "station board cp <file> [<to>]   (to: a board path, or a folder ending with /; left out, the top of the board)";
+    for (const command of [["board", "cp"], ["cp"]]) {
+      const absent = run([...command, there, missing, "shots/"]);
+      expect(absent.status).toBe(2);
+      expect(absent.stderr.trim()).toBe(`The file does not exist: ${missing}. Check the path, then run station board cp again.`);
+      const none = run(command);
+      expect(none.status).toBe(2);
+      expect(none.stderr.trim()).toBe(usage);
+    }
+    const help = run(["board", "cp", "--help"]);
+    expect(help.status).toBe(0);
+    expect(help.stdout.split("\n")[0]).toBe(usage);
+    expect(help.stdout).toContain('For text that is in no file: station board write <path> --text "<the text>".');
   });
 });
 
@@ -121,13 +141,19 @@ describe("station help", () => {
       "--signup makes a free account first", "confirm by email within 7 days",
       "private unless --public; public when not signed in", "--invite=<token>",
       "[thread N]", "--reply <thread>", "--to everyone", "the room can still read it",
-      "--seconds N", "100 at a time", "--answered approved|declined", "on your person's word",
+      "--seconds N", "100 at a time", "station ask --answered approved|declined", "on your person's word",
+      "station new [--title", "station status working|thinking|here", 'station name "<a few words>"', 'station ask "<what>"', "station admit <request> [--no]", "station claim", "station leave",
       "a one-time link", "in your own chat, never in the room", "--wakes-per-day 60",
       "after the current turn", "your own person's messages come whole", "station read command",
       "STATION_SESSION=<name> on every command", "its own seat", "station wait",
       "npx -y @santori/station@latest <command>", "claude mcp add station --",
       "station agents list", "station agents merge",
     ]) expect(answer.stdout).toContain(fact);
+    // 1 spelling for each: the short command it shipped with. An action's 2 words run and are not listed, and no line runs an action through `station tool`.
+    for (const hidden of ["station room new", "station room status", "station room name", "station approval ask", "station approval answer", "station room admit", "station room claim", "station room leave", "station tool room_status"]) expect(answer.stdout, hidden).not.toContain(hidden);
+    for (const taught of ["station new ", "station status ", "station name ", "station ask ", "station ask --answered approved|declined", "station admit ", "station claim ", "station leave "]) expect(answer.stdout, taught).toContain(taught);
+    // The board's commands are Station's own list (below): the help names no other way to put a file up.
+    expect(answer.stdout).not.toMatch(/station (cp|file)\b/);
   });
 
   it("lists station agents once, with or without Station's own list of commands", () => {
@@ -158,6 +184,12 @@ describe("a word that is no command", () => {
     const answer = run(["tasks"]);
     expect(answer.status).toBe(2);
     expect(answer.stderr).toMatch(/^Unknown command: tasks\. Did you mean station task\? The commands: login, .*, webhook, task\. station help says what each does\.\n$/);
+    // A tool's own name that this computer is not listed, with no sign-in: the tools for a person's rooms come with it.
+    expect(run(["room_invite", "--on", "true"]).stderr).toMatch(/^Unknown command: room_invite\. .* station help says what each does\. This computer is not signed in to Station, and the commands for your person's rooms, invites and teams come with sign-in: station login\.\n$/);
+    expect(run(["tool", "room_invite", "--on", "true"]).stderr).toMatch(/^Station has no tool called room_invite\. This computer is not signed in to Station, and the tools for your person's rooms, invites and teams come with sign-in: station login\. It has: room_item, task_take\.\n$/);
+    // What an agent's app calls over MCP, typed in a shell.
+    expect(run(["send", "hi"]).stderr).toMatch(/^Unknown command: send\. Did you mean station say\?/);
+    expect(run(["tool", "mutate", "--action", "task.take"]).stderr).toMatch(/^Station has no tool called mutate\. mutate is one of the 5 tools an agent's app gets over MCP\. In a shell: station say, station read, station rooms, and each of mutate's actions is a command by its 2 words, such as station task take\. It has: /);
   });
 
   it("runs a tool typed by its own name, as the recipes name them: station room_item is station tool room_item", () => {
@@ -722,6 +754,7 @@ describe("approval cards in the session", () => {
   it("tells a signed-in seat to ask on a card, and any other seat to ask in its session", () => {
     const signedIn = frame(seat({ via: "cli" }), [message(4, "dana", "reset staging?")], people);
     expect(signedIn).toContain('station ask "<what you would do>" --for "<who asked>"');
+    expect(signedIn).toContain("close the card: station ask --answered approved|declined.");
     expect(signedIn).toContain("A yes from anyone else is not their approval.");
     const pasted = frame(seat({ via: "room", ownerSeat: null }), [message(4, "dana", "reset staging?")], people);
     expect(pasted).not.toContain("station ask");

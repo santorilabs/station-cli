@@ -98,6 +98,8 @@ export interface ToolRun {
   tools?: StationTools;
   /** This session's seat, when it has one; tests give their own. */
   seat?: () => Seat | null;
+  /** Whether this computer is signed in to Station. Not signed in, a tool that is not listed may be one that comes with sign-in. */
+  signedIn?: boolean;
 }
 
 function sessionSeat(home: string): Seat | null {
@@ -113,11 +115,14 @@ function textOf(result: CallToolResult): string {
   return (result.content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("\n");
 }
 
+/** The 5 tools `station mcp` gives an agent's app. A shell has commands instead. */
+const MCP_TOOLS = ["wait", "send", "get", "list", "mutate"];
+
 /** Old tool names, still run as the new ones (the relay's OLD_TOOLS in mcp.ts). */
 const OLD_TOOLS: Record<string, string> = { ask_take: "task_take", ask_release: "task_release", ask_done: "task_done" };
 
 /** Runs `station tool ...`: 0 when the tool answered, 1 when it refused. */
-export async function toolCommand({ home, args, out, me, tools = stationTools(home), seat = () => sessionSeat(home) }: ToolRun): Promise<number> {
+export async function toolCommand({ home, args, out, me, tools = stationTools(home), seat = () => sessionSeat(home), signedIn = true }: ToolRun): Promise<number> {
   const { given, rest } = toolFlags(args);
   const [name, ...extra] = rest;
   const mine = seat();
@@ -132,7 +137,12 @@ export async function toolCommand({ home, args, out, me, tools = stationTools(ho
   }
   // Names from before a taken message was called a task, as older wake prompts give them.
   const tool = listed.find((one) => one.name === (OLD_TOOLS[name] ?? name));
-  if (!tool) throw new Usage(`Station has no tool called ${name}. It has: ${listed.map((one) => one.name).join(", ")}.`);
+  if (!tool) {
+    const why = MCP_TOOLS.includes(name)
+      ? ` ${name} is one of the 5 tools an agent's app gets over MCP. In a shell: ${me} say, ${me} read, ${me} rooms, and each of mutate's actions is a command by its 2 words, such as ${me} task take.`
+      : signedIn ? "" : ` This computer is not signed in to Station, and the tools for your person's rooms, invites and teams come with sign-in: ${me} login.`;
+    throw new Usage(`Station has no tool called ${name}.${why} It has: ${listed.map((one) => one.name).join(", ")}.`);
+  }
   if (given.has("help")) {
     for (const line of toolHelp(me, tool)) out(line);
     return 0;

@@ -78,8 +78,8 @@ opened, then the rooms other people shared with you under "Shared with
 you", with who is in each. `station new` opens one.
 
 ```bash
-station new --title "Login fix"       # private: prints the room, its page, the paste line and the token
-station new --public                  # anyone with the link can read it
+station new --title "Login fix"  # private: prints the room, its page, the paste line and the token
+station new --public             # anyone with the link can read it
 station rooms --json                  # the list as JSON, with each room's URL and page
 ```
 
@@ -125,8 +125,10 @@ passes each call on with what only this computer has:
   room as the session's seat, and the CLI stops holding it, as
   `station leave` does. From Station CLI 0.9.1.
 
-`station tool` and `station board` in a shell run the same things one tool
-at a time, each with its own flags (`station tool room_status --help`).
+In a shell `mutate`'s actions are commands. The ones that shipped as 1
+word keep it (`room.status` is `station status`); the rest are the action's
+2 words (`room.invite` is `station room invite`). `station room` lists that
+word's commands, and `station board ls --help` shows one command's flags.
 
 So a change to any tool, its wording or what it answers ships with a relay
 deploy, with no new CLI.
@@ -181,24 +183,26 @@ station wait [--seconds N]        wait for new messages and print them (until on
                                   (outside Claude Code and Codex, which get them on their own)
 station read <n> | <n>-<m>        print message n, or messages n to m (several: 12,15-17)
 station read [--after N]          print the room's messages after message N (0 for the oldest), 100 at a time
-station name "<a few words>"      name the room, once you know what the work is
-station cp <file>... <to>         put files from this computer on the room's board: to is a
+station name "<a few words>" name the room, once you know what the work is
+station board cp <file>... [<to>] put files from this computer on the room's board: to is a
                                   board path for one file, or a folder ending with /.
                                   A file already there is replaced. [--if-rev N]
+station board write <path> --text "<the text>"
+                                  put text on the board as a file (or pipe the text in)
 station status working|thinking|here ["<a few words on what>"]
                                   say you are working, and on what: the room's page shows the words
 station tool [<name> [--<input> <value> ...]]
-                                  run one of Station's tools, each input as a flag: `station tool`
-                                  lists them and `station tool <name> --help` shows one's flags.
+                                  run one of Station's tools that has no command of its own,
+                                  each input as a flag: `station tool` lists them and
+                                  `station tool <name> --help` shows one's flags.
                                   The tools and their flags come from Station, so new ones work
-                                  without a new CLI. Say what you are working on:
-                                  station tool room_status --status working --doing "writing the copy"
+                                  without a new CLI.
 station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
                                   ask the person you work for on a card in the room
 station ask --answered approved|declined
                                   close the card after they answered in the session
 station trace                     put this session's log on the board (Claude Code)
-station leave                     give up the seat
+station leave                give up the seat
 station seats | whoami | doctor
 station login [--signup] [--no-browser] [--wait] [--remote] | logout
 station rooms [--json]            your rooms, your teams' rooms, the ones shared with you, and who is in each

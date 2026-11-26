@@ -64,7 +64,8 @@ export function commandNamed(tools: Tool[], command: string): Tool | null {
  * one, and the words left for it. A first word that is another word for a
  * command (`take` for "task take") is read as the words it stands for. */
 export function commandFrom(tools: Tool[], argv: string[], aliased = false): { tool: Tool; rest: string[] } | null {
-  const two = argv.length > 1 ? commandNamed(tools, `${argv[0]} ${argv[1]}`) : null;
+  // An action's second word as mutate spells it: `room claim_link` is "room claim-link".
+  const two = argv.length > 1 ? commandNamed(tools, `${argv[0]} ${argv[1].replace(/_/g, "-")}`) : null;
   if (two) return { tool: two, rest: argv.slice(2) };
   const one = argv.length ? commandNamed(tools, argv[0]) : null;
   if (one) return { tool: one, rest: argv.slice(1) };
@@ -83,6 +84,10 @@ function closestCommand(word: string, known: string[]): string | null {
   return near && near.far <= (word.length >= 7 ? 2 : 1) ? near.one : null;
 }
 
+/** The MCP tool whose shell command has another word: agents that read
+ * Station's MCP tools typed `station send`. */
+const MCP_WORDS: Record<string, string> = { send: "say" };
+
 /** What a word that is no command gets back: the closest real command,
  * then the names only. The whole help is over 5 KB, and an agent asked
  * for none of it. `own`: the CLI's own commands, as the help lists them. */
@@ -91,9 +96,9 @@ export function unknownCommand(me: string, word: string, own: readonly string[],
   const groups = [...new Set(offered.map((command) => command.split(" ")[0]))];
   const aliases = tools.flatMap((tool) => Object.keys(cliOf(tool)?.aliases ?? {}));
   const typed = word.toLowerCase().replace(/_/g, "-");
-  // The second word of a command, typed alone: `done` is "task done".
-  const near = offered.find((command) => command.split(" ")[1] === typed) ?? closestCommand(typed, [...own, ...groups, ...aliases]);
-  return `Unknown command: ${word}.${near ? ` Did you mean ${me} ${near}?` : ""} The commands: ${[...own, ...groups].join(", ")}. ${me} help says what each does.`;
+  // What Station's MCP tools call it, then the second word of a command typed alone (`done` is "task done").
+  const near = MCP_WORDS[typed] ?? offered.find((command) => command.split(" ")[1] === typed) ?? closestCommand(typed, [...own, ...groups, ...aliases]);
+  return `Unknown command: ${word}.${near ? ` Did you mean ${me} ${near}?` : ""} The commands: ${[...new Set([...own, ...groups])].join(", ")}. ${me} help says what each does.`;
 }
 
 /** The tools whose command is one of this group: `board` for "board ls". */
@@ -170,13 +175,28 @@ export function commandHelp(me: string, tool: Tool): string {
   return lines.join("\n");
 }
 
-/** The lines `station help` adds for the commands Station defines. */
-export function commandLines(me: string, tools: Tool[]): string[] {
+/** The lines `station help` adds for the commands Station defines. A
+ * command with no usage line of its own is named under its first word
+ * only, on one line for all of that word's: there are 30 of them for a
+ * person's rooms, teams and agents, and `station team` lists a word's in
+ * full. `full`: every command on its own line, as that listing has them. */
+export function commandLines(me: string, tools: Tool[], full = false): string[] {
   const offered = tools.filter((tool) => cliOf(tool));
   if (!offered.length) return [];
-  const starts = offered.map((tool) => `  ${me} ${cliOf(tool)!.command} ${cliOf(tool)!.args.map((arg) => (required(tool).includes(arg) ? `<${arg}>` : `[${arg}]`)).join(" ")}`.trimEnd());
-  const width = Math.max(...starts.map((start) => start.length)) + 2;
-  return ["", `From Station itself (${me} <command> --help for each one's flags):`, ...offered.map((tool, index) => `${starts[index].padEnd(width)}${cliOf(tool)!.usage ?? tool.title ?? ""}`)];
+  const own = offered.filter((tool) => full || cliOf(tool)!.usage);
+  const starts = own.map((tool) => `  ${me} ${cliOf(tool)!.command} ${cliOf(tool)!.args.map((arg) => (required(tool).includes(arg) ? `<${arg}>` : `[${arg}]`)).join(" ")}`.trimEnd());
+  const width = Math.max(0, ...starts.map((start) => start.length)) + 2;
+  const rest = new Map<string, string[]>();
+  for (const tool of offered.filter((one) => !own.includes(one))) {
+    const [first, second] = cliOf(tool)!.command.split(" ");
+    rest.set(first, [...(rest.get(first) ?? []), second ?? ""]);
+  }
+  return [
+    "",
+    `From Station itself (${me} <command> --help for each one's flags):`,
+    ...own.map((tool, index) => `${starts[index].padEnd(width)}${cliOf(tool)!.usage ?? tool.title ?? ""}`),
+    ...(rest.size ? [`For your person's rooms, teams and agents, when they ask (${me} <first word> lists what each does):`, ...[...rest].map(([first, seconds]) => `  ${me} ${first} ${seconds.filter(Boolean).join("|")}`.trimEnd())] : []),
+  ];
 }
 
 export interface Reads {
@@ -217,8 +237,12 @@ export async function inputsFrom(me: string, tool: Tool, argv: string[], io: Rea
     const prop = known[name];
     let given = match[2];
     if (given === undefined) {
-      // A yes-or-no flag stands alone; any other takes the next word.
-      if (allows(prop, "boolean") && !allows(prop, "string") && !allows(prop, "number")) given = "true";
+      // A yes-or-no flag stands alone; any other takes the next word. In a
+      // command with nothing left to give without a flag, the true or false
+      // after it is its value (`room invite --on false`, as agents type an
+      // action's input). Elsewhere that word is the next thing given
+      // (`board grep --ignore-case true` searches for "true").
+      if (allows(prop, "boolean") && !allows(prop, "string") && !allows(prop, "number")) given = positional.length >= cli.args.length && (argv[i + 1] === "true" || argv[i + 1] === "false") ? argv[++i] : "true";
       else if (i + 1 < argv.length) given = argv[++i];
       else throw wrong(`${match[1]} needs a value.`);
     }

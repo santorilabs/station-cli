@@ -153,8 +153,74 @@ describe("ask, from a seat nobody has claimed", () => {
   });
 });
 
-describe("station cp, as a worker", () => {
-  it("asks for a link per file, sends each file's bytes to its link, and station file is cp to the top", async () => {
+describe("an action by its 2 words, and by the short word from before 0.9.11", () => {
+  /** A relay that records every call and answers each path from `answers`. */
+  async function recording(answers: Record<string, unknown>): Promise<{ url: string; calls: { method?: string; path?: string; body: unknown }[] }> {
+    const calls: { method?: string; path?: string; body: unknown }[] = [];
+    relay = createServer(async (req, res) => {
+      let raw = "";
+      for await (const part of req) raw += part;
+      calls.push({ method: req.method, path: req.url, body: raw ? JSON.parse(raw) : null });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(answers[req.url ?? ""] ?? {}));
+    });
+    await new Promise<void>((resolve) => relay!.listen(0, "127.0.0.1", resolve));
+    return { url: `http://127.0.0.1:${(relay.address() as { port: number }).port}`, calls };
+  }
+
+  it("room status, room name and approval ask do what status, name and ask do", async () => {
+    const { url, calls } = await recording({ [`/${ROOM}`]: { title: "Login fix" }, [`/${ROOM}/approvals`]: { message: { id: 9, kind: "approval", body: "rm old.md", approval: { approver: "Dana", state: "pending" } } } });
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    for (const words of [["room", "status"], ["status"]]) {
+      const run = await station("alpha", ...words, "working", "writing the copy");
+      expect(run.out, words.join(" ")).toBe("Status in Login fix: working, writing the copy.");
+    }
+    expect((await station("alpha", "room", "name", "Login fix")).out).toBe("The room is now named Login fix.");
+    expect((await station("alpha", "approval", "ask", "rm old.md", "--for", "Sam")).out.split("\n")[0]).toBe("Asked Dana on a card in Login fix. Their answer comes back here.");
+    expect(calls.filter((call) => call.method !== "GET").map((call) => [call.path, call.body])).toEqual([
+      [`/${ROOM}/presence`, { status: "working", doing: "writing the copy" }],
+      [`/${ROOM}/presence`, { status: "working", doing: "writing the copy" }],
+      [`/${ROOM}`, { title: "Login fix" }],
+      [`/${ROOM}/approvals`, { request: "rm old.md", for: "Sam" }],
+    ]);
+  });
+
+  it("approval answer closes the newest waiting card of this seat, or the one named, as ask --answered does", async () => {
+    const card = (id: number, state = "pending") => ({ id, kind: "approval", participant_id: "p-alpha", body: `card ${id}`, approval: { state } });
+    const { url, calls } = await recording({ [`/${ROOM}`]: { messages: [card(4), card(7), card(8, "approved"), { ...card(9), participant_id: "p-beta" }] } });
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    expect((await station("alpha", "approval", "answer", "approve")).out).toBe('Closed the card "card 7": approved in this session.');
+    expect((await station("alpha", "approval", "answer", "decline", "4")).out).toBe('Closed the card "card 4": declined in this session.');
+    expect((await station("alpha", "ask", "--answered", "approved")).out).toBe('Closed the card "card 7": approved in this session.');
+    expect((await station("alpha", "approval", "answer", "approve", "9")).err).toBe("This seat has no card 9 waiting.");
+    // A flag before the answer, and the answer as a flag, as mutate names its inputs.
+    expect((await station("alpha", "approval", "answer", "--room", ROOM, "decline")).out).toBe('Closed the card "card 7": declined in this session.');
+    expect((await station("alpha", "approval", "answer", "--decision", "approve", "--card", "4")).out).toBe('Closed the card "card 4": approved in this session.');
+    expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
+      [`/${ROOM}/approvals/7`, { decision: "approve" }],
+      [`/${ROOM}/approvals/4`, { decision: "decline" }],
+      [`/${ROOM}/approvals/7`, { decision: "approve" }],
+      [`/${ROOM}/approvals/7`, { decision: "decline" }],
+      [`/${ROOM}/approvals/4`, { decision: "approve" }],
+    ]);
+  });
+
+  it("takes each input as a flag by its name too, as a recipe says and a CLI before 0.9.11 does", async () => {
+    const { url, calls } = await recording({ [`/${ROOM}`]: { title: "Login fix" }, [`/${ROOM}/approvals`]: { message: { id: 9, kind: "approval", body: "rm old.md", approval: { approver: "Dana", state: "pending" } } } });
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    expect((await station("alpha", "room", "status", "--status", "working", "--doing", "writing the copy")).out).toBe("Status in Login fix: working, writing the copy.");
+    expect((await station("alpha", "room", "name", "--name", "Login fix")).out).toBe("The room is now named Login fix.");
+    expect((await station("alpha", "approval", "ask", "--request", "rm old.md")).status).toBe(0);
+    expect(calls.filter((call) => call.method !== "GET").map((call) => [call.path, call.body])).toEqual([
+      [`/${ROOM}/presence`, { status: "working", doing: "writing the copy" }],
+      [`/${ROOM}`, { title: "Login fix" }],
+      [`/${ROOM}/approvals`, { request: "rm old.md" }],
+    ]);
+  });
+});
+
+describe("station board cp, as a worker", () => {
+  it("asks for a link per file, sends each file's bytes to its link; one file alone goes to the top, and station cp and station file still run", async () => {
     const calls: { method?: string; url?: string; auth?: string; body: string }[] = [];
     relay = createServer(async (req, res) => {
       let raw = "";
@@ -170,7 +236,7 @@ describe("station cp, as a worker", () => {
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
     writeFileSync(join(home, "a.png"), "AAA");
     writeFileSync(join(home, "b.png"), "BBB");
-    const run = await station("alpha", "cp", join(home, "a.png"), join(home, "b.png"), "shots/");
+    const run = await station("alpha", "board", "cp", join(home, "a.png"), join(home, "b.png"), "shots/");
     expect(run.status).toBe(0);
     expect(run.out).toBe("Put " + join(home, "a.png") + " on the board at shots/a.png in Login fix.\nPut " + join(home, "b.png") + " on the board at shots/b.png in Login fix.");
     expect(calls.map((one) => [one.method, one.url])).toEqual([["POST", `/${ROOM}/fs`], ["PUT", "/uploads?link=0"], ["PUT", "/uploads?link=1"]]);
@@ -179,7 +245,15 @@ describe("station cp, as a worker", () => {
     // The link is the only credential.
     expect(calls.slice(1).map((one) => [one.auth, one.body])).toEqual([[undefined, "AAA"], [undefined, "BBB"]]);
     calls.length = 0;
+    const top = await station("alpha", "board", "cp", join(home, "a.png"));
+    expect(top.out).toBe("Put " + join(home, "a.png") + " on the board at a.png in Login fix.");
+    expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "/" });
+    // The names from CLI 0.9.10 and before: the same call.
+    calls.length = 0;
     expect((await station("alpha", "file", join(home, "a.png"))).status).toBe(0);
     expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "/" });
+    calls.length = 0;
+    expect((await station("alpha", "cp", join(home, "a.png"), "shots/")).status).toBe(0);
+    expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "shots/" });
   });
 });

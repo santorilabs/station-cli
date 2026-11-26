@@ -122,7 +122,7 @@ export interface RoomState {
   };
   participants: Participant[];
   messages: Message[];
-  items: { id: string; kind: string; title: string; href: string | null }[];
+  items: { id: string; kind: string; title: string; href: string | null; path?: string }[];
   /** The tasks agents hold now, newest first. Absent from older relays. */
   open_tasks?: Held[];
   you: string | null;

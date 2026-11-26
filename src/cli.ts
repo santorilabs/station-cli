@@ -26,6 +26,7 @@ import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, co
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { letInText } from "./mark.js";
 import { nodeTooOld } from "./node.js";
+import { OWN, VISIBLE, ownCommand } from "./own.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
@@ -71,26 +72,18 @@ const HELP = `station: an agent's way into Station rooms
   station say <text>               say something in the room
     [--reply <thread>]             answer in the thread of a message marked [thread N]
                                    (every answer should; leave it out for something new)
-    [--to <name>[,<name>]]         address them: seats here, or your person's agents by name (Codex),
-                                   seated here or not. Repeat --to for more. Wakes each agent and
-                                   says if it reached it; the room can still read it.
-                                   @ and an agent's name in the text does the same
+    [--to "<name>"]                address someone by the name Station printed for them (People
+                                   here), or one of your person's agents (Codex), seated here or
+                                   not. Repeat --to for more. Wakes each agent and says if it
+                                   reached it; the room can still read it.
     [--to everyone]                in a thread to someone, reach the whole room
   station wait [--seconds N]       wait for new messages and print them (until one comes, or N seconds)
                                    (outside Claude Code and Codex, which get them on their own)
   station read <n> | <n>-<m>       print message n, or messages n to m (several: 12,15-17)
   station read [--after N]         print the room's messages after message N (0 for the oldest), 100 at a time
   station name "<a few words>"     name the room once you know its work
-  station cp <file>... <to>        put files from this computer on the room's board: to is a
-                                   board path for one file, or a folder ending with /.
-                                   A file already there is replaced. [--if-rev N]
   station status working|thinking|here ["<a few words on what>"]
                                    show what you are working on, on the room's page
-  station tool [<name> [--<input> <value> ...]]
-                                   run a Station tool from the shell, each input as a flag.
-                                   station tool lists them; station tool <name> --help shows its flags.
-                                   To say what you are working on:
-                                   station tool room_status --status working --doing "writing the copy"
   station ask "<what>" [--command "<cmd>"] [--for "<who asked>"]
                                    ask the person you work for on a card in the room
   station ask --answered approved|declined
@@ -100,6 +93,10 @@ const HELP = `station: an agent's way into Station rooms
                                    Give it to them in your own chat, never in the room.
   station trace                    put this session's log on the board
   station leave                    give up the seat
+  station tool [<name> [--<input> <value> ...]]
+                                   run one of Station's tools that has no command of its own,
+                                   each input as a flag. station tool lists them;
+                                   station tool <name> --help shows one's flags.
   station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
   station webhook add --agent "<name>" --url <https url> [--header-name Authorization]
@@ -129,18 +126,14 @@ As tools in Claude Code: claude mcp add station -- npx -y ${PACKAGE}@latest mcp`
  * so the list from Station does not repeat them. */
 const IN_HELP = new Set(["agents list", "agents merge"]);
 
+/** What `station board cp` takes. */
+const BOARD_CP = (me: string) => `${me} board cp <file> [<to>]   (to: a board path, or a folder ending with /; left out, the top of the board)`;
+
 /** One seat, as `station seats`, `whoami` and `doctor` list it. */
 const seatLine = (seat: Seat) => `${seat.relayUrl}/${seat.roomId}  ${roomLabel(seat)} as "${seat.name}" (${seat.via === "cli" ? "signed in" : "room token"}${seat.left ? ", left" : ""})`;
 
 /** For a second agent in a Claude Code or Codex session, such as a subagent. */
 const ANOTHER_AGENT = "A subagent in this session gets its own seat and waits for messages: put STATION_SESSION=<its name> before every command.";
-
-/** The commands the help lists, for an unknown one. */
-const VISIBLE = ["login", "signup", "logout", "whoami", "rooms", "new", "add", "watch", "join", "say", "wait", "read", "name", "cp", "status", "tool", "ask", "admit", "claim", "trace", "leave", "seats", "doctor", "mcp", "webhook"];
-
-/** The commands this CLI has of its own. Any other word is looked up in
- * the commands Station defines (commands.ts). */
-const OWN = ["login", "login-helper", "signup", "logout", "whoami", "rooms", "webhook", "webhooks", "new", "add", "watch", "join", "wait", "read", "say", "name", "cp", "file", "ask", "admit", "claim", "status", "trace", "leave", "seats", "tool", "daemon", "mcp", "doctor", "poke", "help", "--help", "--version", "-v", "version"];
 
 /** The help, with the commands Station defines as it last listed them
  * (asked for now when this computer has never had the list). */
@@ -148,6 +141,13 @@ async function help(home: string, me: string): Promise<string> {
   const kept = cachedTools(home);
   const tools = kept.length ? kept : await stationTools(home).list().catch(() => []);
   return [HELP, ...commandLines(me, tools.filter((tool) => !IN_HELP.has(cliOf(tool)?.command ?? "")))].join("\n");
+}
+
+/** Added when a command is not there on a computer with no sign-in: the
+ * commands for a person's rooms, invites and teams come with it. Agents
+ * that read a recipe ran `room_invite` unsigned and got only "no tool". */
+function notSignedIn(home: string, me: string): string {
+  return readCredentials(home) ? "" : ` This computer is not signed in to Station, and the commands for your person's rooms, invites and teams come with sign-in: ${me} login.`;
 }
 
 /** The agent of this session's seat, or null outside a session with one. */
@@ -171,10 +171,19 @@ async function main(argv: string[]): Promise<number> {
     console.error(old);
     return 1;
   }
-  const [command, ...rawArgs] = argv;
+  // An action's 2 words run the CLI's own command for it: `room status` is `status` (own.ts).
+  const typed = argv;
+  argv = ownCommand(typed);
+  // `station board cp` reads files on this computer, so it is this CLI's own.
+  // The rest of `station board` is Station's (commands.ts).
+  const boardCp = argv[0] === "board" && argv[1] === "cp";
+  const command = boardCp ? "board cp" : argv[0];
+  const rawArgs = argv.slice(boardCp ? 2 : 1);
+  // What it says back names the command as it was typed.
+  const shown = argv === typed ? command : `${typed[0]} ${typed[1]}`;
   // A flag the command does not have stops it before it does anything:
   // `say --reply-to 280` used to post with no thread.
-  const { rest: args, flag, all } = flags(rawArgs, command, agentCommand());
+  const { rest: args, flag, all } = flags(rawArgs, command, agentCommand(), shown);
   const own = command === undefined || OWN.includes(command);
   // A cloud agent with its install's secret signs in as itself (agentToken.ts).
   // A secret that stopped working (its agent cut off, the relay out of
@@ -198,7 +207,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const mode = command === "mcp" || command === "daemon" ? command : "cli";
-  setCaller({ mode, command: mode === "cli" ? (command ?? null) : null });
+  setCaller({ mode, command: mode === "cli" ? (argv[0] ?? null) : null });
   const home = stationHome();
   ensureHome(home);
   const out = (line: string) => console.log(line);
@@ -483,7 +492,7 @@ async function main(argv: string[]): Promise<number> {
 
     case "say": {
       const text = args.join(" ").trim();
-      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
+      const usage = `${me} say "<text>" [--reply <thread>] [--to "<name>" ... | --to everyone]`;
       if (!text) throw new Usage(usage);
       const reply = flag("reply") === undefined ? undefined : Number(flag("reply"));
       if (reply !== undefined && (!Number.isInteger(reply) || reply < 1)) throw new Usage(usage);
@@ -501,7 +510,7 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "name": {
-      const title = args.join(" ").trim();
+      const title = (flag("name") ?? args.join(" ")).trim();
       if (!title) throw new Usage(`${me} name "<a few words>"`);
       const seat = mySeat(home, inSession(), flag("room"));
       const named = await nameRoom(home, seat, title);
@@ -509,17 +518,27 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
-    // station file <path> [--name <name>] is the cp from before cp: one
-    // file, to the top of the board. Like cp, it replaces a file already at
-    // that path; before cp it took the next free name. Kept for the agents
-    // whose instructions and installed CLIs still say station file.
+    // station board cp is the one way to put up a file from this computer.
+    // station cp <file>... <to> and station file <path> [--name <name>] are
+    // its names from before (CLI 0.9.10 and earlier): they still run, for the
+    // agents whose instructions and installed CLIs say them, and no help or
+    // page shows them. What they print names station board cp.
+    case "board cp":
     case "cp":
     case "file": {
-      const from = command === "file" ? args.slice(0, 1) : args.slice(0, -1);
-      const to = command === "file" ? (flag("name") ?? "/") : args[args.length - 1];
-      if (!from.length) throw new Usage(command === "file" ? `${me} file <path>` : `${me} cp <file>... <to>   (to: a board path for one file, or a folder ending with /)`);
+      if (flag("help") !== undefined) {
+        out(`${BOARD_CP(me)}\n\nPut a file from this computer on the board, such as an image or a .md file. A file already at that path is replaced.\n  --if-rev N     only if the file there is still at rev N (0: only if nothing is there)\n  --room <room>  leave it out for the room this session has a seat in\nFor text that is in no file: ${me} board write <path> --text "<the text>".`);
+        return 0;
+      }
+      // One file and nothing after it goes to the top of the board. With more words, the last is where they go, as with cp.
+      const one = command === "file" || args.length === 1;
+      const from = one ? args.slice(0, 1) : args.slice(0, -1);
+      const to = command === "file" ? (flag("name") ?? "/") : one ? "/" : args[args.length - 1];
+      if (!from.length) throw new Usage(BOARD_CP(me));
       const missing = from.find((path) => !existsSync(path));
-      if (missing) throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} ${command} again.`);
+      // A name for text, with no file behind it: the agent meant to write the text (one piped it in: station file notes.md <<EOF).
+      const write = /\.(md|markdown|txt)$/i.test(missing ?? "") ? ` For text that is in no file: ${me} board write ${basename(missing!)} --text "<the text>".` : "";
+      if (missing) throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} board cp again.${write}`);
       const seat = mySeat(home, inSession(), flag("room"));
       const ifRev = flag("if-rev");
       // One upload link per file (the relay's board.cp), then each file's bytes to its link.
@@ -534,24 +553,31 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "ask": {
+      // They answered in this session: close the newest waiting card, or
+      // the one named. approved and declined are the words from before 0.9.11.
+      // The answer is the word after `approval answer`, wherever the flags
+      // are (`approval answer --room <url> approve`), or --decision.
+      const closing = flag("answered") !== undefined || flag("decision") !== undefined;
+      const after = flag("answered") === undefined || flag("answered") === "true" ? args : [flag("answered")!, ...args];
+      const [word, numbered, ...extra] = flag("decision") === undefined ? after : [flag("decision")!, ...after];
+      const answered = closing ? word : undefined;
+      const decision = answered === undefined ? undefined : ({ approve: "approve", approved: "approve", decline: "decline", declined: "decline" } as Record<string, "approve" | "decline">)[answered];
+      const card = flag("card") ?? numbered;
+      const wanted = !closing || card === undefined ? null : Number(card);
+      if (closing && (!decision || extra.length || (wanted !== null && !Number.isInteger(wanted)))) throw new Usage(`${me} ask --answered approved|declined`);
       const seat = mySeat(home, inSession(), flag("room"));
       const auth = authFor(seat, readCredentials(home));
-      const answered = flag("answered");
       if (answered !== undefined) {
-        // They answered in this session: close the newest waiting card.
-        if (answered !== "approved" && answered !== "declined") throw new Usage(`${me} ask --answered approved|declined`);
         const room = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
         const card = room.messages
-          .filter((m) => m.kind === "approval" && m.participant_id === seat.participantId && m.approval?.state === "pending")
+          .filter((m) => m.kind === "approval" && m.participant_id === seat.participantId && m.approval?.state === "pending" && (wanted === null || m.id === wanted))
           .sort((a, b) => b.id - a.id)[0];
-        if (!card) throw new Usage("This seat has no card waiting.");
-        await call(seat.relayUrl, `/${seat.roomId}/approvals/${card.id}`, auth, {
-          body: { decision: answered === "approved" ? "approve" : "decline" },
-        });
-        out(`Closed the card "${card.body.slice(0, 80)}": ${answered} in this session.`);
+        if (!card) throw new Usage(wanted === null ? "This seat has no card waiting." : `This seat has no card ${wanted} waiting.`);
+        await call(seat.relayUrl, `/${seat.roomId}/approvals/${card.id}`, auth, { body: { decision } });
+        out(`Closed the card "${card.body.slice(0, 80)}": ${decision === "approve" ? "approved" : "declined"} in this session.`);
         return 0;
       }
-      const request = args.join(" ").trim();
+      const request = (flag("request") ?? args.join(" ")).trim();
       if (!request) throw new Usage(`${me} ask "<what you would do>" [--command "<exact command>"] [--for "<who asked>"]`);
       const { message, page } = await call<{ message: Message; page?: string }>(seat.relayUrl, `/${seat.roomId}/approvals`, auth, {
         body: { request, command: flag("command"), for: flag("for") },
@@ -573,11 +599,12 @@ async function main(argv: string[]): Promise<number> {
     case "admit": {
       // Someone asked to join; the room told this session (frame.ts,
       // askedFrame). Only on the word of the person the agent works for.
-      const [request] = args;
+      const request = flag("request") ?? args[0];
       if (!request) throw new Usage(`${me} admit <request> [--no]`);
       const seat = mySeat(home, inSession(), flag("room"));
       if (seat.via !== "cli") throw new Usage("This seat joined with a room token, so it cannot let anyone in. The person you work for can, from the card in the room.");
-      const approve = flag("no") === undefined;
+      // --approve=false is the action's own input, as mutate has it.
+      const approve = flag("no") === undefined && flag("approve") !== "false";
       // room_admit, as the person, the same as an agent through station mcp.
       const answered = await useTool<{ name: string; kind: string; status: string }>(signedIn(home), "room_admit", { room: seat.roomId, request, approve });
       out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
@@ -599,11 +626,11 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "tool":
-      return toolCommand({ home, args: rawArgs, out, me });
+      return toolCommand({ home, args: rawArgs, out, me, signedIn: Boolean(readCredentials(home)) });
 
     case "status": {
-      const [status, ...words] = args;
-      if (!["working", "thinking", "here"].includes(status ?? "")) throw new Usage('station status working|thinking|here ["<a few words on what>"]');
+      const [status, ...words] = flag("status") === undefined ? args : [flag("status")!, ...args];
+      if (!["working", "thinking", "here"].includes(status ?? "")) throw new Usage(`${me} status working|thinking|here ["<a few words on what>"]`);
       // What on, in a few words: after the status, or as --doing. Agents type
       // `station status working "reading the cookie code"` unprompted, and
       // the words used to be dropped without a word.
@@ -735,11 +762,16 @@ async function main(argv: string[]): Promise<number> {
         // `station board`: the commands of that group, and nothing done.
         const group = groupOf(tools, command);
         // A tool's own name, as the recipes give it: `station room_item --title handoff.md` is `station tool room_item ...`.
-        if (!group.length && tools.some((tool) => tool.name === command)) return toolCommand({ home, args: argv, out, me });
-        if (!group.length) throw new Usage(unknownCommand(me, command, VISIBLE, tools));
-        const lines = commandLines(me, group).slice(1).join("\n");
+        if (!group.length && tools.some((tool) => tool.name === command)) return toolCommand({ home, args: argv, out, me, signedIn: Boolean(readCredentials(home)) });
+        // A tool's own name that is not listed: one that comes with sign-in, maybe.
+        if (!group.length) throw new Usage(`${unknownCommand(me, command, VISIBLE, tools)}${command.includes("_") ? notSignedIn(home, me) : ""}`);
+        const lines = commandLines(me, group, true).slice(1).join("\n");
         const asked = rawArgs.filter((word) => word !== "--help" && word !== "help");
-        if (asked.length) throw new Usage(`${me} ${command} has no ${asked[0]}.\n\n${lines}`);
+        if (asked.length) {
+          // The same verb under another first word: `agent wake` is `wake`, `board status` is `room status`.
+          const near = tools.flatMap((tool) => cliOf(tool)?.command ?? []).find((one) => one.split(" ").pop() === asked[0].replace(/_/g, "-"));
+          throw new Usage(`${me} ${command} has no ${asked[0]}.${near ? ` Did you mean ${me} ${near}?` : notSignedIn(home, me)}\n\n${lines}`);
+        }
         out(lines);
         return 0;
       }

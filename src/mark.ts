@@ -57,15 +57,24 @@ export function severalOwners(seats: Author[]): boolean {
   return new Set(owners).size > 1;
 }
 
-/** How a message's text mentions a seat or an agent: the exact way to wake it. */
+/** A seat or an agent by its id, as a message's text can name it. Printed only to tell 2 with the same name apart (seatLabels). */
 export const mention = (id: string): string => `<@${id}>`;
 
-/** A seat as an agent reads it in a list of names: its name and its
- * mention, and whose agent it is when the list's agents are more than 1
- * person's (`owners`, severalOwners), such as "Claude Code · cadmate (Albert's) <@id>". */
-export function seatLabel(seat: Author, owners: boolean): string {
+/** A seat as an agent reads it in a list of names, and as `to` takes it
+ * back (the relay's tags.ts named): its name, and whose agent it is when
+ * the list's agents are more than 1 person's (`owners`, severalOwners),
+ * such as "Claude Code · cadmate (Albert's)". `twin`: another in the list
+ * reads the same, so its mention follows. */
+export function seatLabel(seat: Author, owners: boolean, twin = false): string {
   const owner = owners && seat.kind === "agent" ? whose(seat.for) : null;
-  return `${seat.name}${owner ? ` (${owner})` : ""} ${mention(seat.id)}`;
+  return `${seat.name}${owner ? ` (${owner})` : ""}${twin ? ` ${mention(seat.id)}` : ""}`;
+}
+
+/** These seats as one list of names. Each is what `to` takes to reach
+ * that one: 2 that would read the same get their mention as well. */
+export function seatLabels(seats: Author[], owners = severalOwners(seats)): string[] {
+  const plain = seats.map((seat) => seatLabel(seat, owners).toLowerCase());
+  return seats.map((seat, i) => seatLabel(seat, owners, plain.indexOf(plain[i]) !== plain.lastIndexOf(plain[i])));
 }
 
 export type Side = "you" | "your person" | "your person's agent" | "someone else";

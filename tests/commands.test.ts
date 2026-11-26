@@ -70,6 +70,10 @@ describe("commands Station defines", () => {
     expect(await inputs(LIST, ["notes", "--deep", "--where", "status=under review", "--where=tags", "--at-most", "5"])).toEqual({ path: "notes", deep: true, where: ["status=under review", "tags"], at_most: 5 });
     // A yes-or-no flag does not take the next word; text that looks like a number stays text.
     expect(await inputs(LIST, ["--deep", "2026"])).toEqual({ deep: true, path: "2026" });
+    expect(await inputs(LIST, ["--deep", "true"])).toEqual({ deep: true, path: "true" });
+    // With nothing left to give without a flag, true or false after it is its value: a recipe's "with on false" is typed `--on false`.
+    expect(await inputs(LIST, ["notes", "--deep", "false"])).toEqual({ path: "notes", deep: false });
+    expect(await inputs(LIST, ["--deep=false"])).toEqual({ deep: false });
     expect(await inputs(LIST, ["--room", "b0000000-0000-0000-0000-000000000001"])).toEqual({ room: "b0000000-0000-0000-0000-000000000001" });
   });
 
@@ -115,8 +119,12 @@ describe("commands Station defines", () => {
       "From Station itself (station <command> --help for each one's flags):",
       "  station shelf [path]  what is on the shelf",
       "  station put <path>    put text on the shelf",
-      "  station mark [path]   Station's shelf_mark",
+      // No usage line of its own: named under its first word, on 1 line.
+      "For your person's rooms, teams and agents, when they ask (station <first word> lists what each does):",
+      "  station mark",
     ]);
+    // A word's own listing has every command on its line.
+    expect(commandLines("station", TOOLS, true)).toContain("  station mark [path]   Station's shelf_mark");
     expect(commandLines("station", [PLAIN])).toEqual([]);
     const help = commandHelp("station", PUT);
     expect(help).toContain("What shelf_put does.");
@@ -181,7 +189,9 @@ describe("commands Station defines", () => {
     expect(unknownCommand("station", "statu", OWN, STATION)).toBe(`Unknown command: statu. Did you mean station status? ${names}`);
     expect(unknownCommand("station", "task_s", OWN, STATION)).toBe(`Unknown command: task_s. Did you mean station task? ${names}`);
     // A short word names no command it merely starts or resembles: following a wrong guess runs it.
-    for (const word of ["s", "st", "lea", "send", "sya", "r", "me"]) expect(unknownCommand("station", word, OWN, STATION), word).toBe(`Unknown command: ${word}. ${names}`);
+    for (const word of ["s", "st", "lea", "sya", "r", "me"]) expect(unknownCommand("station", word, OWN, STATION), word).toBe(`Unknown command: ${word}. ${names}`);
+    // What Station's MCP tools call saying something.
+    expect(unknownCommand("station", "send", OWN, STATION)).toBe(`Unknown command: send. Did you mean station say? ${names}`);
     expect(unknownCommand("station", "hand-off", OWN, STATION)).toBe(`Unknown command: hand-off. Did you mean station handoff? ${names}`);
     expect(unknownCommand("station", "xyzzy", OWN, STATION)).toBe(`Unknown command: xyzzy. ${names}`);
     // Station out of reach and no list kept: the CLI's own commands still answer.

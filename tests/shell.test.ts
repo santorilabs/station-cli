@@ -127,7 +127,16 @@ describe("a session Station cannot put messages into", () => {
 
   it("is told after joining how to take a task, mark it done and hand off, each as 1 command", () => {
     const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null });
-    expect(lines).toContain("Tasks. Before work that message n in this room asks for: station task take <n>. After your reply in its thread: station task done <n>. To give one up: station task release <n>. Asked to hand this session off to another agent: station handoff.");
+    expect(lines).toContain("Tasks. Before work that message n in this room asks for: station task take <n>. After your reply in its thread: station task done <n>. To give one up: station task release <n>. Asked to hand this session off to another agent: station recipe handoff.");
+  });
+
+  it("is told after joining the 1 way to put text or a file on the board, and how to read what is there by its path", () => {
+    const items = [{ id: "i1", kind: "file", title: "handoff.md", path: "handoff.md", href: null }, { id: "i2", kind: "image", title: "home.png", path: "shots/home.png", href: null }];
+    const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items, board: { title: "Login fix" } } as never, owner: null });
+    expect(lines).toContain('Put anything longer than a line or two on the board as a .md file: station board write <name>.md --text "<the text>". For a file you already have: station board cp <file>.');
+    expect(lines).toContain("On the board: handoff.md, shots/home.png. Read one with: station board cat <path>");
+    // The names from before (station file, station cp) are not in what a join says.
+    expect(lines.join("\n")).not.toMatch(/station (file|cp)\b/);
   });
 
   it("keeps Codex admission identity when its thread cannot be found and tells it to wait", () => {
@@ -232,7 +241,7 @@ describe("a session Station cannot put messages into", () => {
     const old = { ...participants[0], id: "old", left_at: "2026-11-19T00:00:00Z" };
     const room = { participants: [old, { ...participants[0], left_at: null }, participants[1]], messages: [chat(1, "old", "Earlier hello.")], items: [], board: { title: "Login fix" } };
     const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
-    expect(lines[1]).toBe("People here: Cursor · app, Yut <@yut>");
+    expect(lines[1]).toBe("People here: Cursor · app, Yut");
     expect(lines.join("\n")).toContain("Earlier hello.");
     const empty = joinedLines("station", { seat: seat(), room: { ...room, participants: [old], messages: [] } as never, owner: null });
     expect(empty[1]).toBe("People here: ");
