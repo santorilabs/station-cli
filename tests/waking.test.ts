@@ -168,7 +168,9 @@ describe("starting an agent", () => {
     expect(prompt.indexOf("Fix the failing test.")).toBeLessThan(prompt.indexOf('"task.take"'));
     expect(prompt).toContain('call mutate with action "task.take" and args {"message": 12}');
     expect(prompt).toContain("reply_to 12");
-    expect(prompt).toContain('"task.done"');
+    // Its reply is the result: it is asked for no id it was never shown.
+    expect(prompt).toContain('4. Mark it done: call mutate with action "task.done" and args {"message": 12}. Station takes your reply as the result.');
+    expect(prompt).not.toContain('"result"');
     expect(prompt.endsWith("Station starts you again when the next message comes for you.")).toBe(true);
     expect(startPrompt(wake(), RELAY, false)).not.toContain("Then stop.");
   });

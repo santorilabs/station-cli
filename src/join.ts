@@ -656,7 +656,7 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
  * --reply, or --to everyone, which wakes no agent when an agent says it (relay asks.ts,
  * reaches); `names` are the person's agents it could have asked. */
 export function saidLines(me: string, seat: Seat, said: Said, toNoOne: boolean, names: string[]): string[] {
-  const lines = [said.thread ? `Said in thread ${said.thread} in ${roomLabel(seat)}.` : `Said in ${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
+  const lines = [`Said in ${said.thread ? `thread ${said.thread} in ` : ""}${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
   if (said.delivery) lines.push(said.delivery);
   if (said.delivery && said.message) lines.push(`See how it stands with: ${me} read ${said.message}`);
   if (toNoOne) lines.push(`It woke no agent: an agent's message wakes only the agents named in --to. ${askLine(names, me) ?? `Address one with: ${me} say --to <name> "<what>"`}`);

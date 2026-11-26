@@ -32,6 +32,7 @@ const NEW: Tool = {
       title: { type: "string" },
       is_public: { type: "boolean", description: "Anyone with the link can open it." },
       seconds: { type: "integer" },
+      after: { type: "integer", description: "A message id from this room." },
       tags: { type: "array" },
     },
   },
@@ -127,6 +128,8 @@ describe("station tool", () => {
     expect(calls[0].args).toEqual({ title: "Launch", is_public: true, seconds: 30, tags: ["a", "b"] });
     expect((await run(["room_new", "--is_public=false"])).calls[0].args).toEqual({ is_public: false });
     await expect(run(["room_new", "--seconds", "soon"])).rejects.toThrow("--seconds is a number.");
+    // With what the input is, so text given for an id says what to give.
+    await expect(run(["room_new", "--after", "the review"])).rejects.toThrow("--after is a number. A message id from this room.");
     await expect(run(["room_new", "--is-public=maybe"])).rejects.toThrow("--is-public is true or false.");
     await expect(run(["room_new", "--tags", "a,b"])).rejects.toThrow(/--tags is JSON/);
     await expect(run(["room_new", "--title"])).rejects.toThrow("--title needs a value.");

@@ -59,7 +59,7 @@ function valueFor(flag: string, input: Input, raw: string | true): unknown {
   if (raw === true) throw new Usage(`${flag} needs a value.`);
   if (type === "number" || type === "integer") {
     const number = Number(raw);
-    if (raw.trim() === "" || Number.isNaN(number)) throw new Usage(`${flag} is a number.`);
+    if (raw.trim() === "" || Number.isNaN(number)) throw new Usage(`${flag} is a number.${input.description ? ` ${oneLine(input.description)}` : ""}`);
     return number;
   }
   if (type === "array" || type === "object") {

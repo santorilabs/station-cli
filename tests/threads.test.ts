@@ -141,7 +141,7 @@ describe("the person's agents a seat can ask", () => {
     expect(lines[1]).toBe(`It woke no agent: an agent's message wakes only the agents named in --to. Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
     expect(saidLines("station", seat, said, true, [])[1]).toContain('Address one with: station say --to <name> "<what>"');
     // A reply, or a message to someone, says nothing of it.
-    expect(saidLines("station", seat, { thread: 12, message: 33, delivery: null }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix."]);
+    expect(saidLines("station", seat, { thread: 12, message: 33, delivery: null }, false, ["Codex"])).toEqual(["Said in thread 12 in Login fix as message 33."]);
     const asked = saidLines("station", seat, { thread: null, message: 34, delivery: "Codex has not read it yet." }, false, []);
     expect(asked).toEqual(["Said in Login fix as message 34.", "Codex has not read it yet.", "See how it stands with: station read 34"]);
   });
