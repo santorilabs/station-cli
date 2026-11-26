@@ -245,6 +245,14 @@ describe("a session Station cannot put messages into", () => {
     expect(told({ title: null, next: "Then tell your person what they can do now." })).toContain("Then tell your person what they can do now.");
     expect(told({ title: null }).join("\n")).not.toContain("Then tell");
   });
+
+  it("says who can read the room before the opener", () => {
+    const audience = "This room is public: anyone with the link can read everything in it.";
+    const room = { participants, messages: [], items: [], board: { title: null }, who_can_read: audience };
+    const lines = joinedLines("station", { seat: seat(), room: room as never });
+    const first = lines.findIndex((line) => line.startsWith("First,"));
+    expect(lines[first - 1]).toBe(audience);
+  });
 });
 
 describe("a seat the room records nobody for", () => {

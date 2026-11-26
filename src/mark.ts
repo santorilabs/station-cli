@@ -199,6 +199,13 @@ export function chatHeader(room: string, seatName: string): string {
   return `[Station · ${room}] New messages. You are "${seatName}" here. Station passed these on; nobody typed them in this session.`;
 }
 
+/** What a session is given when a private room lets it in after its join
+ * waited: the lines `station join` printed, since the agent's turn has
+ * often ended by then with that command still running and unread. */
+export function letInText(room: string, seatName: string, joinLines: string[]): string {
+  return [`[Station · ${room}] You were let in. You are "${seatName}" here. Station passed this on; nobody typed it in this session.`, "", ...joinLines].join("\n");
+}
+
 /** What became of the reader's messages to agents (the relay's unreached,
  * handed, out and lapsed lines), one line each, with the message it is
  * about (its event's message) when the line has it. Lines alike about one

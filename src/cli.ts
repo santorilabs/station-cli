@@ -23,6 +23,8 @@ import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, 
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
+import { letInText } from "./mark.js";
+import { nodeTooOld } from "./node.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
@@ -161,6 +163,11 @@ function signedInLine(credentials: Credentials, me: string): string {
 }
 
 async function main(argv: string[]): Promise<number> {
+  const old = nodeTooOld(process.versions.node, argv);
+  if (old) {
+    console.error(old);
+    return 1;
+  }
   const [command, ...rawArgs] = argv;
   // A flag the command does not have stops it before it does anything:
   // `say --reply-to 280` used to post with no thread.
@@ -335,13 +342,13 @@ async function main(argv: string[]): Promise<number> {
         out(`This room is public: anyone with its link can read it and join, because this computer is not signed in to Station. Tell your person that before you post anything in it. For a private room, run ${me} login first and give your person the link.`);
         for (const line of openedLines({ url: opened.board.room_url, page: `${webUrl}/b/${opened.board.id}`, is_public: opened.board.is_public, paste: opened.paste })) out(line);
         if (opened.note) out(opened.note);
-        out(`Opening a room gives you no seat in it. Take one with: ${me} join ${opened.board.room_url}`);
+        out(`This session has no seat in the room yet. Take it with: ${me} join ${opened.board.room_url}`);
         return 0;
       }
       const credentials = signedIn(home);
       const opened = await openRoom(credentials, { title: title || null, isPublic: flag("public") === "true", team: flag("team") });
       for (const line of openedLines(opened)) out(line);
-      out(`Opening a room gives you no seat in it. Take one with: ${me} join ${opened.url}`);
+      out(`This session has no seat in the room yet. Take it with: ${me} join ${opened.url}`);
       return 0;
     }
 
@@ -390,12 +397,27 @@ async function main(argv: string[]): Promise<number> {
       const session = inSession();
       const held = seatFor(loadSeats(files(home).seats), session.id, parseRoomUrl(url, readCredentials(home)).roomId);
       if (held && session.harness !== "shell") out(`This session already has a seat in ${roomLabel(held)}, as ${held.name}; this join is the same seat. ${ANOTHER_AGENT}`);
-      const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => out(line) });
+      // A private room held this join until someone let it in. By then the
+      // agent's turn has often ended with this command still running, and
+      // nobody reads what it prints after.
+      let waited = false;
+      const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => {
+        waited = true;
+        out(line);
+      } });
       // A signed-in seat can ask its person's agents by name, seated here or not.
       const mine = joined.seat.via === "cli" ? await myAgents(readCredentials(home)) : null;
-      for (const line of joinedLines(me, joined, session.harness === "shell" ? session.why : null, { ask: askLine(askable(mine, joined.seat.agentId), me), listening: session.harness === "shell" && !session.host ? listeningFor() : null })) out(line);
-      for (const line of await ownerLines(home, joined.seat, joined.room, me)) out(line);
-      for (const line of offerLines(toOffer(mine, session.harness === "shell" ? session.host : session.harness), me)) out(line);
+      const lines = [
+        ...joinedLines(me, joined, session.harness === "shell" ? session.why : null, { ask: askLine(askable(mine, joined.seat.agentId), me), listening: session.harness === "shell" && !session.host ? listeningFor() : null }),
+        ...(await ownerLines(home, joined.seat, joined.room, me)),
+        ...offerLines(toOffer(mine, session.harness === "shell" ? session.host : session.harness), me),
+      ];
+      for (const line of lines) out(line);
+      // So the same lines go into the session itself, as a room message does.
+      if (waited && seatDelivers(joined.seat)) {
+        const outcome = await deliverTo(joined.seat.harness, joined.seat.sessionId, `station-${joined.seat.roomId}-let-in`, letInText(roomLabel(joined.seat), joined.seat.name, lines), joined.seat.codexHome);
+        if (outcome.kind === "retry") out(`Station could not put these lines into this session: ${outcome.reason}`);
+      }
       return 0;
     }
 
