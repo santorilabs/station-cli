@@ -177,16 +177,28 @@ export function callingThread(
   let pid = from;
   for (let hops = 0; hops < 64 && pid > 1; hops++) {
     const executable = ps(pid, "comm");
-    // Codex's own sandbox hides the processes above a command it runs (ps
-    // and lsof are refused there). The thread is then vouched for by its own
-    // files instead: its rollout, and its writer lock while it is loaded.
-    if (!executable) return env.CODEX_SANDBOX ? sandboxedThread(home, thread, env) : null;
+    if (!executable) break;
     if (basename(executable) === "codex") return describe(home, thread, pid, ps, holders);
     const parent = Number(ps(pid, "ppid"));
-    if (!Number.isInteger(parent) || parent <= 1 || parent === pid) return null;
+    if (!Number.isInteger(parent) || parent <= 1 || parent === pid) break;
     pid = parent;
   }
-  return null;
+  // Codex's own sandbox hides the Codex above a command it runs: on macOS
+  // ps and lsof are refused, and on Linux the command runs in a process
+  // namespace of its own, whose first process is the sandbox's and not the
+  // thread's Codex. The thread is then vouched for by its own files: its
+  // rollout, and its writer lock while it is loaded.
+  return inCodexSandbox(env, ps) ? sandboxedThread(home, thread, env) : null;
+}
+
+/** Whether this process runs in Codex's sandbox. Codex sets CODEX_SANDBOX
+ * on macOS, and CODEX_SANDBOX_NETWORK_DISABLED wherever the sandbox has no
+ * network (Linux sets only this one). A Linux sandbox with network sets
+ * neither, but its first process is Codex's. */
+function inCodexSandbox(env: NodeJS.ProcessEnv = process.env, ps: Ps = systemPs): boolean {
+  if (env.CODEX_SANDBOX || env.CODEX_SANDBOX_NETWORK_DISABLED) return true;
+  const first = ps(1, "comm");
+  return !!first && basename(first) === "codex";
 }
 
 /** Why `callingThread` found nothing, step by step, for a process Codex

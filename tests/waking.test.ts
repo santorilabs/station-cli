@@ -407,7 +407,41 @@ describe("a Codex thread seen from inside Codex's sandbox", () => {
     expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX: "seatbelt" }, 123, refused, () => [])).toMatchObject({ thread, host: "app" });
     // Outside a sandbox, a process Station cannot see is not vouched for.
     expect(callingThread(codex, { CODEX_THREAD_ID: thread }, 123, refused, () => [])).toBeNull();
+    // Linux sets CODEX_SANDBOX_NETWORK_DISABLED, not CODEX_SANDBOX.
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX_NETWORK_DISABLED: "1" }, 123, refused, () => [])).toMatchObject({ thread, host: "app" });
+    // On Linux, ps works but the command runs in a process namespace of its
+    // own: bash (2) under the sandbox's codex (1), and the thread's Codex,
+    // which holds the lock, is out of sight.
+    const tree: Record<number, [string, number]> = { 3: ["node", 2], 2: ["bash", 1], 1: ["codex", 0] };
+    const linux = (pid: number, field: string) => (tree[pid] ? String(field === "comm" ? tree[pid][0] : tree[pid][1]) : null);
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX_NETWORK_DISABLED: "1" }, 3, linux, () => [])).toMatchObject({ thread, host: "app" });
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread, CODEX_SANDBOX_NETWORK_DISABLED: "1" }, 2, linux, () => [])).toMatchObject({ thread, host: "app" });
+    // With network, the Linux sandbox sets neither; its first process says it.
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread }, 3, linux, () => [])).toMatchObject({ thread, host: "app" });
+    // The same chain under the computer's own first process is not a sandbox.
+    tree[1] = ["systemd", 0];
+    expect(callingThread(codex, { CODEX_THREAD_ID: thread }, 3, linux, () => [])).toBeNull();
     rmSync(codex, { recursive: true, force: true });
+  });
+
+  it("takes no new seat from inside the sandbox while no daemon runs outside it", async () => {
+    const { takeSeat } = await import("../src/join.js");
+    const thread = "01a20123-cdd8-7023-b169-d9aec63d9641";
+    const sandboxed = { harness: "codex", id: thread, cwd: work, name: null, codex: { thread, pid: 0, procStart: null, executable: "codex", host: "terminal" } } as const;
+    await expect(takeSeat(home, sandboxed, `${RELAY}/room-1`)).rejects.toThrow("Run the same command again with full access.");
+    // Checked before the relay is asked, so no seat is left that nothing serves.
+    expect(sent).toEqual([]);
+  });
+
+  it("names the likely cause of a missing seat when the thread was not found", async () => {
+    const { lostThread } = await import("../src/join.js");
+    const thread = "01a20123-cdd8-7023-b169-d9aec63d9641";
+    const lost = { harness: "shell", id: "shell-x", cwd: "/w", name: null, why: "Station could not find this Codex session." } as const;
+    expect(lostThread(lost, { CODEX_THREAD_ID: thread })).toContain("Codex's sandbox hid it from Station: run the same command again with full access.");
+    // Not in Codex, a Codex worker or codex exec, or a thread Station found: nothing to add.
+    expect(lostThread(lost, {})).toBe("");
+    expect(lostThread({ ...lost, host: "codex" }, { CODEX_THREAD_ID: thread })).toBe("");
+    expect(lostThread({ harness: "codex", id: thread, cwd: "/w", name: null, codex: { thread, pid: 0, procStart: null, executable: "codex", host: "terminal" } }, { CODEX_THREAD_ID: thread })).toBe("");
   });
 });
 

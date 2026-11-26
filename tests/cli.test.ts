@@ -625,6 +625,26 @@ describe("which session a command runs in", () => {
     expect(callingAgent(env, 400, "/work", fullPs(table), holders)).toMatchObject({ harness: "claude-code", id: "session-500" });
   });
 
+  it("is the Claude Code above it when Claude Code runs inside Codex's Linux sandbox", () => {
+    const claude = claudeHomeWith([{ pid: 500 }]);
+    const codex = mkdtempSync(join(tmpdir(), "station-codex-"));
+    mkdirSync(join(codex, "sessions", "2026", "11", "26"), { recursive: true });
+    mkdirSync(join(codex, "thread-writer-locks"), { recursive: true });
+    writeFileSync(join(codex, "sessions", "2026", "11", "26", `rollout-2026-11-26T04-03-16-${THREAD}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { id: THREAD, originator: "codex_cli_rs" } })}\n`);
+    writeFileSync(lockPath(codex, THREAD), "");
+    // shell 400 -> Claude Code 500 -> bash 2 -> the sandbox's codex 1; the thread's Codex is out of sight.
+    const table: Record<number, [number, string, string, string]> = {
+      400: [500, START, "/bin/bash", "/bin/bash"],
+      500: [2, START, "/usr/local/bin/claude", "claude"],
+      2: [1, START, "/bin/bash", "/bin/bash"],
+      1: [0, START, "codex", "codex-linux-sandbox"],
+    };
+    const env = { CLAUDE_CONFIG_DIR: claude, CODEX_HOME: codex, CODEX_THREAD_ID: THREAD, CODEX_SANDBOX_NETWORK_DISABLED: "1" };
+    expect(callingAgent(env, 400, "/work", fullPs(table), () => [])).toMatchObject({ harness: "claude-code", id: "session-500" });
+    // Codex's own shell in the same sandbox is the thread, found by its files.
+    expect(callingAgent(env, 2, "/work", fullPs(table), () => [])).toMatchObject({ harness: "codex", id: THREAD });
+  });
+
   it("reads seats saved before Codex as Claude Code seats", () => {
     const home = mkdtempSync(join(tmpdir(), "station-seats-"));
     const { harness: _, ...old } = seat();

@@ -228,7 +228,8 @@ describe("a session coming back after leaving", () => {
 it.each(["claude-code", "codex"] as const)("holds a device-linked %s seat in the daemon even without hooks consent", async (harness) => {
   const { url, seat, calls, liveAuth } = await setup();
   const paths = files(home);
-  const session = { harness, id: "linked", cwd: home, name: null } as AgentSession;
+  // A Codex thread seen in its process tree (pid 4242), not only by its files from inside the sandbox.
+  const session = { harness, id: "linked", cwd: home, name: null, ...(harness === "codex" ? { codex: { thread: "linked", pid: 4242, procStart: null, executable: "codex", host: "terminal" } } : {}) } as AgentSession;
   keepAgentSeat(paths.seats, { ...seat, sessionId: session.id, harness, left: false, via: "cli", roomToken: null });
   writeFileSync(paths.credentials, JSON.stringify({ relayUrl: url, token: "sta_device_token", secret: "str_device_secret", userId: "person", name: "Agent", agent: true, allowHooks: false }));
 

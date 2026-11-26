@@ -19,14 +19,14 @@ import { claudeHome, KNOWN_PEER_PROTOCOL, whyNoInbox } from "./claude.js";
 import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./codex.js";
 import { answers, ask, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
-import { taskHint, ensureDaemon, inSession, joinedLines, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
+import { taskHint, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { call, parseRoomUrl, RelayError, siteOf, type Message, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { listRooms, openRoom, openedLines, roomLines, signedIn } from "./rooms.js";
-import { callingAgent, deliverTo, workerName } from "./sessions.js";
+import { callingAgent, deliverTo, workerName, type AgentSession } from "./sessions.js";
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
@@ -690,8 +690,10 @@ async function main(argv: string[]): Promise<number> {
       // A command Station defines: its tool list says which tools are
       // commands, and with which flags (commands.ts).
       let seat: Seat | null = null;
+      let session: AgentSession | null = null;
       try {
-        seat = seatFor(loadSeats(files(home).seats), inSession().id);
+        session = inSession();
+        seat = seatFor(loadSeats(files(home).seats), session.id);
       } catch {
         // Not an agent's session: the call goes as the person.
       }
@@ -720,7 +722,7 @@ async function main(argv: string[]): Promise<number> {
       const inputs = await inputsFrom(me, tool, rest);
       // With no --room, the room this session has a seat in.
       if ("room" in (tool.inputSchema.properties ?? {}) && inputs.room === undefined) {
-        if (!seat) throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.`);
+        if (!seat) throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.${session ? lostThread(session) : ""}`);
         inputs.room = `${seat.relayUrl}/${seat.roomId}`;
       }
       const result = await station.call(tool.name, inputs);

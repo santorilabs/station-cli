@@ -88,8 +88,11 @@ export function callingAgent(
   const claude = callingSession(claudeHome(env), from, ps);
   const codex = callingThread(codexHome(env), env, from, ps, holders);
   if (claude && codex) {
+    // A thread found only by its files (Codex's sandbox, pid 0) is not in
+    // the chain: the Claude Code seen above this process wins.
     const chain = ancestry(from, ps);
-    return chain.indexOf(codex.pid) < chain.indexOf(claude.pid) ? fromCodex(codex, cwd) : fromClaude(claude);
+    const at = chain.indexOf(codex.pid);
+    return at >= 0 && at < chain.indexOf(claude.pid) ? fromCodex(codex, cwd) : fromClaude(claude);
   }
   if (claude) return fromClaude(claude);
   if (codex) return fromCodex(codex, cwd);

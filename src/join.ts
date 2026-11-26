@@ -109,9 +109,16 @@ export function mySeat(home: string, session: AgentSession, room?: string, me: s
     if (left) throw new Usage(`This session left the room. Come back with: ${me} join ${left.relayUrl}/${left.roomId}`);
     const elsewhere = room ? seatFor(seats, session.id) : null;
     if (elsewhere) throw new Usage(`This session has no seat in room ${room}. Its seats: ${seatsOf(seats, session.id).map((s) => `${roomLabel(s)} (--room ${s.roomId})`).join(", ")}.`);
-    throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.`);
+    throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.${lostThread(session)}`);
   }
   return seat;
+}
+
+/** For a Codex thread Station could not find, which gets a seat of its
+ * own folder instead: the likely cause of its having no seat, and the fix. */
+export function lostThread(session: AgentSession, env: NodeJS.ProcessEnv = process.env): string {
+  if (!env.CODEX_THREAD_ID || session.harness !== "shell" || session.host) return "";
+  return " If this Codex thread already joined, Codex's sandbox hid it from Station: run the same command again with full access.";
 }
 
 /** The session's seats it has not left, newest first. */
@@ -186,10 +193,19 @@ export async function joinOrAsk(
 /** Takes a seat in the room for the session and hands it to the daemon,
  * which brings the room's messages into the session from then on. */
 export async function takeSeat(home: string, session: AgentSession, url: string, options: JoinOptions = {}): Promise<Joined> {
-  const joined = await joinRoom(home, session, url, options);
   const credentials = readCredentials(home);
   const localDelivery = credentials?.allowHooks !== undefined && delivers(session.harness);
-  if (credentials?.agent && !localDelivery) {
+  const ownSeat = credentials?.agent && !localDelivery;
+  // A Codex thread found from inside Codex's sandbox (by its files, pid 0):
+  // a daemon started there could not see the thread, and dies with the
+  // sandbox on Linux, so nothing would bring the room's messages in. Its
+  // seat needs a daemon already running outside; checked before the relay
+  // gives a seat nothing would serve.
+  if (!ownSeat && session.harness === "codex" && session.codex.pid === 0 && !(existsSync(files(home).socket) && (await answers(files(home).socket)))) {
+    throw new Usage("Inside Codex's sandbox, Station cannot start what puts room messages into this thread. Run the same command again with full access.");
+  }
+  const joined = await joinRoom(home, session, url, options);
+  if (ownSeat) {
     keepAgentSeat(files(home).seats, joined.seat);
     clearJoinRequest(home, joined.seat);
     return { ...joined, seat: { ...joined.seat, own: true } };

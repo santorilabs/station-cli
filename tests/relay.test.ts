@@ -19,7 +19,7 @@ describe("CLI request messages", () => {
     for (const name of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) vi.stubEnv(name, "");
     await expect(call("http://relay.local", "/room", null)).rejects.toMatchObject({
       status: 0,
-      message: "Could not reach http://relay.local: connection refused. Check the address and connection, then try again.",
+      message: "Could not reach http://relay.local: connection refused. Check the address and connection, then try again. In a sandbox with no network, such as Codex's, run it with network access.",
     });
   });
 
