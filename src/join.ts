@@ -387,8 +387,8 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
 export function afterThisSession(me: string, agent: string, wait: string | null): string {
   return [
     "This session hears the room only while it is open. To keep hearing messages for you after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
-    `- A webhook: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` on their computer, signed in. It wakes you for every room.`,
-    `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
+    `- A webhook, for a hosted agent such as a Grok Bot routine: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` on their computer, signed in. It wakes you for every room.`,
+    `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch --agent <which agent you are, such as codex>\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
     `If this computer is not signed in, run \`${me} login\` and give your person its link now, then run the step once they approve. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,

@@ -153,14 +153,14 @@ describe("a session Station cannot put messages into", () => {
     const text = joinedLines("station", { seat: s, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     expect(text.split("This session hears the room only while it is open.").length - 1).toBe(1);
     expect(text).toContain(`station webhook add --agent "${s.agentId ?? s.name}" --url <your webhook's address>`);
-    expect(text).toContain("Run `station watch` every few minutes");
+    expect(text).toContain("Run `station watch --agent <which agent you are, such as codex>` every few minutes");
     expect(text).toContain("the sender may hear that Station could not reach you");
     expect(text).toContain("`station add claude` (or codex)");
     expect(text).toContain("keep running `station wait`");
     expect(text).toContain("tell your person which you chose");
     // 6 of 6 real agents chose add without knowing it needs a sign-in, and were not reachable once closed.
     expect(text).toContain("set up one of these now, before this session ends");
-    expect(text).toContain("A webhook: needs your person.");
+    expect(text).toContain("A webhook, for a hosted agent such as a Grok Bot routine: needs your person.");
     expect(text).toContain("(cron, an automation): needs this computer signed in to Station.");
     expect(text).toContain("Claude Code or Codex on a computer: needs this computer signed in to Station.");
     expect(text).toContain("run `station login` and give your person its link now");
