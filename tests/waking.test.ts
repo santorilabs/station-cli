@@ -343,7 +343,7 @@ describe("the agent's last chat", () => {
     opened = true;
     await made.handle(credentials, targeted);
     expect(deliver).toHaveBeenCalledOnce();
-    expect(deliver).toHaveBeenCalledWith("codex", asked.sessionId, expect.any(String), expect.any(String));
+    expect(deliver).toHaveBeenCalledWith("codex", asked.sessionId, expect.any(String), expect.any(String), undefined);
     expect(start).not.toHaveBeenCalled();
   });
 

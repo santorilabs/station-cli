@@ -100,7 +100,7 @@ export function createWaking(deps: WakingDeps) {
   const start = deps.start ?? startAgent;
   const limitOf = deps.limitOf ?? ((harness: Harness, id: string) => agentLimit(harness, id));
   const deliver = deps.deliver ?? deliverTo;
-  const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId));
+  const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   /** Runs under way, by agent and room. */
   const runs = new Map<string, Promise<void>>();
@@ -267,7 +267,7 @@ export function createWaking(deps: WakingDeps) {
   async function intoWindow(credentials: Credentials, wake: Wake, chat: Seat): Promise<boolean> {
     let told = false;
     for (let attempt = 0; attempt < 120 && isOpen(chat); attempt++) {
-      const outcome = await deliver(chat.harness, chat.sessionId, `station-ask-${wake.room}-${wake.message}`, startPrompt(wake, credentials.relayUrl, false));
+      const outcome = await deliver(chat.harness, chat.sessionId, `station-ask-${wake.room}-${wake.message}`, startPrompt(wake, credentials.relayUrl, false), chat.codexHome);
       if (outcome.kind !== "retry") {
         log(`wake ${wake.message}: put into ${wake.agent.name}'s open chat ${chat.sessionId}`);
         await answer(credentials, wake, "started");

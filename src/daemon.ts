@@ -173,12 +173,12 @@ export async function runDaemon(home: string): Promise<void> {
         seat = find(key);
         if (!seat) break;
         if (text) {
-          if (!delivers(seat.harness) || !isRunning(seat.harness, seat.sessionId)) {
+          if (!delivers(seat.harness) || !isRunning(seat.harness, seat.sessionId, seat.codexHome)) {
             // The tick decides whether it ended.
             if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
             break;
           }
-          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}-${result.lastId}`, text);
+          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}-${result.lastId}`, text, seat.codexHome);
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
             if (handed) report(seat, { waiting: outcome.reason });
@@ -393,7 +393,7 @@ export async function runDaemon(home: string): Promise<void> {
       const key = keyOf(seat);
       // A shell's agent reads for itself: the daemon has nothing to do for it.
       if (!delivers(seat.harness)) continue;
-      if (isRunning(seat.harness, seat.sessionId)) {
+      if (isRunning(seat.harness, seat.sessionId, seat.codexHome)) {
         missingSince.delete(seat.sessionId);
         void pump(key);
       } else {

@@ -113,15 +113,15 @@ export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): st
 }
 
 /** Whether the session with this id is still running. */
-export function isRunning(harness: Harness, id: string): boolean {
+export function isRunning(harness: Harness, id: string, home: string = codexHome()): boolean {
   if (harness === "shell") return false;
-  return harness === "codex" ? liveThread(codexHome(), id) !== null : sessionById(claudeHome(), id) !== null;
+  return harness === "codex" ? liveThread(home, id) !== null : sessionById(claudeHome(), id) !== null;
 }
 
 /** Puts `text` into the session as a new user message. */
-export async function deliverTo(harness: Harness, id: string, messageId: string, text: string): Promise<Outcome> {
+export async function deliverTo(harness: Harness, id: string, messageId: string, text: string, home: string = codexHome()): Promise<Outcome> {
   if (harness === "shell") return { kind: "retry", reason: "Station cannot put messages into this agent; it reads them with station wait." };
-  if (harness === "codex") return deliverCodex(codexHome(), id, messageId, text);
+  if (harness === "codex") return deliverCodex(home, id, messageId, text);
   const session = sessionById(claudeHome(), id);
   if (!session) return { kind: "retry", reason: "That Claude Code session is not running." };
   return deliverClaude(claudeHome(), session, messageId, text);

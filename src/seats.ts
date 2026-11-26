@@ -39,6 +39,8 @@ export interface Seat {
   agentId?: string;
   /** The folder the session runs in, on this computer: where Station starts the agent for an ask. */
   cwd?: string;
+  /** A Codex seat's CODEX_HOME at its join: the daemon may run with another. */
+  codexHome?: string;
   /** Taken with an agent's own sign-in: no daemon holds it (agentSeatsFile). */
   own?: boolean;
 }

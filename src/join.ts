@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
@@ -312,6 +312,7 @@ export async function joinRoom(
     seenAt: new Date().toISOString(),
     ...(joined.participant.agent_id ? { agentId: joined.participant.agent_id } : {}),
     cwd: session.cwd,
+    ...(session.harness === "codex" ? { codexHome: resolve(codexHome()) } : {}),
   };
   return { seat, room: joined };
 }
