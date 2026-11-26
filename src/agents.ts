@@ -102,7 +102,7 @@ export function offerLines(agents: LocalAgent[], me: string): string[] {
 
 /** Station's own settings that `station mcp` in another agent needs to be this same Station. */
 function stationEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(["STATION_HOME", "STATION_RELAY_URL", "STATION_WEB_URL"].flatMap((name) => (env[name] ? [[name, env[name]!]] : [])));
+  return Object.fromEntries(["STATION_HOME", "STATION_RELAY_URL", "STATION_WEB_URL", "STATION_TEST"].flatMap((name) => (env[name] ? [[name, env[name]!]] : [])));
 }
 
 function run(program: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {

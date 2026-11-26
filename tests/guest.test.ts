@@ -89,6 +89,15 @@ describe("a computer with no sign-in", () => {
     expect(readCredentials(dir)).toBeNull();
   });
 
+  it("marks its identity test only when a test run sets STATION_TEST=1", async () => {
+    await guestFor(home(), relayUrl, { STATION_TEST: "1" });
+    await guestFor(home(), relayUrl, { STATION_TEST: "0" });
+    await guestFor(home(), relayUrl, {});
+    const bodies = seen.filter((call) => call.path === "/cli/guest").map((call) => JSON.parse(call.body));
+    expect(bodies.map((body) => body.test)).toEqual([true, undefined, undefined]);
+    expect(bodies.every((body) => typeof body.label === "string")).toBe(true);
+  });
+
   it("hands its rooms to the person who signs in, then lets the identity go", async () => {
     const dir = home();
     const guest = await guestFor(dir, relayUrl);

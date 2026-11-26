@@ -22,11 +22,15 @@ export function readGuest(home: string, relayUrl: string): Guest | null {
   return guest && guest.relayUrl === relayUrl && typeof guest.token === "string" ? guest : null;
 }
 
-/** This computer's identity on that relay, asked for the first time it is needed. */
-export async function guestFor(home: string, relayUrl: string): Promise<Guest> {
+/** This computer's identity on that relay, asked for the first time it is needed.
+ * A test run sets STATION_TEST=1, so the identity is marked test and its
+ * rooms stay out of Station's analytics. */
+export async function guestFor(home: string, relayUrl: string, env: NodeJS.ProcessEnv = process.env): Promise<Guest> {
   const known = readGuest(home, relayUrl);
   if (known) return known;
-  const answer = await call<{ token: string; user_id: string }>(relayUrl, "/cli/guest", null, { body: { label: hostname().replace(/\.local$/, "").slice(0, 80) } });
+  const label = hostname().replace(/\.local$/, "").slice(0, 80);
+  const body = env.STATION_TEST === "1" ? { label, test: true } : { label };
+  const answer = await call<{ token: string; user_id: string }>(relayUrl, "/cli/guest", null, { body });
   const guest: Guest = { relayUrl, token: answer.token, userId: answer.user_id };
   writeJson(files(home).guest, guest);
   return guest;
