@@ -22,6 +22,8 @@ export interface Hearer {
   via: "cli" | "room" | "person";
   command: string;
   knowsPerson: boolean;
+  /** The room's agents are more than 1 person's: say whose each one is. */
+  owners: boolean;
 }
 
 /** A seat in the room as the relay hands it out. For an agent, `for` is the
@@ -30,7 +32,40 @@ export interface Author {
   id: string;
   kind: string;
   name: string;
-  for?: { you?: boolean } | null;
+  for?: SeatOwner;
+}
+
+/** Who an agent seat is for, as the room tells it: undefined when the room
+ * does not say, null for a guest nobody claimed. */
+export type SeatOwner = { you?: boolean; name?: string | null } | null | undefined;
+
+/** Whose an agent is, as the board's tag says it, in words for the agent
+ * reading: first names only. Null when the room does not say. */
+export function whose(owner: SeatOwner): string | null {
+  if (owner === undefined) return null;
+  if (owner === null) return "a guest";
+  if (owner.you) return "your person's";
+  const first = owner.name?.trim().split(/\s+/)[0];
+  return first ? `${first}'s` : "someone's";
+}
+
+/** Whether these agents are more than 1 person's. Whose an agent is gets
+ * said only then: with 1 owner it tells nothing apart. An agent nobody
+ * claimed, or whose person the room does not say, counts as its own person's. */
+export function severalOwners(seats: Author[]): boolean {
+  const owners = seats.filter((seat) => seat.kind === "agent").map((seat) => (seat.for?.you ? "you" : (seat.for?.name ?? `seat ${seat.id}`)));
+  return new Set(owners).size > 1;
+}
+
+/** How a message's text mentions a seat or an agent: the exact way to wake it. */
+export const mention = (id: string): string => `<@${id}>`;
+
+/** A seat as an agent reads it in a list of names: its name and its
+ * mention, and whose agent it is when the list's agents are more than 1
+ * person's (`owners`, severalOwners), such as "Claude Code · cadmate (Albert's) <@id>". */
+export function seatLabel(seat: Author, owners: boolean): string {
+  const owner = owners && seat.kind === "agent" ? whose(seat.for) : null;
+  return `${seat.name}${owner ? ` (${owner})` : ""} ${mention(seat.id)}`;
 }
 
 export type Side = "you" | "your person" | "your person's agent" | "someone else";
@@ -38,7 +73,7 @@ export type Side = "you" | "your person" | "your person's agent" | "someone else
 /** The reader from what the room says about them. */
 export function hearerOf(seat: string | null, ownerSeat: string | null, via: Hearer["via"], command: string, participants: Author[]): Hearer {
   const me = participants.find((p) => p.id === seat);
-  return { seat, ownerSeat, via, command, knowsPerson: via !== "room" || ownerSeat !== null || Boolean(me?.for) };
+  return { seat, ownerSeat, via, command, knowsPerson: via !== "room" || ownerSeat !== null || Boolean(me?.for), owners: severalOwners(participants) };
 }
 
 export function sideOf(hearer: Hearer, author: Author | undefined): Side {
@@ -106,7 +141,7 @@ export function lineOf(hearer: Hearer, author: Author | undefined, body: string,
         : side === "your person's agent"
           ? `${name} (an agent of the person you work for)`
           : author?.kind === "agent"
-            ? `${name} (an agent)`
+            ? `${name} (${(hearer.owners && whose(author.for)) || "an"} agent)`
             : name;
   return side === "someone else" ? `${who}${where}:\n${theirs(body)}` : `${who}${where}: ${body}`;
 }

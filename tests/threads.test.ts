@@ -116,7 +116,10 @@ describe("the person's agents a seat can ask", () => {
   it("are said by the join, right after who is here", () => {
     const room = { participants: people, messages: [], items: [], board: { title: "Haiku" } };
     const lines = joinedLines("station", { seat, room: room as never }, null, { ask: askLine(["Codex"], "station") });
-    expect(lines[1]).toBe("People here: Albert, Claude Code · login, Codex");
+    // Each other seat with its mention; an agent's with whose it is.
+    expect(lines[1]).toBe("People here: Albert <@albert>, Claude Code · login, Codex <@codex>");
+    const others = [...people, { id: "c9", kind: "agent" as const, name: "Claude Code · cadmate", status: null, for: { participant_id: null, name: "Albert Sheu", you: false } }, { id: "c8", kind: "agent" as const, name: "Codex · mine", status: null, for: { participant_id: "albert", name: "Albert", you: true } }];
+    expect(joinedLines("station", { seat, room: { ...room, participants: others } as never })[1]).toBe("People here: Albert <@albert>, Claude Code · login, Codex <@codex>, Claude Code · cadmate (Albert's) <@c9>, Codex · mine (your person's) <@c8>");
     expect(lines[2]).toContain("seated here or not: Codex.");
     expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("seated here or not");
   });
@@ -128,8 +131,8 @@ describe("the person's agents a seat can ask", () => {
 describe("station say prints the relay's line about whom it reached", () => {
   it.each([
     "Codex has not read it yet.",
-    "This woke no agent. To wake one, put @ and its name in the message, such as @Codex.",
-    "@Claude fits 2 agents: Claude Code, Claude · Notion teardown. Write the whole name to wake one.",
+    "This woke no agent. To wake one, put its mention in the message: Codex (your person's) <@a9000000-0000-4000-8000-000000000002>.",
+    "@Claude fits 2 agents: Claude Code (your person's) <@a9000000-0000-4000-8000-000000000001>, Claude Code · cadmate (Albert's) <@a9000000-0000-4000-8000-000000000003>. Mention one.",
   ])("%s", (delivery) => {
     expect(saidLines(seat, { thread: null, message: 34, delivery })).toEqual(["Said in Login fix as message 34.", delivery]);
   });

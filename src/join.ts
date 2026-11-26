@@ -11,7 +11,7 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, whyNoInbox } from "./claude.js";
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { lineOf, noteFor, threadHint, whereOf } from "./mark.js";
+import { lineOf, noteFor, seatLabel, severalOwners, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
@@ -334,7 +334,9 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
 /** What `station join` says once seated. `me` is the command to type again.
  * `ask`: the person's agents the seat can ask, which need no seat here. */
 export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null }: { ask?: string | null } = {}): string[] {
-  const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${room.participants.filter((p) => !p.left_at).map((p) => p.name).join(", ")}`];
+  const here = room.participants.filter((p) => !p.left_at);
+  const owners = severalOwners(here);
+  const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${here.map((p) => (p.id === seat.participantId ? p.name : seatLabel(p, owners))).join(", ")}`];
   if (ask) lines.push(ask);
   const recent = chatLines(seat, room, 8, me);
   if (recent.lines.length) lines.push(["Recent messages:", ...(recent.note ? [recent.note] : []), ...recent.lines].join("\n"));

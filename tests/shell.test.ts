@@ -159,7 +159,7 @@ describe("a session Station cannot put messages into", () => {
     const old = { ...participants[0], id: "old", left_at: "2026-11-19T00:00:00Z" };
     const room = { participants: [old, { ...participants[0], left_at: null }, participants[1]], messages: [chat(1, "old", "Earlier hello.")], items: [], board: { title: "Login fix" } };
     const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
-    expect(lines[1]).toBe("People here: Cursor · app, Yut");
+    expect(lines[1]).toBe("People here: Cursor · app, Yut <@yut>");
     expect(lines.join("\n")).toContain("Earlier hello.");
     const empty = joinedLines("station", { seat: seat(), room: { ...room, participants: [old], messages: [] } as never, owner: null });
     expect(empty[1]).toBe("People here: ");
