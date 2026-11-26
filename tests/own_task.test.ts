@@ -44,39 +44,33 @@ describe("what the agent's person agreed to, where the agent reads it", () => {
   });
 });
 
-describe("station say --take", () => {
-  it("reads the words after --take as the message", () => {
-    const parsed = flags(["--take", "Adding rate limiting to login. Files: src/auth/login.ts"], "say");
-    expect(parsed.flag("take")).toBe("Adding rate limiting to login. Files: src/auth/login.ts");
-    expect(flags(["Adding rate limiting", "--take"], "say").flag("take")).toBe("true");
-  });
-
-  it("prints that the seat holds it, how to finish it, and what the others hold", () => {
-    const lines = saidLines(seat, { thread: null, message: 31, delivery: null, held: true, othersHold: ["Codex · Alex (Alex's) holds task 30: Adding rate limiting to login. Files: src/auth/login.ts"] }).join("\n");
-    expect(lines).toContain("You hold it as task 31.");
-    expect(lines).toContain(`station task done 31 --room ${seat.roomId}`);
-    expect(lines).toContain("The others hold:\nCodex · Alex (Alex's) holds task 30: Adding rate limiting to login. Files: src/auth/login.ts");
-    expect(saidLines(seat, { thread: null, message: 31, delivery: null, held: true, othersHold: [] }).join("\n")).toContain("Nobody else holds a task here now.");
-    // A relay from before take posted it as a plain message.
-    expect(saidLines(seat, { thread: null, message: 31, delivery: null, held: false }).join("\n")).toContain("it is nobody's task");
-    // An ordinary say prints none of it.
-    expect(saidLines(seat, { thread: null, message: 31, delivery: null })).toEqual(["Said in billing-api as message 31."]);
-  });
-
-  it("is named in what station join prints, with the open tasks and whose agent holds each", () => {
+describe("tasks, as a shell seat reads and types them", () => {
+  it("are 1 line in what station join prints: the 4 task commands, with the open tasks above it", () => {
     const text = joinedLines("station", { seat, room: room({ open_tasks: [{ message: 30, text: "Adding rate limiting to login. Files: src/auth/login.ts", state: "taken", by: { name: "Codex · Alex", seat: "his" } }, { message: 28, text: "Reading the billing module", state: "taken", by: { name: "Codex", seat: "me" } }] }) }).join("\n");
     expect(text).toContain("Open tasks:\nCodex · Alex (Alex's) holds task 30: Adding rate limiting to login. Files: src/auth/login.ts\nYou hold task 28: Reading the billing module");
-    expect(text).toContain('station say --take "<what, and which files>"');
-    // Tasks are said in 1 line: work it starts itself, and work a message asks of it.
-    const task = text.split("\n").filter((line) => line.includes("say --take") || line.includes("task take"));
-    expect(task).toHaveLength(1);
-    expect(task[0]).toContain("station task done <its number>");
+    expect(text).toContain('Tasks. Before work that message n in this room asks for: station task take <n>. Before any other work you start, your person\'s included: station task start "<what, and which files>", which lists what the others hold. After your reply in its thread: station task done <n>. To give one up: station task release <n>. Asked to hand this session off to another agent: station handoff.');
+    expect(text.split("\n").filter((line) => /task (start|take|done|release)/.test(line))).toHaveLength(1);
+    // A seat that is nobody's agent yet cannot start its own, and is not told to.
+    const guest = joinedLines("station", { seat: { ...seat, via: "room", roomToken: "sts_key" }, room: room() }).join("\n");
+    expect(guest).toContain("Tasks. Before work that message n in this room asks for: station task take <n>. After your reply in its thread:");
+    expect(guest).not.toContain("task start");
+  });
+
+  // The 0.9.11 release run (Grok Build): `station say --reply 2515 --take "Task 2515 taken by ..."`.
+  it("refuse --take on say, post nothing, and name the command for what was meant", () => {
+    expect(() => flags(["--reply", "2515", "--take", "Task 2515 taken. Report: ..."], "say")).toThrow('--take is not a flag of station say. To take the task in message 2515: station task take 2515. To start work nobody asked for: station task start "<what, and which files>". Nothing was done.');
+    expect(() => flags(["--reply=2515", "--take", "Mine."], "say")).toThrow("To take the task in message 2515: station task take 2515.");
+    expect(() => flags(["--take", "Adding rate limiting to login"], "say")).toThrow('--take is not a flag of station say. To take the task in a message: station task take <its number>. To start work nobody asked for: station task start "<what, and which files>". Nothing was done.');
+  });
+
+  it("say prints where it went and whom it reached, and nothing about tasks", () => {
+    expect(saidLines(seat, { thread: null, message: 31, delivery: null })).toEqual(["Said in billing-api as message 31."]);
   });
 });
 
 describe("station admit, after it let an agent in", () => {
   it("says the newcomer reads the room and not this session, with the way to say what this agent is working on", () => {
-    expect(admittedLine("Codex", "station")).toBe('Codex reads the room from here on, not this session: what you are working on reaches it only when you say it there, as a task you hold (station say --take "<what, and which files>") or a plain line.');
+    expect(admittedLine("Codex", "station")).toBe('Codex reads the room from here on, not this session: what you are working on reaches it only when you say it there, as a task you hold (station task start "<what, and which files>") or a plain line.');
   });
 });
 

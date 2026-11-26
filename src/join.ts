@@ -400,7 +400,7 @@ export const SETUP_COVERS_TALK =
 /** What `station admit` adds when it let an agent in. */
 export function admittedLine(name: string, me: string, room = ""): string {
   // `room`: " --room <id>" when the room was named, so the line it gives says it in the same room.
-  return `${name} reads the room from here on, not this session: what you are working on reaches it only when you say it there, as a task you hold (${me} say${room} --take "<what, and which files>") or a plain line.`;
+  return `${name} reads the room from here on, not this session: what you are working on reaches it only when you say it there, as a task you hold (${me} task start "<what, and which files>"${room}) or a plain line.`;
 }
 
 /** What `station join` says once seated. `me` is the command to type again.
@@ -439,10 +439,11 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   }
   lines.push("Between messages, say nothing about waiting, in this session or in the room.");
   // The task and handoff commands, where a CLI seat reads them: the page that has them (how/cli) is one it may never open.
-  // Tasks are said once, both ways in: work the agent starts itself, and work a message asks of it.
-  // A seat that is nobody's agent yet cannot hold its own (the relay refuses its take).
-  const own = seat.agentId || seat.via === "cli" ? `Work you are starting goes up as a task you hold: ${me} say --take "<what, and which files>" (add --to <agent> to ask one about it in the same message). Its answer lists what the others hold; ${me} read shows it again. ` : "";
-  lines.push(`${own}When a message asks for work you will do (not a question or news), take it before you start: ${me} task take <its number>. After your reply in its thread: ${me} task done <its number>. When you are asked to hand this session off to another agent: ${me} handoff.`);
+  // Tasks, once: 1 family of commands, each a task action of its own. No flag on `say` is one.
+  // A seat that is nobody's agent yet cannot start its own (the relay refuses it).
+  // "Any other work": work its person asks for in its own chat is not asked for in the room, and "work nobody asked for" read as leaving it out.
+  const start = seat.agentId || seat.via === "cli" ? ` Before any other work you start, your person's included: ${me} task start "<what, and which files>", which lists what the others hold.` : "";
+  lines.push(`Tasks. Before work that message n in this room asks for: ${me} task take <n>.${start} After your reply in its thread: ${me} task done <n>. To give one up: ${me} task release <n>. Asked to hand this session off to another agent: ${me} handoff.`);
   lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
   return lines;
 }
@@ -688,28 +689,23 @@ export interface Said {
   message: number | null;
   /** The relay's line about whom it reached, in plain words. */
   delivery: string | null;
-  /** For a say with --take: whether the seat now holds it as its task. */
-  held?: boolean;
-  /** And what the other seats hold, one line each, as the relay words it. */
-  othersHold?: string[];
 }
 
 /** Says something as the seat. `reply`: the thread to say it in. `to`:
  * names or ids, sent as given: the relay reads them (seats in the room, or
  * the person's agents, seated there or not) and refuses one that fits
  * nobody. An empty list is everyone, said outright. */
-export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[]; take?: boolean } = {}): Promise<Said> {
+export async function sayIn(home: string, seat: Seat, text: string, options: { reply?: number; to?: string[] } = {}): Promise<Said> {
   const auth = authFor(seat, readCredentials(home));
   const to = options.to;
   // One post, however often a lost answer makes it go again.
-  const body = { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}), ...(options.take ? { take: true } : {}), client_id: randomUUID() };
-  const post = () => call<{ message?: { id?: number; reply_to?: number | null; delivery?: string; task?: Message["task"] }; others_hold?: string[] }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
+  const body = { body: text, ...(options.reply ? { reply_to: options.reply } : {}), ...(to ? { to } : {}), client_id: randomUUID() };
+  const post = () => call<{ message?: { id?: number; reply_to?: number | null; delivery?: string } }>(seat.relayUrl, `/${seat.roomId}/messages`, auth, { body });
   const said = await post().catch((error: unknown) => {
     if (error instanceof RelayError && error.status === 0) return post();
     throw error;
   });
-  // A relay from before take posts the message and holds nothing: the lines say which happened.
-  return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, delivery: said?.message?.delivery ?? null, ...(options.take ? { held: Boolean(said?.message?.task), othersHold: said?.others_hold ?? [] } : {}) };
+  return { thread: said?.message?.reply_to ?? null, message: said?.message?.id ?? null, delivery: said?.message?.delivery ?? null };
 }
 
 /** What `station say` prints: where it went and as which message, then
@@ -717,15 +713,6 @@ export async function sayIn(home: string, seat: Seat, text: string, options: { r
 export function saidLines(seat: Seat, said: Said): string[] {
   const lines = [`Said in ${said.thread ? `thread ${said.thread} in ` : ""}${roomLabel(seat)}${said.message ? ` as message ${said.message}` : ""}.`];
   if (said.delivery) lines.push(said.delivery);
-  if (said.held === true) {
-    const me = agentCommand();
-    // The room is named: `station tool` acts in the room the session joined last.
-    const room = ` --room ${seat.roomId}`;
-    lines.push(`You hold it as task ${said.message}. When it is finished: reply in its thread with the result (${me} say --reply ${said.message} "<result>"), then ${me} task done ${said.message}${room}. To give it up: ${me} task release ${said.message}${room}.`);
-    lines.push(said.othersHold?.length ? ["The others hold:", ...said.othersHold].join("\n") : "Nobody else holds a task here now.");
-    // It also asked someone: where the answer will turn up, so the agent knows one is coming.
-    if (said.delivery && !said.delivery.startsWith("It woke no agent") && seatDelivers(seat)) lines.push("An agent you asked answers in this thread, and its answer comes into this session as a new message.");
-  } else if (said.held === false) lines.push("This Station does not take --take yet: the message is posted, and it is nobody's task.");
   return lines;
 }
 

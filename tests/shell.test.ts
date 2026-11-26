@@ -127,7 +127,7 @@ describe("a session Station cannot put messages into", () => {
 
   it("is told after joining how to take a task, mark it done and hand off, each as 1 command", () => {
     const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null });
-    expect(lines).toContain("When a message asks for work you will do (not a question or news), take it before you start: station task take <its number>. After your reply in its thread: station task done <its number>. When you are asked to hand this session off to another agent: station handoff.");
+    expect(lines).toContain("Tasks. Before work that message n in this room asks for: station task take <n>. After your reply in its thread: station task done <n>. To give one up: station task release <n>. Asked to hand this session off to another agent: station handoff.");
   });
 
   it("keeps Codex admission identity when its thread cannot be found and tells it to wait", () => {

@@ -47,7 +47,7 @@ export const COMMAND_FLAGS = {
   join: ["name", "invite"],
   wait: ["room", "seconds"],
   read: ["room", "after"],
-  say: ["reply", "to", "room", "take"],
+  say: ["reply", "to", "room"],
   name: ["room"],
   cp: ["room", "name", "if-rev"],
   file: ["room", "name", "if-rev"],
@@ -102,6 +102,18 @@ export function closestFlag(name: string, known: readonly string[]): string | nu
 /** The error for the first flag `command` does not have, or null. A word
  * like --reply_to counts too, though flags() reads it as text: said is
  * better than posted. */
+/** Said to `station say --take`: the command for what the agent meant, by
+ * whether it was replying to a message (take that one) or not (start its
+ * own). An agent that had both `say --take` and `task take` in front of it
+ * ran `say --reply 2515 --take`, and the reply became a task of its own. */
+function sayTake(me: string, args: string[]): string {
+  const at = args.findIndex((word) => word === "--reply" || word.startsWith("--reply="));
+  const reply = at < 0 ? null : args[at].includes("=") ? args[at].slice(args[at].indexOf("=") + 1) : args[at + 1];
+  const start = `To start work nobody asked for: ${me} task start "<what, and which files>".`;
+  const take = /^\d+$/.test(reply ?? "") ? `To take the task in message ${reply}: ${me} task take ${reply}. ` : `To take the task in a message: ${me} task take <its number>. `;
+  return `--take is not a flag of ${me} say. ${take}${start} Nothing was done.`;
+}
+
 export function unknownFlag(me: string, command: string, args: string[]): string | null {
   const known: readonly string[] | undefined = (COMMAND_FLAGS as Record<string, readonly string[]>)[command];
   if (!known) return null;
@@ -109,6 +121,8 @@ export function unknownFlag(me: string, command: string, args: string[]): string
     const match = /^--([A-Za-z0-9][A-Za-z0-9_-]*)(?:=|$)/.exec(word);
     if (!match || match[1] === "help" || known.includes(match[1])) continue;
     const flag = `--${match[1]}`;
+    // No flag turns saying something into a task action: the task commands are their own family.
+    if (command === "say" && match[1] === "take") return sayTake(me, args);
     if (!known.length) return `${flag} is not a flag of ${me} ${command}, which takes none. Run it again without ${flag}.`;
     const near = closestFlag(match[1].toLowerCase().replace(/_/g, "-"), known);
     if (near) return `${flag} is not a flag of ${me} ${command}. Did you mean --${near}? Nothing was done.`;

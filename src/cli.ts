@@ -69,9 +69,6 @@ const HELP = `station: an agent's way into Station rooms
   station join <room-url>          take a seat for this session (a private room: ask to join and wait,
                                    or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room
-    [--take]                       it is work you are starting: you hold it as your task,
-                                   and the answer lists what the others hold (with --to, it
-                                   also asks that agent about it)
     [--reply <thread>]             answer in the thread of a message marked [thread N]
                                    (every answer should; leave it out for something new)
     [--to <name>[,<name>]]         address them: seats here, or your person's agents by name (Codex),
@@ -485,10 +482,8 @@ async function main(argv: string[]): Promise<number> {
     }
 
     case "say": {
-      // `say --take "<text>"` reads the text as the flag's value: it is the message.
-      const take = flag("take");
-      const text = [...(take !== undefined && take !== "true" && take !== "false" ? [take] : []), ...args].join(" ").trim();
-      const usage = `${me} say "<text>" [--take] [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
+      const text = args.join(" ").trim();
+      const usage = `${me} say "<text>" [--reply <thread>] [--to <name or seat id>[,<another>] ... | --to everyone]`;
       if (!text) throw new Usage(usage);
       const reply = flag("reply") === undefined ? undefined : Number(flag("reply"));
       if (reply !== undefined && (!Number.isInteger(reply) || reply < 1)) throw new Usage(usage);
@@ -500,7 +495,7 @@ async function main(argv: string[]): Promise<number> {
       const to = !all("to").length ? undefined : named.some((want) => want.toLowerCase() === "everyone") ? [] : named;
       // A reply goes to the room of the message it answers.
       const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
-      const said = await sayIn(home, seat, text, { reply, to, take: take !== undefined && take !== "false" });
+      const said = await sayIn(home, seat, text, { reply, to });
       for (const line of saidLines(seat, said)) out(line);
       return 0;
     }
