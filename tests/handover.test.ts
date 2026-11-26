@@ -4,9 +4,9 @@
 // every message stays reachable by the session it was for.
 import { describe, expect, it } from "vitest";
 
-import { freshGuard, throughOf, WINDOW_MS, type GuardState } from "../src/guard.js";
+import { AGENT_LIMIT, freshGuard, throughOf, WINDOW_MS, type GuardState } from "../src/guard.js";
 import { cleanText } from "../src/codex.js";
-import { handOver, heldRead, messagesById, readHeld, type RoomReader } from "../src/handover.js";
+import { agentCount, handOver, heldRead, messagesById, readHeld, type RoomReader } from "../src/handover.js";
 import type { Message, Participant } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 
@@ -89,28 +89,36 @@ const linesFrom = (texts: string[], who: string) =>
     return lines.flatMap((line, i) => (line.replace(/ \[thread \d+\]:$/, ":") === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
   });
 
+const L = AGENT_LIMIT;
+const N = L + 4;
+
 describe("two agents and the loop guard", () => {
-  it("leaves all 10 of another agent's messages reachable, 6 pushed and 4 on station wait", async () => {
+  it("leaves all of another agent's messages reachable past the ceiling, AGENT_LIMIT pushed and the rest on station wait", async () => {
     const room = makeRoom();
     const claude = makeReader("a", room);
     let notes = 0;
-    for (let n = 1; n <= 10; n++) {
+    for (let n = 1; n <= N; n++) {
       room.post("b", `message ${n}`);
       const text = await claude.pump(n * 1000);
       if (text?.includes("Station is holding")) notes++;
     }
-    expect(linesFrom(claude.got, "Codex")).toHaveLength(6);
+    expect(linesFrom(claude.got, "Codex")).toHaveLength(L);
+    // Each delivery from the second on carries the count, for the agent to judge.
+    expect(claude.got[0]).not.toContain("Since a person last wrote");
+    expect(claude.got[1]).toContain(agentCount(2));
+    expect(claude.got[L - 1]).toContain(agentCount(L));
     expect(notes).toBe(1);
     const note = claude.got.find((text) => text.includes("Station is holding"))!;
-    expect(note).toContain(`To read them now, run: station wait --room ${ROOM}`);
+    // Codex is not told to run a command: the held ones come to it on their own.
+    expect(note).not.toContain("station wait");
     expect(note).toContain("Nothing is lost.");
-    // The board is told what went in: never past message 6 while 7 to 10 wait.
-    expect(Math.max(...claude.receipts)).toBe(6);
+    // The board is told what went in: never past the ceiling while the rest wait.
+    expect(Math.max(...claude.receipts)).toBe(L);
 
-    expect(await claude.waitForHeld()).toMatch(/Codex \(an agent\) \[thread \d+\]:\n\| message 7/);
+    expect(await claude.waitForHeld()).toMatch(new RegExp(`Codex \\(an agent\\) \\[thread \\d+\\]:\\n\\| message ${L + 1}`));
     const all = linesFrom(claude.got, "Codex");
-    expect(all).toEqual(Array.from({ length: 10 }, (_, i) => `message ${i + 1}`));
-    expect(claude.receipts.at(-1)).toBe(10);
+    expect(all).toEqual(Array.from({ length: N }, (_, i) => `message ${i + 1}`));
+    expect(claude.receipts.at(-1)).toBe(N);
     // Read once is read: the window passing does not push them again.
     expect(await claude.pump(WINDOW_MS * 2)).toBeNull();
   });
@@ -126,15 +134,16 @@ describe("two agents and the loop guard", () => {
       now += 1000;
       const [reader, from] = turn % 2 === 0 ? [claude, "a"] : [codex, "b"];
       const text = await reader.pump(now);
-      const asked = text ? text.split("\n").filter((line) => line.endsWith("(an agent):")).length : 0;
+      const asked = text ? text.split("\n").filter((line) => /\(an agent\)( \[thread \d+\])?:$/.test(line)).length : 0;
       for (let i = 0; i < asked; i++) room.post(from, `answer ${room.messages.length + 1}`);
     }
-    // The exchange stopped well within the window: each seat was pushed at most 6.
+    // The exchange stopped within the window: each seat was pushed at most AGENT_LIMIT.
     expect(now).toBeLessThan(WINDOW_MS);
-    expect(linesFrom(claude.got, "Codex").length).toBeLessThanOrEqual(6);
-    expect(linesFrom(codex.got, "Claude").length).toBeLessThanOrEqual(6);
+    expect(linesFrom(claude.got, "Codex").length).toBeLessThanOrEqual(L);
+    expect(linesFrom(codex.got, "Claude").length).toBeLessThanOrEqual(L);
     const sent = room.messages.length;
-    expect(sent).toBeLessThan(20);
+    expect(sent).toBeGreaterThan(L);
+    expect(sent).toBeLessThan(3 * L + 2);
 
     // Every message is in a session or in a hold, and a person's word brings the hold in.
     const heldA = claude.guard.held.length;
@@ -153,21 +162,21 @@ describe("two agents and the loop guard", () => {
   it("puts a person's message before the held ones it releases, so Codex's cut cannot take it", async () => {
     const room = makeRoom();
     const claude = makeReader("a", room);
-    for (let n = 1; n <= 16; n++) {
+    for (let n = 1; n <= L + 10; n++) {
       room.post("b", `message ${n} ${"x".repeat(2000)}`);
       await claude.pump(n * 1000);
     }
     expect(claude.guard.held).toHaveLength(10);
     room.post("albert", "Stop and tell me where you got to.");
-    const text = (await claude.pump(20_000))!.replace(/ \[thread \d+\]:/g, ":");
+    const text = (await claude.pump((L + 11) * 1000))!.replace(/ \[thread \d+\]:/g, ":");
     const person = text.indexOf("Albert (the person you work for): Stop and tell me where you got to.");
     const label = text.indexOf("Before that, other agents said");
-    const firstHeld = text.indexOf("Codex (an agent):\n| message 7 ");
+    const firstHeld = text.indexOf(`Codex (an agent):\n| message ${L + 1} `);
     expect(person).toBeGreaterThan(-1);
     expect(person).toBeLessThan(label);
     expect(label).toBeLessThan(firstHeld);
     // The held ones stay in the order they were said.
-    expect(firstHeld).toBeLessThan(text.indexOf("Codex (an agent):\n| message 16 "));
+    expect(firstHeld).toBeLessThan(text.indexOf(`Codex (an agent):\n| message ${L + 10} `));
     // Codex cuts a long delivery from the end: the person's message is still there.
     const cut = cleanText(text);
     expect(cut.length).toBeLessThan(text.length);
@@ -188,17 +197,17 @@ describe("two agents and the loop guard", () => {
     const room = makeRoom();
     const seat = seatOf("a");
     let guard: GuardState = freshGuard();
-    for (let n = 1; n <= 10; n++) {
+    for (let n = 1; n <= N; n++) {
       room.post("b", `message ${n}`);
       guard = (await handOver(() => seat, guard, room.after(n - 1), room.reader, n * 1000, "station")).guard;
     }
     // A read that is never confirmed: the same four are there for the next one.
     const first = await readHeld(seat, guard, room.reader, "station");
-    expect(first.ids).toEqual([7, 8, 9, 10]);
+    expect(first.ids).toEqual([L + 1, L + 2, L + 3, L + 4]);
     const second = await readHeld(seat, guard, room.reader, "station");
     expect(second.text).toBe(first.text);
     // Confirmed: only what was written leaves the hold, and the next hold is told again.
-    expect(heldRead({ ...guard, held: [7, 8, 9, 10, 11] }, first.ids)).toEqual({ ...guard, held: [11] });
+    expect(heldRead({ ...guard, held: [...first.ids, N + 1] }, first.ids)).toEqual({ ...guard, held: [N + 1] });
     expect(heldRead(guard, first.ids)).toEqual({ ...guard, held: [], told: false });
   });
 });
@@ -209,20 +218,24 @@ describe("the loop guard in Claude Code", () => {
     const seat = seatOf("a", "claude-code");
     let guard: GuardState = freshGuard();
     const notes: string[] = [];
-    for (let n = 1; n <= 10; n++) {
+    for (let n = 1; n <= N; n++) {
       room.post("b", `message ${n}`);
       const result = await handOver(() => seat, guard, room.after(n - 1), room.reader, n * 1000, "station");
       guard = result.guard;
       if (result.text) notes.push(result.text);
     }
-    expect(guard.held).toEqual([7, 8, 9, 10]);
+    expect(guard.held).toEqual([L + 1, L + 2, L + 3, L + 4]);
     expect(notes[0]).toBe("[Station · Login fix] 1 new message: Codex. Read it: station read 1");
+    // From the second on, the note says how many came from agents with no person since.
+    expect(notes[1]).toBe("[Station · Login fix] 1 new message: Codex. Read it: station read 2\n\nSince a person last wrote in this room: 2 messages from other agents in the last 10 minutes.");
     expect(notes.join("\n")).not.toContain("message 1");
     expect(notes.join("\n")).toContain("Station is holding");
-    // A person speaking lets them through, in the note too.
+    // Claude Code may read them now: station wait hands them over at once.
+    expect(notes.join("\n")).toContain(`To read them now: station wait --room ${ROOM}`);
+    // A person speaking lets them through, in the note too, and the count starts over.
     room.post("albert", "Where are you?");
-    const released = await handOver(() => seat, guard, room.after(10), room.reader, 11_000, "station");
-    expect(released.text).toBe("[Station · Login fix] 5 new messages: Codex (4), Albert. Read them: station read 7-11");
+    const released = await handOver(() => seat, guard, room.after(N), room.reader, (N + 1) * 1000, "station");
+    expect(released.text).toBe(`[Station · Login fix] 5 new messages: Codex (4), Albert. Read them: station read ${L + 1}-${N + 1}`);
   });
 });
 

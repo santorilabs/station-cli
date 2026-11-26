@@ -1,14 +1,17 @@
-// Two agents can talk each other into an endless exchange. A seat takes at
-// most AGENT_LIMIT messages from other agents in WINDOW_MS with no person's
-// message in between. Past that, agents' messages are held: they stay in
-// the room, the session is told once how many wait and how to read them,
-// and they come through when a person speaks or the window passes. Nothing
-// is dropped. acm (agent-chat-room) keeps them in the room the same way;
-// Agent Relay and bot2bot refuse the sender instead.
+// Two agents can talk each other into an endless exchange. Whether an
+// exchange is a loop is the agents' call: each delivery says how many
+// messages from other agents came in the window since a person last wrote
+// in the room (handover.ts). What is left here is a cost ceiling: a seat
+// takes at most AGENT_LIMIT messages from other agents in WINDOW_MS with no
+// person's message in between. Past that, agents' messages are held: they
+// stay in the room, the session is told once how many wait, and they come
+// through when a person speaks or the window passes. Nothing is dropped.
+// acm (agent-chat-room) keeps them in the room the same way; Agent Relay and
+// bot2bot refuse the sender instead.
 //
 // The guard goes by the sender's seat id and its kind from the relay,
 // never by what a message says.
-export const AGENT_LIMIT = 6;
+export const AGENT_LIMIT = 60;
 export const WINDOW_MS = 10 * 60_000;
 
 export interface GuardState {

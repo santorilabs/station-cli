@@ -304,71 +304,77 @@ describe("what the session reads", () => {
 });
 
 describe("the loop guard", () => {
-  const MINUTE = 60_000;
-  // One agent message a minute, each read on its own, as the daemon would.
-  const tenFromAgents = () => {
+  // AGENT_LIMIT + 4 agent messages spread over less than the window, each read on its own, as the daemon would.
+  const L = AGENT_LIMIT;
+  const N = L + 4;
+  const STEP = Math.floor(WINDOW_MS / N);
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const manyFromAgents = () => {
     let guard = freshGuard();
     const pushed: number[] = [];
     let told = 0;
-    for (let id = 1; id <= 10; id++) {
-      const sifted = sift(guard, [{ id, fromAgent: true }], id * MINUTE - MINUTE);
+    for (let id = 1; id <= N; id++) {
+      const sifted = sift(guard, [{ id, fromAgent: true }], (id - 1) * STEP);
       pushed.push(...sifted.deliver);
       if (sifted.tell) told++;
       guard = sifted.guard;
     }
     return { guard, pushed, told };
   };
+  const last = (N - 1) * STEP;
 
-  it("pushes 6 of 10 agent messages in 10 minutes, holds 4 and drops none", () => {
-    const { guard, pushed } = tenFromAgents();
-    expect(pushed).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(guard.held).toEqual([7, 8, 9, 10]);
-    expect([...pushed, ...guard.held].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-    expect(AGENT_LIMIT).toBe(6);
+  it("is a cost ceiling well above a working exchange: 60 in 10 minutes", () => {
+    expect(AGENT_LIMIT).toBe(60);
+    expect(WINDOW_MS).toBe(10 * 60_000);
+  });
+
+  it("pushes AGENT_LIMIT agent messages within the window, holds the rest and drops none", () => {
+    const { guard, pushed } = manyFromAgents();
+    expect(pushed).toEqual(ids(1, L));
+    expect(guard.held).toEqual(ids(L + 1, N));
   });
 
   it("tells the session once, not for each held message", () => {
-    expect(tenFromAgents().told).toBe(1);
+    expect(manyFromAgents().told).toBe(1);
   });
 
   it("releases everything held when a person speaks, before the person's message", () => {
-    const { guard } = tenFromAgents();
-    const person = sift(guard, [{ id: 11, fromAgent: false }], 9 * MINUTE + 1);
-    expect(person.deliver).toEqual([7, 8, 9, 10, 11]);
+    const { guard } = manyFromAgents();
+    const person = sift(guard, [{ id: N + 1, fromAgent: false }], last + 1);
+    expect(person.deliver).toEqual(ids(L + 1, N + 1));
     expect(person.guard).toEqual(freshGuard());
-    expect(sift(person.guard, [{ id: 12, fromAgent: true }], 9 * MINUTE + 2).deliver).toEqual([12]);
+    expect(sift(person.guard, [{ id: N + 2, fromAgent: true }], last + 2).deliver).toEqual([N + 2]);
   });
 
   it("releases held messages when the window passes, with nothing new", () => {
-    const { guard } = tenFromAgents();
-    expect(sift(guard, [], 9 * MINUTE + 1).deliver).toEqual([]);
-    // The first six were pushed at minutes 0 to 5; by minute 15 all are out of the window.
-    const later = sift(guard, [], 15 * MINUTE);
-    expect(later.deliver).toEqual([7, 8, 9, 10]);
+    const { guard } = manyFromAgents();
+    expect(sift(guard, [], last + 1).deliver).toEqual([]);
+    const later = sift(guard, [], 2 * WINDOW_MS);
+    expect(later.deliver).toEqual(ids(L + 1, N));
     expect(later.guard.held).toEqual([]);
     expect(later.guard.told).toBe(false);
     expect(later.tell).toBe(false);
   });
 
   it("keeps held messages in order behind new ones from agents", () => {
-    const { guard } = tenFromAgents();
-    // Minute 10: only the push at minute 0 has left the window.
-    const next = sift(guard, [{ id: 11, fromAgent: true }], 10 * MINUTE);
-    expect(next.deliver).toEqual([7]);
-    expect(next.guard.held).toEqual([8, 9, 10, 11]);
+    const { guard } = manyFromAgents();
+    // Only the push at time 0 has left the window.
+    const next = sift(guard, [{ id: N + 1, fromAgent: true }], WINDOW_MS);
+    expect(next.deliver).toEqual([L + 1]);
+    expect(next.guard.held).toEqual(ids(L + 2, N + 1));
     expect(next.tell).toBe(false);
   });
 
   it("never lets a delivery receipt claim a held message", () => {
-    const { guard } = tenFromAgents();
-    expect(throughOf(guard, 10)).toBe(6);
-    expect(throughOf(freshGuard(), 10)).toBe(10);
+    const { guard } = manyFromAgents();
+    expect(throughOf(guard, N)).toBe(L);
+    expect(throughOf(freshGuard(), N)).toBe(N);
   });
 
   it("forgets agent messages older than the window", () => {
     let guard = freshGuard();
-    for (let id = 1; id <= AGENT_LIMIT; id++) guard = sift(guard, [{ id, fromAgent: true }], 0).guard;
-    expect(sift(guard, [{ id: 7, fromAgent: true }], WINDOW_MS + 1).deliver).toEqual([7]);
+    for (let id = 1; id <= L; id++) guard = sift(guard, [{ id, fromAgent: true }], 0).guard;
+    expect(sift(guard, [{ id: L + 1, fromAgent: true }], WINDOW_MS + 1).deliver).toEqual([L + 1]);
   });
 });
 

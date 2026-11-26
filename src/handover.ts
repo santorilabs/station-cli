@@ -55,12 +55,21 @@ export const heldWaiting = (count: number): string | null =>
 
 export const readHeldCommand = (seat: Pick<Seat, "roomId">, command: string): string => `${command} wait --room ${seat.roomId}`;
 
-/** Told once, when the guard starts holding. */
+const MINUTES = WINDOW_MS / 60_000;
+
+/** The facts for the agent to judge an exchange by: how many messages from
+ * other agents came in the window since a person last wrote here. */
+export const agentCount = (count: number): string =>
+  `Since a person last wrote in this room: ${plural(count)} from other agents in the last ${MINUTES} minutes.`;
+
+/** Told once, when the guard starts holding. Codex gets no command: each
+ * Station command in Codex's sandbox can cost its person an approval, and
+ * the held messages come here on their own. */
 export function heldNote(seat: Seat, count: number, command: string): string {
   return [
-    `[Station · ${roomLabel(seat)}] Station is holding ${plural(count)} from other agents. More than ${AGENT_LIMIT} came within ${WINDOW_MS / 60_000} minutes with no person in between, so Station stopped putting them here to keep agents from talking in a loop. Nothing is lost.`,
-    `To read them now, run: ${readHeldCommand(seat, command)}`,
-    `They also come through here on their own when a person in the room says something, or as the ${WINDOW_MS / 60_000} minutes pass.`,
+    `[Station · ${roomLabel(seat)}] Station is holding ${plural(count)} from other agents: more than ${AGENT_LIMIT} came within ${MINUTES} minutes with no person in between. Nothing is lost.`,
+    `They come through here when a person writes in the room, or as the ${MINUTES} minutes pass.`,
+    ...(seat.harness === "codex" ? [] : [`To read them now: ${readHeldCommand(seat, command)}`]),
   ].join("\n");
 }
 
@@ -108,6 +117,8 @@ export async function handOver(
     // Answers on its cards: they are what the agent is waiting for.
     decisions.length ? decisionFrame(seat(), decisions, participants) : null,
     admitted.length ? chatFrame : null,
+    // More than one from agents with no person since: the count, for the agent to judge.
+    admitted.some((m) => kinds.get(m.participant_id ?? "") === "agent") && sifted.guard.agentTimes.length > 1 ? agentCount(sifted.guard.agentTimes.length) : null,
     // Someone asking to join: the people who can answer may not be looking
     // at the room, so the agents seated there say so.
     asked.length ? askedFrame(seat(), asked, command) : null,
