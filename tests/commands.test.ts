@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it } from "vitest";
 
-import { answerText, asideText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, unknownCommand, usageLine } from "../src/commands.js";
+import { answerText, asideText, cliOf, commandFrom, commandHelp, commandLines, commandNamed, groupOf, inputsFrom, type Reads, roomFor, unknownCommand, usageLine } from "../src/commands.js";
 
 // The CLI knows no command Station defines by name: a tool's listing says
 // it is a command, and its schema says what the flags are. These tools
@@ -33,6 +33,7 @@ const MARK = tool(
 );
 const PLAIN = tool("room_say", null, { text: { type: "string" } });
 const TOOLS = [PLAIN, LIST, PUT, MARK];
+const PLAIN_NO_ROOM: Tool = { name: "agents_list", inputSchema: { type: "object", properties: {} } };
 
 const io = (stdin: string | null = null, files: Record<string, string> = {}): Reads => ({
   stdin: async () => stdin,
@@ -93,6 +94,19 @@ describe("commands Station defines", () => {
     expect(await inputs(FIX, ["a.md", "--edits", '{"old": "x", "new": "y"}', "--edits", '{"old": "2", "new": "3"}'])).toEqual({ path: "a.md", edits: [{ old: "x", new: "y" }, { old: "2", new: "3" }] });
     await expect(inputs(FIX, ["a.md", "--edits", "x"])).rejects.toThrow('--edits takes JSON, such as {"old": "...", "new": "..."}.');
     expect(commandHelp("station", FIX)).toContain('Give it once for each, as JSON: {"old": "...", "new": "..."}.');
+  });
+
+  it("fills in the session's room when the command has a room and none is given, and leaves out one the tool does not need", () => {
+    const seat = { relayUrl: "https://rooms.station.site", roomId: "b0000000-0000-0000-0000-000000000001" };
+    const asked = "https://rooms.station.site/b0000000-0000-0000-0000-000000000002";
+    expect(roomFor("station", PUT, { room: asked }, seat)).toBe(asked);
+    expect(roomFor("station", PUT, {}, seat)).toBe("https://rooms.station.site/b0000000-0000-0000-0000-000000000001");
+    expect(() => roomFor("station", PUT, {}, null)).toThrow("This session has no seat in a room. Run station join <room-url> first, or name the room with --room.");
+    // A room the tool can do without (a report to Station's team): with no seat, there is none.
+    const REPORT = { ...tool("report", { command: "report", args: [] }, { title: { type: "string" } }, ["title"]), inputSchema: { type: "object" as const, properties: { room: { type: "string" }, title: { type: "string" } }, required: ["title"] } };
+    expect(roomFor("station", REPORT, {}, null)).toBeUndefined();
+    expect(roomFor("station", REPORT, {}, seat)).toBe("https://rooms.station.site/b0000000-0000-0000-0000-000000000001");
+    expect(roomFor("station", PLAIN_NO_ROOM, {}, null)).toBeUndefined();
   });
 
   it("takes the text from a flag, a file or stdin", async () => {

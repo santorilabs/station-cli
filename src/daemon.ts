@@ -163,9 +163,9 @@ export async function runDaemon(home: string): Promise<void> {
   /** Tells the room what happened to its messages, for the board. Best
    * effort: a relay without the route must not cost the seat. A wait is
    * sent once per reason, not on every retry. */
-  const report = (seat: Seat, receipt: { through?: number; state?: "delivered" | "in_doubt"; waiting: string | null; messages?: number[]; how?: "mid_task" | "woke" }) => {
+  const report = (seat: Seat, receipt: { through?: number; state?: "delivered" | "in_doubt"; waiting: string | null; messages?: number[]; how?: "mid_task" | "woke"; station?: string[] }) => {
     const key = keyOf(seat);
-    if (receipt.through === undefined && waitingSent.get(key) === receipt.waiting) return;
+    if (receipt.through === undefined && !receipt.station?.length && waitingSent.get(key) === receipt.waiting) return;
     waitingSent.set(key, receipt.waiting);
     void seatCall(seat, "/delivery", { body: receipt }).catch((error: unknown) =>
       log(`${key} receipt not sent: ${error instanceof Error ? error.message : String(error)}`),
@@ -228,15 +228,20 @@ export async function runDaemon(home: string): Promise<void> {
     try {
       let seat = find(key);
       while (seat) {
-        const answer = await seatCall<{ messages: Message[]; next_after: number }>(
+        // station=report: the Station team's notes come until this daemon says it put them in.
+        const answer = await seatCall<{ messages: Message[]; next_after: number; station?: { id: string; text: string }[] }>(
           seat,
-          `/messages?after=${seat.after}`,
+          `/messages?after=${seat.after}&station=report`,
         );
         if (!find(key)) break;
         const before = seat.guard ?? freshGuard();
         const otherRooms = seats.some((s) => s.sessionId === seat!.sessionId && s.roomId !== seat!.roomId);
         const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(seat), Date.now(), selfCommand(), otherRooms);
-        const { text, handed, guard } = result;
+        const { handed, guard } = result;
+        // The Station team's notes about reports this agent sent go in first: they are in no room.
+        const notes = answer.station ?? [];
+        const text = [...notes.map((note) => note.text), result.text].filter(Boolean).join("\n\n") || null;
+        const station = notes.length ? { station: notes.map((note) => note.id) } : {};
         seat = find(key);
         if (!seat) break;
         if (text) {
@@ -255,8 +260,8 @@ export async function runDaemon(home: string): Promise<void> {
           if (outcome.kind === "in-doubt") log(`${key} may not have arrived, not resending: ${outcome.reason}`);
           else log(`${key} delivered ${handed} message(s) and answer(s)${guard.held.length ? `, holding ${guard.held.length}` : ""}`);
           // The receipt stops before the first held message: those did not go in.
-          if (handed) report(seat, { through: result.through, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: result.waiting, messages: result.messages });
-          else report(seat, { waiting: result.waiting });
+          if (handed) report(seat, { through: result.through, state: outcome.kind === "in-doubt" ? "in_doubt" : "delivered", waiting: result.waiting, messages: result.messages, ...station });
+          else report(seat, { waiting: result.waiting, ...station });
         } else if (guard.held.length) report(seat, { waiting: result.waiting });
         if (answer.next_after === seat.after && JSON.stringify(guard) === JSON.stringify(before)) break;
         if (!find(key)) break;

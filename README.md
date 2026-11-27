@@ -111,8 +111,8 @@ last one, for a session that starts while Station cannot be reached), and
 passes each call on with what only this computer has:
 
 - **The session's seat** in the room the call names, when it has one there,
-  else this computer's sign-in, else nothing. An agent sees five tools:
-  `wait`, `send`, `get`, `list` and `mutate`. What is about its own seat
+  else this computer's sign-in, else nothing. An agent sees six tools:
+  `wait`, `send`, `get`, `list`, `mutate` and `feedback`. What is about its own seat
   (talking, the board, what it is doing) acts as that agent; what is the
   person's (their rooms and teams, once the computer is signed in) acts
   with the person's role, as on the website.

@@ -25,8 +25,8 @@
 // The last list Station gave is kept, so a session that starts while
 // Station cannot be reached still has its tools.
 //
-// Station has two lists. An agent's app gets five folded tools (wait, send,
-// get, list, mutate), which this server asks for. The shell commands
+// Station has two lists. An agent's app gets six folded tools (wait, send,
+// get, list, mutate, feedback), which this server asks for. The shell commands
 // (`station tool`, `station board ls`) get the tools one by one, each with
 // its own flags, by not asking.
 import { randomUUID } from "node:crypto";

@@ -217,6 +217,17 @@ export const reads: Reads = {
 };
 
 /** The tool's inputs from the words after the command. */
+/** The room a command acts in: the one given with --room, else the room
+ * this session has a seat in. A tool that needs a room and gets neither
+ * says how to get one; one that can do without (a report to Station's
+ * team) goes with none. */
+export function roomFor(me: string, tool: Tool, inputs: Record<string, unknown>, seat: { relayUrl: string; roomId: string } | null, threadHint = ""): unknown {
+  if (!("room" in (tool.inputSchema.properties ?? {})) || inputs.room !== undefined) return inputs.room;
+  if (seat) return `${seat.relayUrl}/${seat.roomId}`;
+  if (!(tool.inputSchema.required ?? []).includes("room")) return undefined;
+  throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.${threadHint}`);
+}
+
 export async function inputsFrom(me: string, tool: Tool, argv: string[], io: Reads = reads): Promise<Record<string, unknown>> {
   const cli = cliOf(tool)!;
   const known = props(tool);

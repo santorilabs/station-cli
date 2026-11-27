@@ -24,6 +24,8 @@ let messages: Message[] = [];
 let later: { at: number; message: Message } | null = null;
 const deliveries: unknown[] = [];
 const polls: string[] = [];
+/** The Station team's notes the relay hands over on the next read (feedback.ts). */
+let station: { id: string; text: string }[] = [];
 
 const relay = createHttp((req, res) => {
   let body = "";
@@ -40,7 +42,9 @@ const relay = createHttp((req, res) => {
       if (later && polls.length >= later.at) messages = [...messages, later.message];
       const after = Number(url.searchParams.get("after"));
       const next = messages.filter((m) => m.id > after);
-      return answer({ messages: next, next_after: Math.max(after, ...next.map((m) => m.id)) });
+      const notes = station;
+      station = [];
+      return answer({ messages: next, next_after: Math.max(after, ...next.map((m) => m.id)), ...(notes.length ? { station: notes } : {}) });
     }
     if (url.pathname === `/${ROOM}/delivery`) {
       deliveries.push(JSON.parse(body));
@@ -322,6 +326,17 @@ describe("station wait", () => {
     expect(deliveries.at(-1)).toEqual({ through: 4, state: "delivered", waiting: null });
   });
 
+  it("hands over the Station team's note about a report, even with no new messages", async () => {
+    messages = [];
+    station = [{ id: "f-1", text: 'Station: your report "No pin" (sent Nov 20, "Login fix") is fixed.\nNote: Pin with mutate, action message.pin.' }];
+    const text = await waitIn(home, seat(), 0, "station");
+    expect(text).toBe('Station: your report "No pin" (sent Nov 20, "Login fix") is fixed.\nNote: Pin with mutate, action message.pin.');
+    // It asks for notes until it reports them, and its delivery report says which it handed over.
+    expect(polls.at(-1)).toContain("&station=report");
+    expect(deliveries.at(-1)).toMatchObject({ station: ["f-1"] });
+    expect(await waitIn(home, seat(), 0, "station")).toBeNull();
+  });
+
   it("with no limit, keeps reading until something comes, checking in after each read", async () => {
     messages = [];
     polls.length = 0;
@@ -331,7 +346,7 @@ describe("station wait", () => {
     later = null;
     expect(text).toContain("Yut [thread 9]:\n| Finally, the logs.");
     expect(polls.length).toBe(4);
-    expect(polls.every((poll) => poll.endsWith("&wait=25"))).toBe(true);
+    expect(polls.every((poll) => poll.endsWith("&wait=25&station=report"))).toBe(true);
     // Three empty reads each checked in; then the one that found it.
     expect(reads).toHaveLength(4);
     expect(reads.at(-1)).toMatchObject({ op: "read", after: 9 });
@@ -355,7 +370,7 @@ describe("station wait", () => {
     expect(await waitIn(home, seat(), 0, "station")).toBeNull();
     expect(reads.at(-1)).toMatchObject({ op: "read", after: 3 });
     expect(deliveries).toEqual([]);
-    expect(polls.at(-1)).toBe("?after=2&wait=0");
+    expect(polls.at(-1)).toBe("?after=2&wait=0&station=report");
   });
 });
 

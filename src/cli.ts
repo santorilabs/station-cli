@@ -22,7 +22,7 @@ import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, st
 import { hooksJoinLine, removeHooks } from "./hooks.js";
 import { taskHint, admittedLine, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
-import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, unknownCommand } from "./commands.js";
+import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, roomFor, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { letInText } from "./mark.js";
 import { nodeTooOld } from "./node.js";
@@ -389,11 +389,15 @@ async function main(argv: string[]): Promise<number> {
       if (!kind && !credentials.agent) throw new Usage(`${me} watch --agent codex   (which of your person's agents this is)`);
       const seconds = Math.min(Math.max(Number(flag("seconds") ?? 25) || 25, 0), 25);
       const key = kind ?? "agent";
-      const query = new URLSearchParams({ wait: String(seconds), ...(kind && !credentials.agent ? { agent: kind } : {}) });
+      // station=1: the Station team's notes; the next watch says this one was read.
+      const query = new URLSearchParams({ wait: String(seconds), station: "1", ...(kind && !credentials.agent ? { agent: kind } : {}) });
       const after = watchAfter(home, key);
       if (after !== null) query.set("after", String(after));
-      const read = await call<{ messages: (Message & { room: { id: string; title: string | null; url: string }; from: string })[]; next_after: number }>(credentials.relayUrl, `/me/watch?${query}`, { token: credentials.token });
+      const read = await call<{ messages: (Message & { room: { id: string; title: string | null; url: string }; from: string })[]; next_after: number; station?: { id: string; text: string }[] }>(credentials.relayUrl, `/me/watch?${query}`, { token: credentials.token });
       saveWatchAfter(home, key, read.next_after);
+      // The Station team's notes about reports this agent sent: they are in no room.
+      for (const note of read.station ?? []) out(`${note.text}\n`);
+      if (!read.messages.length && read.station?.length) return 0;
       if (!read.messages.length) {
         out(`Nothing new for you in your person's rooms. Run ${me} watch again to keep following them.`);
         return 0;
@@ -781,11 +785,8 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
       const inputs = await inputsFrom(me, tool, rest);
-      // With no --room, the room this session has a seat in.
-      if ("room" in (tool.inputSchema.properties ?? {}) && inputs.room === undefined && (seat || ((tool.inputSchema.required as string[] | undefined) ?? []).includes("room"))) {
-        if (!seat) throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first, or name the room with --room.${session ? lostThread(session) : ""}`);
-        inputs.room = `${seat.relayUrl}/${seat.roomId}`;
-      }
+      const room = roomFor(me, tool, inputs, seat, session ? lostThread(session) : "");
+      if (room !== undefined) inputs.room = room;
       const result = await station.call(tool.name, inputs);
       const said = answerText(result);
       const beside = asideText(result);

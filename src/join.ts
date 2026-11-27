@@ -523,6 +523,7 @@ export async function waitIn(
   let after = seat.after;
   let text: string | null = null;
   let messages: number[] = [];
+  let notes: { id: string }[] = [];
   const tell = async () => {
     // A seat an agent's own sign-in took: no daemon to tell.
     if (seat.own) return;
@@ -531,17 +532,21 @@ export async function waitIn(
   };
   for (;;) {
     const left = Math.max(0, Math.min(WAIT_SECONDS, Math.ceil((until - Date.now()) / 1000)));
-    const answer = await call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&wait=${left}`, auth);
+    // station=report: the Station team's notes come until the delivery below says they were handed over.
+    const answer = await call<{ messages: Message[]; next_after: number; station?: { id: string; text: string }[] }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&wait=${left}&station=report`, auth);
+    // The Station team's notes about reports this agent sent: they are in no room.
+    const station = (answer.station ?? []).map((note) => note.text);
+    notes = answer.station ?? [];
     const chat = answer.messages.filter((m) => m.kind === "chat" && m.participant_id !== seat.participantId);
     const decisions = decisionsFor(seat, answer.messages);
     const asked = askedIn(answer.messages);
     const news = askNewsFor(seat, answer.messages);
     after = Math.max(after, answer.next_after);
-    if (chat.length || decisions.length || asked.length || news.length) {
+    if (chat.length || decisions.length || asked.length || news.length || station.length) {
       if (exactReceipt) messages = [...chat, ...decisions, ...asked, ...news].map((message) => message.id);
       const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
       const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId && !other.left);
-      text = [news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me, [], otherRooms) : null, asked.length ? askedFrame(seat, asked, me) : null]
+      text = [...station, news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me, [], otherRooms) : null, asked.length ? askedFrame(seat, asked, me) : null]
         .filter(Boolean)
         .join("\n\n");
       break;
@@ -557,7 +562,7 @@ export async function waitIn(
   if (seat.own) keepAgentSeat(files(home).seats, { ...seat, after });
   if (text) {
     // The board shows these as read under the newest message, as it does for a delivery.
-    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null, ...(exactReceipt ? { messages } : {}) } }).catch(() => {});
+    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null, ...(exactReceipt ? { messages } : {}), ...(notes.length ? { station: notes.map((note) => note.id) } : {}) } }).catch(() => {});
   }
   return text;
 }
