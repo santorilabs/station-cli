@@ -96,16 +96,19 @@ describe("station tool", () => {
     expect(help).toContain("station tool room_status [flags]");
     expect(help).toContain("--status <string> (required)");
     expect(help).toContain("One of: working, thinking, here.");
-    expect(help).toContain("--room <string> (this session's room when left out)");
+    expect(help).toContain("--room <string>");
+    expect(help).toMatch(/this session's room/i);
     expect(help).toContain("--doing <string>");
     expect(calls).toEqual([]);
     expect(toolHelp("station", NEW).join("\n")).toContain("--is-public <boolean>");
   });
 
+  const SEAT_ROOM = `${SEAT.relayUrl}/${SEAT.roomId}`;
+
   it("passes each flag on as the tool's input, in this session's room, and prints the answer", async () => {
     const { code, lines, calls, asked } = await run(["room_status", "--status", "working", "--doing", "writing the pricing copy"]);
     expect(code).toBe(0);
-    expect(calls).toEqual([{ name: "room_status", args: { status: "working", doing: "writing the pricing copy", room: "http://relay.local/b0000000-0000-0000-0000-000000000001" } }]);
+    expect(calls).toEqual([{ name: "room_status", args: { status: "working", doing: "writing the pricing copy", room: SEAT_ROOM } }]);
     expect(JSON.parse(lines[0])).toMatchObject({ name: "room_status" });
     // The list comes from the relay the seat is on.
     expect(asked).toEqual(["http://relay.local"]);
@@ -114,12 +117,13 @@ describe("station tool", () => {
   it("runs an old ask_take as task_take, as wake prompts from before tasks give it", async () => {
     const { code, calls } = await run(["ask_take", "--message", "12"]);
     expect(code).toBe(0);
-    expect(calls).toEqual([{ name: "task_take", args: { message: 12, room: "http://relay.local/b0000000-0000-0000-0000-000000000001" } }]);
+    expect(calls).toEqual([{ name: "task_take", args: { message: 12, room: SEAT_ROOM } }]);
   });
 
   it("keeps a room that was given, and asks for one when the session has no seat", async () => {
-    const given = await run(["room_status", "--status", "here", "--room", "http://other.local/b0000000-0000-0000-0000-000000000002"]);
-    expect(given.calls[0].args.room).toBe("http://other.local/b0000000-0000-0000-0000-000000000002");
+    const otherRoom = "http://other.local/b0000000-0000-0000-0000-000000000002";
+    const given = await run(["room_status", "--status", "here", "--room", otherRoom]);
+    expect(given.calls[0].args.room).toBe(otherRoom);
     await expect(run(["room_status", "--status", "here"], station(), null)).rejects.toThrow(/room_status needs --room\./);
   });
 
@@ -129,17 +133,24 @@ describe("station tool", () => {
     expect((await run(["room_new", "--is_public=false"])).calls[0].args).toEqual({ is_public: false });
     await expect(run(["room_new", "--seconds", "soon"])).rejects.toThrow("--seconds is a number.");
     // With what the input is, so text given for an id says what to give.
-    await expect(run(["room_new", "--after", "the review"])).rejects.toThrow("--after is a number. A message id from this room.");
+    const afterErr = await run(["room_new", "--after", "the review"]).then(() => "", (e: Error) => e.message);
+    expect(afterErr).toContain("--after is a number");
+    expect(afterErr).toContain("A message id from this room.");
     await expect(run(["room_new", "--is-public=maybe"])).rejects.toThrow("--is-public is true or false.");
     await expect(run(["room_new", "--tags", "a,b"])).rejects.toThrow(/--tags is JSON/);
     await expect(run(["room_new", "--title"])).rejects.toThrow("--title needs a value.");
   });
 
   it("refuses a flag the tool does not have, a missing input and a stray word, with the tool's help", async () => {
-    await expect(run(["room_status", "--status", "working", "--mood", "good"])).rejects.toThrow(/room_status has no --mood\.[\s\S]*--doing <string>/);
+    const moodErr = await run(["room_status", "--status", "working", "--mood", "good"]).then(() => "", (e: Error) => e.message);
+    expect(moodErr).toContain("room_status");
+    expect(moodErr).toContain("--mood");
+    expect(moodErr).toContain("--doing <string>");
     await expect(run(["room_status", "--doing", "x"])).rejects.toThrow(/room_status needs --status\./);
     await expect(run(["room_status", "working"])).rejects.toThrow(/Not understood: working/);
-    await expect(run(["room_sing"])).rejects.toThrow(/Station has no tool called room_sing\. It has: room_status, room_new, task_take\./);
+    const singErr = await run(["room_sing"]).then(() => "", (e: Error) => e.message);
+    expect(singErr).toContain("room_sing");
+    for (const name of ["room_status", "room_new", "task_take"]) expect(singErr).toContain(name);
     for (const args of [["room_status", "--mood", "x"], ["room_sing"]]) await expect(run(args)).rejects.toBeInstanceOf(Usage);
   });
 

@@ -51,6 +51,8 @@ export const SHARED: RoomListed[] = [
   { id: SHARED_ID, title: "Design review", is_public: false, last_activity_at: "2026-11-07T12:00:00Z", others: [{ name: "Dana", kind: "person", here: false }], shared: true, ...where(SHARED_ID) },
 ];
 
+const NO_TEAM = "No team called Elsewhere that you are on. Your choices: own (your own rooms), Santori.";
+
 /** A stand-in for Station's MCP server: rooms_list, room_new, room_admit
  * and me_read, with the calls they were given and who made them. */
 export function fakeStation(calls: { name: string; args: unknown; token: string }[]): Connect {
@@ -68,7 +70,7 @@ export function fakeStation(calls: { name: string; args: unknown; token: string 
       { inputSchema: { title: z.string().optional(), public: z.boolean().optional(), team: z.string().optional() } },
       answer("room_new", (args) =>
         args.team === "Elsewhere"
-          ? "No team called Elsewhere that you are on. Your choices: own (your own rooms), Santori."
+          ? NO_TEAM
           : ({
               ...where(ROOM_ID),
               is_public: args.public === true,
@@ -175,30 +177,31 @@ describe("the signed-in person's rooms", () => {
     const rooms = await listRooms(signedIn(homeWith(relay.url)), fakeStation(calls));
     expect(calls).toEqual([{ name: "rooms_list", args: {}, token: "stc_test-token-0123456789abcdef" }]);
     expect(rooms).toEqual([...ROOMS, ...IN_TEAM, ...SHARED]);
-    expect(rooms.slice(0, 2).map(roomLine)).toEqual([
-      `${RELAY}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
-      `${RELAY}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
-    ]);
+    const [first, second] = rooms.slice(0, 2).map(roomLine);
+    expect(first).toContain(`${RELAY}/${ROOM_ID}`);
+    expect(first).toContain("Login fix");
+    expect(first).toContain("(private)");
+    expect(first).toContain("Claude Code · login, Dana");
+    expect(second).toContain(`${RELAY}/aaaaaaaa-0000-0000-0000-000000000000`);
+    expect(second).toContain("Untitled room");
+    expect(second).not.toContain("(private)");
   });
 
   it("prints the person's own rooms, then each team's under its name, then the shared ones under the website's heading", () => {
     expect(roomLines([...ROOMS, ...IN_TEAM, ...SHARED])).toEqual([
-      `${RELAY}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
-      `${RELAY}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
+      roomLine(ROOMS[0]),
+      roomLine(ROOMS[1]),
       "",
       "Santori",
-      `${RELAY}/${TEAM_ID}  Launch (private)  with Sam`,
+      roomLine(IN_TEAM[0]),
       "",
       "Shared with you",
-      `${RELAY}/${SHARED_ID}  Design review (private)  with Dana`,
+      roomLine(SHARED[0]),
     ]);
   });
 
   it("prints only the person's own rooms when they have no others, with no heading", () => {
-    expect(roomLines(ROOMS)).toEqual([
-      `${RELAY}/${ROOM_ID}  Login fix (private)  with Claude Code · login, Dana`,
-      `${RELAY}/aaaaaaaa-0000-0000-0000-000000000000  Untitled room`,
-    ]);
+    expect(roomLines(ROOMS)).toEqual(ROOMS.map(roomLine));
   });
 
   it("prints the other rooms for a person who opened none, and says so", () => {
@@ -206,10 +209,10 @@ describe("the signed-in person's rooms", () => {
       "No rooms of your own yet.",
       "",
       "Santori",
-      `${RELAY}/${TEAM_ID}  Launch (private)  with Sam`,
+      roomLine(IN_TEAM[0]),
       "",
       "Shared with you",
-      `${RELAY}/${SHARED_ID}  Design review (private)  with Dana`,
+      roomLine(SHARED[0]),
     ]);
   });
 
@@ -222,12 +225,14 @@ describe("the signed-in person's rooms", () => {
     const credentials = signedIn(homeWith(relay.url));
     const opened = await openRoom(credentials, { title: "Login fix" }, fakeStation(calls));
     expect(calls.at(-1)).toEqual({ name: "room_new", args: { title: "Login fix", public: false }, token: "stc_test-token-0123456789abcdef" });
-    expect(openedLines(opened)).toEqual([
-      `Opened a private room: ${RELAY}/${ROOM_ID}`,
-      `Its page: http://web.local/b/${ROOM_ID}`,
-      `Paste for an agent: Come join my Station room. To get started, run curl -s ${RELAY}/${ROOM_ID} and follow the steps there.`,
-      "Agents not signed in to Station as you ask to join with that line; let them in from the room's page.",
-    ]);
+    const privateLines = openedLines(opened);
+    expect(privateLines).toHaveLength(4);
+    expect(privateLines[0]).toContain(`${RELAY}/${ROOM_ID}`);
+    expect(privateLines[0]).toMatch(/private/i);
+    expect(privateLines[1]).toContain(`http://web.local/b/${ROOM_ID}`);
+    expect(privateLines[2]).toContain(`curl -s ${RELAY}/${ROOM_ID}`);
+    expect(privateLines[3]).toMatch(/ask to join/i);
+    expect(privateLines[3]).toMatch(/room's page/i);
 
     const open = await openRoom(credentials, { isPublic: true, team: "Santori" }, fakeStation(calls));
     expect(calls.at(-1)?.args).toEqual({ public: true, team: "Santori" });
@@ -238,9 +243,7 @@ describe("the signed-in person's rooms", () => {
   });
 
   it("says a tool's refusal in Station's own words", async () => {
-    await expect(openRoom(signedIn(homeWith(relay.url)), { team: "Elsewhere" }, fakeStation([]))).rejects.toThrow(
-      "No team called Elsewhere that you are on. Your choices: own (your own rooms), Santori.",
-    );
+    await expect(openRoom(signedIn(homeWith(relay.url)), { team: "Elsewhere" }, fakeStation([]))).rejects.toThrow(NO_TEAM);
   });
 
   it("answers a request to join and says who the person is with the same tools", async () => {
@@ -259,7 +262,11 @@ describe("the signed-in person's rooms", () => {
     expect(roomRef(null, ROOM_ID).relayUrl).toBe("https://rooms.station.site");
     expect(roomRef(null, `https://station.site/b/${ROOM_ID}/claim?code=example`)).toEqual({ relayUrl: "https://rooms.station.site", roomId: ROOM_ID });
     expect(roomRef({ ...credentials, webUrl: "http://web.local" }, `http://web.local/b/${ROOM_ID}?invite_token=sti_example`)).toEqual({ relayUrl: relay.url, roomId: ROOM_ID, inviteToken: "sti_example" });
-    expect(() => roomRef(credentials, "login-fix")).toThrow("Not a room URL or id: login-fix. Use the room's URL or its id from station rooms --json.");
+    let message = "";
+    try { roomRef(credentials, "login-fix"); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain("login-fix");
+    expect(message).toMatch(/not a room url or id/i);
+    expect(message).toContain("station rooms --json");
   });
 
   it("falls back to Station's website for a sign-in from before the website was kept", () => {

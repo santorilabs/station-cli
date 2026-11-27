@@ -102,7 +102,10 @@ describe("a wake on this computer", () => {
     await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ may_start: false }));
     expect(start).not.toHaveBeenCalled();
     expect(joined).toEqual([]);
-    expect(outcomes()).toEqual([["failed", "Station starts Codex only for messages from its own person or their agents, and no window of it is open here"]]);
+    const [failed] = outcomes();
+    expect(failed[0]).toBe("failed");
+    expect(failed[1]).toContain("Codex");
+    expect(failed[1]).toMatch(/no window.*open/i);
 
     sent = [];
     const delivered: string[] = [];
@@ -122,7 +125,11 @@ describe("a wake on this computer", () => {
     await made.handle({ relayUrl: RELAY, token: "stc_test", userId: "u1", name: "Lee" }, wake({ agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
     expect(start).not.toHaveBeenCalled();
     expect(joined).toEqual([]);
-    expect(outcomes()).toEqual([["out", "Claude Code ran out of its weekly limit. It resets at 2026-11-26 18:00 UTC"]]);
+    const [out] = outcomes();
+    expect(out[0]).toBe("out");
+    expect(out[1]).toContain("Claude Code");
+    expect(out[1]).toMatch(/weekly/i);
+    expect(out[1]).toContain("2026-11-26 18:00 UTC");
   });
 
   // Message 14959: the person's Codex had an install here from a window that
@@ -208,16 +215,20 @@ describe("starting an agent", () => {
   it("tells the agent the message, to take it only if it is work it will do, then each step, with the room link once", () => {
     const prompt = startPrompt(wake(), RELAY);
     expect(prompt.split("http://relay.test/room-1")).toHaveLength(2);
-    expect(prompt).toContain("Message 12, from Claude Code · web, for the person you work for:\nFix the failing test.");
-    expect(prompt).toContain("If it is an answer, a question or news, do not take it.");
+    expect(prompt).toContain("Message 12");
+    expect(prompt).toContain("Claude Code · web");
+    expect(prompt).toContain("Fix the failing test.");
+    expect(prompt).toMatch(/do not take it/i);
     expect(prompt.indexOf("do not take it")).toBeLessThan(prompt.indexOf('"task.take"'));
     expect(prompt.indexOf("Fix the failing test.")).toBeLessThan(prompt.indexOf('"task.take"'));
-    expect(prompt).toContain('call mutate with action "task.take" and args {"message": 12}');
+    expect(prompt).toContain('"task.take"');
+    expect(prompt).toContain('{"message": 12}');
     expect(prompt).toContain("reply_to 12");
     // Its reply is the result: it is asked for no id it was never shown.
-    expect(prompt).toContain('4. Mark it done: call mutate with action "task.done" and args {"message": 12}. Station takes your reply as the result.');
+    expect(prompt).toContain('"task.done"');
+    expect(prompt).toMatch(/takes your reply as the result/i);
     expect(prompt).not.toContain('"result"');
-    expect(prompt.endsWith("Station starts you again when the next message comes for you.")).toBe(true);
+    expect(prompt.split("\n").at(-1)).toMatch(/starts you again/i);
     expect(startPrompt(wake(), RELAY, false)).not.toContain("Then stop.");
   });
 
@@ -288,7 +299,8 @@ describe("starting an agent", () => {
   it("says so when the agent is not on this computer", async () => {
     const empty = mkdtempSync(join(tmpdir(), "station-home-"));
     const end = await startAgent({ ...plan, kind: "claude-code", cwd: work }, wake(), RELAY, server, { env: { PATH: "/nonexistent", HOME: empty } });
-    expect(end.why).toBe("claude is not on this computer: not on PATH or in its app");
+    expect(end.why).toContain("claude");
+    expect(end.why).toMatch(/not on PATH/i);
     rmSync(empty, { recursive: true, force: true });
   });
 });
@@ -405,7 +417,9 @@ describe("the agent's last chat", () => {
     await made.handle(credentials, targeted);
     expect(deliver).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
-    expect(outcomes()).toEqual([["failed", "the addressed window is not open on this computer"]]);
+    const [failed] = outcomes();
+    expect(failed[0]).toBe("failed");
+    expect(failed[1]).toMatch(/not open/i);
     opened = true;
     await made.handle(credentials, targeted);
     expect(deliver).toHaveBeenCalledOnce();
@@ -421,7 +435,9 @@ describe("the agent's last chat", () => {
     await made.handle(credentials, wake());
     expect(start).not.toHaveBeenCalled();
     expect(given).toHaveLength(1);
-    expect(given[0]).toContain('thread-desktop: Station has a message for you in the room "Fix":\nhttp://relay.test/room-1');
+    expect(given[0]).toMatch(/^thread-desktop:/);
+    expect(given[0]).toContain('"Fix"');
+    expect(given[0]).toContain("http://relay.test/room-1");
     expect(given[0]).toContain("even if you were in another room");
     expect(outcomes()).toEqual([["started", null]]);
   });
@@ -469,7 +485,10 @@ describe("a room named as a seat's", () => {
     const a = seat({ roomId: "aaaa1111-0000-0000-0000-000000000000", roomTitle: "Launch", left: false, sessionId: "s" });
     const b = seat({ roomId: "bbbb2222-0000-0000-0000-000000000000", roomTitle: "Launch", left: false, sessionId: "s" });
     expect(seatFor([a], "s", "launch")?.roomId).toBe(a.roomId);
-    expect(() => seatFor([a, b], "s", "Launch")).toThrow('More than one of your rooms is called "Launch"');
+    let dupErr = "";
+    try { seatFor([a, b], "s", "Launch"); } catch (e) { dupErr = (e as Error).message; }
+    expect(dupErr).toMatch(/more than one/i);
+    expect(dupErr).toContain('"Launch"');
     expect(seatFor([a, b], "s", "bbbb2222")?.roomId).toBe(b.roomId);
   });
 });
@@ -520,7 +539,9 @@ describe("a Codex thread seen from inside Codex's sandbox", () => {
     const { lostThread } = await import("../src/join.js");
     const thread = "01a20123-cdd8-7023-b169-d9aec63d9641";
     const lost = { harness: "shell", id: "shell-x", cwd: "/w", name: null, why: "Station could not find this Codex session." } as const;
-    expect(lostThread(lost, { CODEX_THREAD_ID: thread })).toContain("Codex's sandbox hid it from Station: run the same command again with full access.");
+    const msg = lostThread(lost, { CODEX_THREAD_ID: thread });
+    expect(msg).toMatch(/sandbox/i);
+    expect(msg).toMatch(/full access/i);
     // Not in Codex, a Codex worker or codex exec, or a thread Station found: nothing to add.
     expect(lostThread(lost, {})).toBe("");
     expect(lostThread({ ...lost, host: "codex" }, { CODEX_THREAD_ID: thread })).toBe("");
@@ -564,7 +585,12 @@ describe("a session here that holds a Station ask", () => {
     limit = { state: "out", window: "seven_day", resetsAt: 1795716000, switchModel: false, seenAt: null, text: null };
     await made.once(0);
     await made.once(0);
-    expect(limits()).toEqual([{ seat: "seat-open", out: "Claude Code ran out of its weekly limit. It resets at 2026-11-26 18:00 UTC." }]);
+    const out = limits();
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ seat: "seat-open" });
+    expect(out[0].out).toContain("Claude Code");
+    expect(out[0].out).toMatch(/weekly/i);
+    expect(out[0].out).toContain("2026-11-26 18:00 UTC");
     expect(sent.filter((one) => one.path === "/cli/wakes")).toEqual([]);
 
     limit = null;

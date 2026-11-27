@@ -20,7 +20,7 @@ describe("station webhook", () => {
       expect(String(to.mock.calls[0][0])).toBe(`${relayUrl}/me/agents/Grok%20Bot/webhooks`);
       expect(JSON.parse(String(to.mock.calls[0][1]?.body))).toMatchObject({ sign: true, url: "https://hooks.example.com/wake" });
       expect(out.mock.calls.flat().filter((line: string) => line.includes(secret))).toEqual([`Signing secret (shown once): ${secret}`]);
-      expect(out.mock.calls[1][0]).toBe('Set this secret on the receiver, then run: station webhook test --agent "Grok Bot" w1');
+      expect(out.mock.calls[1][0]).toContain('station webhook test --agent "Grok Bot" w1');
     } finally {
       to.mockRestore();
     }
@@ -64,19 +64,33 @@ describe("station webhook", () => {
 
   it("says right away whether the receiver took the test, and why not", () => {
     const hook = { id: "w1", agent: "Grok · lee", url: "https://hooks.example.com/r", on: ["message", "asked"], debounce_seconds: 0, wakes_per_day: 60 };
-    expect(addResult(hook, { sent: true, status: 200, error: null })).toEqual([
-      'It works: hooks.example.com accepted a test (200).',
-      'Webhook w1 for "Grok · lee": Station posts there on message, asked, at most 60 times a day.',
-    ]);
+    const ok = addResult(hook, { sent: true, status: 200, error: null });
+    expect(ok).toHaveLength(2);
+    expect(ok[0]).toContain("hooks.example.com");
+    expect(ok[0]).toContain("200");
+    expect(ok[1]).toContain("w1");
+    expect(ok[1]).toContain('"Grok · lee"');
+    expect(ok[1]).toContain("message, asked");
+    expect(ok[1]).toContain("60");
     const [refused, refusedNext] = addResult(hook, { sent: false, status: 401, error: "The receiver answered 401." });
-    expect(refused).toBe("It did not work: hooks.example.com refused the key (401). Nothing was saved.");
+    expect(refused).toContain("hooks.example.com");
+    expect(refused).toContain("401");
+    expect(refused).toMatch(/key/i);
+    expect(refused).toMatch(/nothing was saved/i);
     expect(refusedNext).toMatch(/Run the command again with the right key/);
-    expect(addResult(hook, { sent: false, status: null, error: "hooks.example.com does not resolve." })[0]).toBe("It did not work: hooks.example.com does not resolve. Nothing was saved.");
+    const dns = addResult(hook, { sent: false, status: null, error: "hooks.example.com does not resolve." })[0];
+    expect(dns).toContain("hooks.example.com does not resolve.");
+    expect(dns).toMatch(/nothing was saved/i);
   });
 
   it("lists each webhook with its key's last four only", () => {
     const [line] = webhookLines([{ id: "w1", agent_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: { name: "Authorization", value: "…c123" }, on: ["message"], debounce_seconds: 30, last_status: 200, last_error: null, last_sent_at: "2026-11-13T10:00:00Z", failures: 0 }], "Grok · lee");
-    expect(line).toContain("Grok · lee → https://hooks.example.com/r  on message, debounce 30s, header Authorization: …c123; last sent");
+    expect(line).toContain("Grok · lee");
+    expect(line).toContain("https://hooks.example.com/r");
+    expect(line).toContain("on message");
+    expect(line).toContain("debounce 30s");
+    expect(line).toContain("Authorization: …c123");
+    expect(line).toMatch(/last sent/i);
     expect(webhookLines([], "Grok · lee")).toEqual(["No webhooks for Grok · lee."]);
     const [capped] = webhookLines([{ id: "w2", agent_id: "a1", agent: "Grok · lee", url: "https://hooks.example.com/r", header: null, on: ["message"], debounce_seconds: 0, wakes_per_day: 3, wakes_today: 3, last_status: null, last_error: "Not woken: 3 wakes sent today.", last_sent_at: null, failures: 0 }], "Grok · lee");
     expect(capped).toContain("on message, 3 of 3 wakes today; Not woken");

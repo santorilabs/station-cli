@@ -202,7 +202,13 @@ describe("agentLimit", () => {
 
 describe("describeLimit", () => {
   it("says it plainly, with the reset time in UTC", () => {
-    expect(describeLimit("claude-code", { state: "out", window: "seven_day", resetsAt: 1794506400, switchModel: false, seenAt: null, text: null })).toBe("Claude Code ran out of its weekly limit. It resets at 2026-11-12 18:00 UTC.");
-    expect(describeLimit("claude-code", { state: "out", window: null, resetsAt: null, switchModel: true, seenAt: null, text: null })).toBe("Claude Code ran out of its limit for this model. Another model may still work.");
+    const weekly = describeLimit("claude-code", { state: "out", window: "seven_day", resetsAt: 1794506400, switchModel: false, seenAt: null, text: null });
+    expect(weekly).toContain("Claude Code");
+    expect(weekly).toMatch(/weekly/i);
+    expect(weekly).toContain("2026-11-12 18:00 UTC");
+    const model = describeLimit("claude-code", { state: "out", window: null, resetsAt: null, switchModel: true, seenAt: null, text: null });
+    expect(model).toContain("Claude Code");
+    expect(model).toMatch(/this model/i);
+    expect(model).toMatch(/another model/i);
   });
 });

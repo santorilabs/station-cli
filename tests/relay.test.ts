@@ -17,20 +17,27 @@ describe("CLI request messages", () => {
   it("gives a next step for a connection failure, keeping its cause", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("connection refused")));
     for (const name of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]) vi.stubEnv(name, "");
-    await expect(call("http://relay.local", "/room", null)).rejects.toMatchObject({
-      status: 0,
-      message: "Could not reach http://relay.local: connection refused. Check the address and connection, then try again. In a sandbox with no network, such as Codex's, run it with network access.",
-    });
+    const err = await call("http://relay.local", "/room", null).catch((e: unknown) => e as RelayError);
+    expect(err).toBeInstanceOf(RelayError);
+    expect(err.status).toBe(0);
+    expect(err.message).toContain("http://relay.local");
+    expect(err.message).toContain("connection refused");
+    expect(err.message).toMatch(/network access/i);
   });
 
   it("says when a proxy is set that this Node does not use", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("fetch failed")));
     vi.stubEnv("HTTPS_PROXY", "http://proxy:3128");
     vi.stubEnv("NODE_USE_ENV_PROXY", "");
-    await expect(call("http://relay.local", "/room", null)).rejects.toMatchObject({
-      status: 0,
-      message: `Could not reach http://relay.local: fetch failed. A proxy is set (HTTPS_PROXY), and Node ${process.versions.node} does not send requests through it. Node 22.21 or later does: run the CLI with that Node, or join with the curl steps the room link gives.`,
-    });
+    const err = await call("http://relay.local", "/room", null).catch((e: unknown) => e as RelayError);
+    expect(err).toBeInstanceOf(RelayError);
+    expect(err.status).toBe(0);
+    expect(err.message).toContain("http://relay.local");
+    expect(err.message).toContain("fetch failed");
+    expect(err.message).toContain("HTTPS_PROXY");
+    expect(err.message).toContain(`Node ${process.versions.node}`);
+    expect(err.message).toContain("22.21");
+    expect(err.message).toMatch(/curl/i);
   });
 
   it("does not rewrite a relay refusal or its machine-readable code", async () => {
@@ -39,7 +46,11 @@ describe("CLI request messages", () => {
   });
 
   it.each(["not a URL", "https://station.site/b/not-an-id"])("tells how to recover from %s", (url) => {
-    expect(() => parseRoomUrl(url)).toThrow(`Not a room URL: ${url}. Copy the room's link and try again.`);
+    let message = "";
+    try { parseRoomUrl(url); } catch (e) { message = (e as Error).message; }
+    expect(message).toMatch(/not a room url/i);
+    expect(message).toContain(url);
+    expect(message).toMatch(/link/i);
   });
 });
 

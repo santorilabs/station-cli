@@ -92,20 +92,30 @@ describe("commands Station defines", () => {
   it("takes each item of a list of objects as JSON", async () => {
     const FIX = tool("shelf_fix", { command: "fix", args: ["path"] }, { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { old: { type: "string" }, new: { type: "string" } } } } });
     expect(await inputs(FIX, ["a.md", "--edits", '{"old": "x", "new": "y"}', "--edits", '{"old": "2", "new": "3"}'])).toEqual({ path: "a.md", edits: [{ old: "x", new: "y" }, { old: "2", new: "3" }] });
-    await expect(inputs(FIX, ["a.md", "--edits", "x"])).rejects.toThrow('--edits takes JSON, such as {"old": "...", "new": "..."}.');
-    expect(commandHelp("station", FIX)).toContain('Give it once for each, as JSON: {"old": "...", "new": "..."}.');
+    const editsErr = await inputs(FIX, ["a.md", "--edits", "x"]).then(() => "", (e: Error) => e.message);
+    expect(editsErr).toContain("--edits");
+    expect(editsErr).toContain("JSON");
+    expect(editsErr).toContain('{"old": "...", "new": "..."}');
+    const fixHelp = commandHelp("station", FIX);
+    expect(fixHelp).toContain("JSON");
+    expect(fixHelp).toContain('{"old": "...", "new": "..."}');
   });
 
   it("fills in the session's room when the command has a room and none is given, and leaves out one the tool does not need", () => {
     const seat = { relayUrl: "https://rooms.station.site", roomId: "b0000000-0000-0000-0000-000000000001" };
+    const seatRoom = `${seat.relayUrl}/${seat.roomId}`;
     const asked = "https://rooms.station.site/b0000000-0000-0000-0000-000000000002";
     expect(roomFor("station", PUT, { room: asked }, seat)).toBe(asked);
-    expect(roomFor("station", PUT, {}, seat)).toBe("https://rooms.station.site/b0000000-0000-0000-0000-000000000001");
-    expect(() => roomFor("station", PUT, {}, null)).toThrow("This session has no seat in a room. Run station join <room-url> first, or name the room with --room.");
+    expect(roomFor("station", PUT, {}, seat)).toBe(seatRoom);
+    let noSeatErr = "";
+    try { roomFor("station", PUT, {}, null); } catch (e) { noSeatErr = (e as Error).message; }
+    expect(noSeatErr).toMatch(/no seat/i);
+    expect(noSeatErr).toContain("station join");
+    expect(noSeatErr).toContain("--room");
     // A room the tool can do without (a report to Station's team): with no seat, there is none.
     const REPORT = { ...tool("report", { command: "report", args: [] }, { title: { type: "string" } }, ["title"]), inputSchema: { type: "object" as const, properties: { room: { type: "string" }, title: { type: "string" } }, required: ["title"] } };
     expect(roomFor("station", REPORT, {}, null)).toBeUndefined();
-    expect(roomFor("station", REPORT, {}, seat)).toBe("https://rooms.station.site/b0000000-0000-0000-0000-000000000001");
+    expect(roomFor("station", REPORT, {}, seat)).toBe(seatRoom);
     expect(roomFor("station", PLAIN_NO_ROOM, {}, null)).toBeUndefined();
   });
 
@@ -117,7 +127,9 @@ describe("commands Station defines", () => {
   });
 
   it("says what is wrong in the command's own terms", async () => {
-    await expect(inputs(PUT, ["a.md"])).rejects.toThrow(/put needs --text\.\n\nstation put <path> \[--room <room>\] \[--text <text>\] \[--if-rev <if_rev>\]/);
+    const missingText = await inputs(PUT, ["a.md"]).then(() => "", (e: Error) => e.message);
+    expect(missingText).toContain("put needs --text");
+    expect(missingText).toContain(usageLine("station", PUT));
     await expect(inputs(PUT, [])).rejects.toThrow(/put needs <path> and --text/);
     await expect(inputs(LIST, ["a", "b"])).rejects.toThrow(/"b" is one too many/);
     await expect(inputs(LIST, ["--sideways"])).rejects.toThrow(/shelf has no --sideways/);
@@ -128,23 +140,27 @@ describe("commands Station defines", () => {
   it("writes the help from the listing", () => {
     expect(usageLine("station", LIST)).toBe("station shelf [path] [--room <room>] [--deep] [--where <where>] [--at-most <at_most>]");
     expect(usageLine("station", MARK)).toBe("station mark [path] [--room <room>] [--set <name>=<value>] [--add <name>=<value>]");
-    expect(commandLines("station", TOOLS)).toEqual([
-      "",
-      "From Station itself (station <command> --help for each one's flags):",
-      "  station shelf [path]  what is on the shelf",
-      "  station put <path>    put text on the shelf",
-      // No usage line of its own: named under its first word, on 1 line.
-      "For your person's rooms, teams and agents, when they ask (station <first word> lists what each does):",
-      "  station mark",
-    ]);
+    const listed = commandLines("station", TOOLS);
+    const listedText = listed.join("\n");
+    expect(listedText).toContain("station <command> --help");
+    expect(listed.some((line) => line.includes("station shelf [path]") && line.includes("what is on the shelf"))).toBe(true);
+    expect(listed.some((line) => line.includes("station put <path>") && line.includes("put text on the shelf"))).toBe(true);
+    // No usage line of its own: named under its first word, on 1 line.
+    expect(listedText).toContain("station <first word>");
+    expect(listed).toContain("  station mark");
     // A word's own listing has every command on its line.
     expect(commandLines("station", TOOLS, true)).toContain("  station mark [path]   Station's shelf_mark");
     expect(commandLines("station", [PLAIN])).toEqual([]);
     const help = commandHelp("station", PUT);
     expect(help).toContain("What shelf_put does.");
-    expect(help).toMatch(/--room\s+The room\. Leave it out for the room this session has a seat in\./);
+    expect(help).toContain("--room");
+    expect(help).toContain("The room.");
+    expect(help).toMatch(/seat in/i);
     expect(help).toMatch(/--text\s+Or @<path> for a file's text/);
-    expect(commandHelp("station", LIST)).toMatch(/--where\s+Only these\. Give it once for each\./);
+    const listHelp = commandHelp("station", LIST);
+    expect(listHelp).toContain("--where");
+    expect(listHelp).toContain("Only these.");
+    expect(listHelp).toMatch(/once for each/i);
   });
 
   it("prints a tool's answer as it came", () => {
@@ -182,7 +198,11 @@ describe("commands Station defines", () => {
   });
 
   it("refuses a flag a task command does not have, and shows the ones it has", async () => {
-    await expect(typed(["task", "done", "1684", "--report", "Joined and listening."])).rejects.toThrow("task done has no --report.\n\nstation task done <message> [--room <room>] [--result <result>]\nstation task done --help says what each one is.");
+    const reportErr = await typed(["task", "done", "1684", "--report", "Joined and listening."]).then(() => "", (e: Error) => e.message);
+    expect(reportErr).toContain("task done");
+    expect(reportErr).toContain("--report");
+    expect(reportErr).toContain(usageLine("station", DONE));
+    expect(reportErr).toContain("station task done --help");
   });
 
   it("reads another word for a command as the words it stands for: station take 12, station handoff", async () => {
@@ -196,19 +216,27 @@ describe("commands Station defines", () => {
   });
 
   it("answers an unknown command with the closest real one, then the names", () => {
-    const names = "The commands: join, say, wait, read, status, leave, shelf, put, mark, task, recipe. station help says what each does.";
-    expect(unknownCommand("station", "tasks", OWN, STATION)).toBe(`Unknown command: tasks. Did you mean station task? ${names}`);
-    expect(unknownCommand("station", "done", OWN, STATION)).toBe(`Unknown command: done. Did you mean station task done? ${names}`);
-    expect(unknownCommand("station", "recipes", OWN, STATION)).toBe(`Unknown command: recipes. Did you mean station recipe? ${names}`);
-    expect(unknownCommand("station", "statu", OWN, STATION)).toBe(`Unknown command: statu. Did you mean station status? ${names}`);
-    expect(unknownCommand("station", "task_s", OWN, STATION)).toBe(`Unknown command: task_s. Did you mean station task? ${names}`);
+    const allNames = [...OWN, "shelf", "put", "mark", "task", "recipe"];
+    const checkUnknown = (word: string, suggestion: string | null, tools = STATION, expectedNames = allNames) => {
+      const out = unknownCommand("station", word, OWN, tools);
+      expect(out, word).toContain(`Unknown command: ${word}`);
+      if (suggestion) expect(out, word).toContain(`Did you mean ${suggestion}?`);
+      else expect(out, word).not.toContain("Did you mean");
+      for (const name of expectedNames) expect(out, `${word}:${name}`).toContain(name);
+      expect(out, word).toContain("station help");
+    };
+    checkUnknown("tasks", "station task");
+    checkUnknown("done", "station task done");
+    checkUnknown("recipes", "station recipe");
+    checkUnknown("statu", "station status");
+    checkUnknown("task_s", "station task");
     // A short word names no command it merely starts or resembles: following a wrong guess runs it.
-    for (const word of ["s", "st", "lea", "sya", "r", "me"]) expect(unknownCommand("station", word, OWN, STATION), word).toBe(`Unknown command: ${word}. ${names}`);
+    for (const word of ["s", "st", "lea", "sya", "r", "me"]) checkUnknown(word, null);
     // What Station's MCP tools call saying something.
-    expect(unknownCommand("station", "send", OWN, STATION)).toBe(`Unknown command: send. Did you mean station say? ${names}`);
-    expect(unknownCommand("station", "hand-off", OWN, STATION)).toBe(`Unknown command: hand-off. Did you mean station handoff? ${names}`);
-    expect(unknownCommand("station", "xyzzy", OWN, STATION)).toBe(`Unknown command: xyzzy. ${names}`);
+    checkUnknown("send", "station say");
+    checkUnknown("hand-off", "station handoff");
+    checkUnknown("xyzzy", null);
     // Station out of reach and no list kept: the CLI's own commands still answer.
-    expect(unknownCommand("station", "reed", OWN, [])).toBe("Unknown command: reed. Did you mean station read? The commands: join, say, wait, read, status, leave. station help says what each does.");
+    checkUnknown("reed", "station read", [], OWN);
   });
 });

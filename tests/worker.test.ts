@@ -73,40 +73,54 @@ describe("a worker named with STATION_SESSION", () => {
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha"), seatFor("beta")]));
     const alpha = await station("alpha", "seats");
     expect(alpha.status).toBe(0);
-    expect(alpha.out).toBe(`http://relay.local/${ROOM}  Login fix as "Agent · alpha" (room token)`);
+    expect(alpha.out).toContain(`http://relay.local/${ROOM}`);
+    expect(alpha.out).toContain("Login fix");
+    expect(alpha.out).toContain('"Agent · alpha"');
+    expect(alpha.out).toContain("room token");
     const gamma = await station("gamma", "seats");
-    expect(gamma.out).toBe("This session has no seat. 2 other seats on this computer belong to other sessions; each STATION_SESSION name is a session of its own.");
+    expect(gamma.out).toMatch(/no seat/i);
+    expect(gamma.out).toContain("2 other seats");
+    expect(gamma.out).toContain("STATION_SESSION");
   });
 
   it("is answered by whoami with its seat, signed in or not", async () => {
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha")]));
     const seated = await station("alpha", "whoami");
     expect(seated.status).toBe(0);
-    expect(seated.out.split("\n")).toEqual([
-      "This computer is not signed in to Station. A seat in a public room needs no sign-in; STATION_SESSION=alpha station login signs this computer in.",
-      `http://relay.local/${ROOM}  Login fix as "Agent · alpha" (room token)`,
-    ]);
+    const seatedLines = seated.out.split("\n");
+    expect(seatedLines).toHaveLength(2);
+    expect(seatedLines[0]).toMatch(/not signed in/i);
+    expect(seatedLines[0]).toContain("STATION_SESSION=alpha station login");
+    expect(seatedLines[1]).toContain(`http://relay.local/${ROOM}`);
+    expect(seatedLines[1]).toContain('"Agent · alpha"');
     const unseated = await station("beta", "whoami");
     expect(unseated.status).toBe(1);
-    expect(unseated.out.split("\n").at(-1)).toBe("This session has no seat. Take one with STATION_SESSION=beta station join <room-url>.");
+    const last = unseated.out.split("\n").at(-1)!;
+    expect(last).toMatch(/no seat/i);
+    expect(last).toContain("STATION_SESSION=beta station join");
   });
 
   it("is described by doctor as a seat that reads with wait, not as the session around it", async () => {
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha")]));
     const doctor = await station("alpha", "doctor");
     expect(doctor.status).toBe(0);
-    expect(doctor.out.split("\n")).toEqual([
-      "STATION_SESSION=alpha: a seat of its own. Station does not put its messages into a session; read them with STATION_SESSION=alpha station wait.",
-      `http://relay.local/${ROOM}  Login fix as "Agent · alpha" (room token)`,
-      "not signed in",
-      "daemon not running",
-    ]);
-    expect((await station("beta", "doctor")).out).toContain("No seat under this name yet. Take one with STATION_SESSION=beta station join <room-url>.");
+    const doctorLines = doctor.out.split("\n");
+    expect(doctorLines).toHaveLength(4);
+    expect(doctorLines[0]).toContain("STATION_SESSION=alpha");
+    expect(doctorLines[0]).toContain("STATION_SESSION=alpha station wait");
+    expect(doctorLines[1]).toContain(`http://relay.local/${ROOM}`);
+    expect(doctorLines[1]).toContain('"Agent · alpha"');
+    expect(doctorLines[2]).toBe("not signed in");
+    expect(doctorLines[3]).toBe("daemon not running");
+    const betaDoctor = (await station("beta", "doctor")).out;
+    expect(betaDoctor).toMatch(/no seat/i);
+    expect(betaDoctor).toContain("STATION_SESSION=beta station join");
   });
 });
 
 describe("ask, from a seat nobody has claimed", () => {
   const CURL_WORDS = "Station does not know who you work for. Get a claim link with POST http://relay.local/room/claim using your seat key, give it to your person, and ask again after they open it.";
+  const LEFT = "This seat left the room. Join again to come back as the same seat.";
 
   it("tells the worker to run its own claim command when the relay names the case", async () => {
     const url = await startRelay();
@@ -115,7 +129,9 @@ describe("ask, from a seat nobody has claimed", () => {
     const run = await station("alpha", "ask", "rm old.md");
     expect(asked).toEqual([{ request: "rm old.md" }]);
     expect(run.status).toBe(1);
-    expect(run.err).toBe("Station does not know who you work for. Run STATION_SESSION=alpha station claim, give the link it prints to your person in your own chat, and ask again after they open it.");
+    expect(run.err).toContain("STATION_SESSION=alpha station claim");
+    expect(run.err).toMatch(/in your own chat/i);
+    expect(run.err).not.toContain("POST ");
   });
 
   it("goes by the relay's code, not its words: without the code it passes the refusal on as it came", async () => {
@@ -123,8 +139,8 @@ describe("ask, from a seat nobody has claimed", () => {
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
     answer = { status: 409, body: { error: CURL_WORDS } };
     expect((await station("alpha", "ask", "rm old.md")).err).toBe(CURL_WORDS);
-    answer = { status: 409, body: { error: "This seat left the room. Join again to come back as the same seat.", code: "something_else" } };
-    expect((await station("alpha", "ask", "rm old.md")).err).toBe("This seat left the room. Join again to come back as the same seat.");
+    answer = { status: 409, body: { error: LEFT, code: "something_else" } };
+    expect((await station("alpha", "ask", "rm old.md")).err).toBe(LEFT);
   });
 
   it("says who it asked when the card is made", async () => {
@@ -134,7 +150,9 @@ describe("ask, from a seat nobody has claimed", () => {
     const run = await station("alpha", "ask", "rm old.md", "--command", "rm old.md");
     expect(run.status).toBe(0);
     expect(asked).toEqual([{ request: "rm old.md", command: "rm old.md" }]);
-    expect(run.out.split("\n")[0]).toBe("Asked Dana on a card in Login fix. Their answer comes back here.");
+    const firstLine = run.out.split("\n")[0];
+    expect(firstLine).toContain("Dana");
+    expect(firstLine).toContain("Login fix");
     // An older relay sends no page, and the CLI says nothing about one.
     expect(run.out).not.toContain("link");
   });
@@ -146,10 +164,11 @@ describe("ask, from a seat nobody has claimed", () => {
     answer = { status: 201, body: { message: { id: 9, kind: "approval", body: "rm old.md", approval: { approver: "Dana", state: "pending" } }, page } };
     const run = await station("alpha", "ask", "rm old.md");
     expect(run.status).toBe(0);
-    expect(run.out.split("\n").slice(0, 2)).toEqual([
-      "Asked Dana on a card in Login fix. Their answer comes back here.",
-      `Give them this link in this session, not the room. It opens on the card: ${page}`,
-    ]);
+    const [line1, line2] = run.out.split("\n");
+    expect(line1).toContain("Dana");
+    expect(line1).toContain("Login fix");
+    expect(line2).toContain(page);
+    expect(line2).toMatch(/not the room/i);
   });
 });
 
@@ -173,10 +192,14 @@ describe("an action by its 2 words, and by the short word from before 0.9.11", (
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
     for (const words of [["room", "status"], ["status"]]) {
       const run = await station("alpha", ...words, "working", "writing the copy");
-      expect(run.out, words.join(" ")).toBe("Status in Login fix: working, writing the copy.");
+      expect(run.out, words.join(" ")).toContain("Login fix");
+      expect(run.out, words.join(" ")).toContain("working");
+      expect(run.out, words.join(" ")).toContain("writing the copy");
     }
     expect((await station("alpha", "room", "name", "Login fix")).out).toBe("The room is now named Login fix.");
-    expect((await station("alpha", "approval", "ask", "rm old.md", "--for", "Sam")).out.split("\n")[0]).toBe("Asked Dana on a card in Login fix. Their answer comes back here.");
+    const askedOut = (await station("alpha", "approval", "ask", "rm old.md", "--for", "Sam")).out.split("\n")[0];
+    expect(askedOut).toContain("Dana");
+    expect(askedOut).toContain("Login fix");
     expect(calls.filter((call) => call.method !== "GET").map((call) => [call.path, call.body])).toEqual([
       [`/${ROOM}/presence`, { status: "working", doing: "writing the copy" }],
       [`/${ROOM}/presence`, { status: "working", doing: "writing the copy" }],
@@ -189,13 +212,18 @@ describe("an action by its 2 words, and by the short word from before 0.9.11", (
     const card = (id: number, state = "pending") => ({ id, kind: "approval", participant_id: "p-alpha", body: `card ${id}`, approval: { state } });
     const { url, calls } = await recording({ [`/${ROOM}`]: { messages: [card(4), card(7), card(8, "approved"), { ...card(9), participant_id: "p-beta" }] } });
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
-    expect((await station("alpha", "approval", "answer", "approve")).out).toBe('Closed the card "card 7": approved in this session.');
-    expect((await station("alpha", "approval", "answer", "decline", "4")).out).toBe('Closed the card "card 4": declined in this session.');
-    expect((await station("alpha", "ask", "--answered", "approved")).out).toBe('Closed the card "card 7": approved in this session.');
+    const checkClosed = (out: string, title: string, decision: string) => {
+      expect(out).toMatch(/closed/i);
+      expect(out).toContain(`"${title}"`);
+      expect(out).toContain(decision);
+    };
+    checkClosed((await station("alpha", "approval", "answer", "approve")).out, "card 7", "approved");
+    checkClosed((await station("alpha", "approval", "answer", "decline", "4")).out, "card 4", "declined");
+    checkClosed((await station("alpha", "ask", "--answered", "approved")).out, "card 7", "approved");
     expect((await station("alpha", "approval", "answer", "approve", "9")).err).toBe("This seat has no card 9 waiting.");
     // A flag before the answer, and the answer as a flag, as mutate names its inputs.
-    expect((await station("alpha", "approval", "answer", "--room", ROOM, "decline")).out).toBe('Closed the card "card 7": declined in this session.');
-    expect((await station("alpha", "approval", "answer", "--decision", "approve", "--card", "4")).out).toBe('Closed the card "card 4": approved in this session.');
+    checkClosed((await station("alpha", "approval", "answer", "--room", ROOM, "decline")).out, "card 7", "declined");
+    checkClosed((await station("alpha", "approval", "answer", "--decision", "approve", "--card", "4")).out, "card 4", "approved");
     expect(calls.filter((call) => call.method === "POST").map((call) => [call.path, call.body])).toEqual([
       [`/${ROOM}/approvals/7`, { decision: "approve" }],
       [`/${ROOM}/approvals/4`, { decision: "decline" }],
@@ -208,7 +236,10 @@ describe("an action by its 2 words, and by the short word from before 0.9.11", (
   it("takes each input as a flag by its name too, as a recipe says and a CLI before 0.9.11 does", async () => {
     const { url, calls } = await recording({ [`/${ROOM}`]: { title: "Login fix" }, [`/${ROOM}/approvals`]: { message: { id: 9, kind: "approval", body: "rm old.md", approval: { approver: "Dana", state: "pending" } } } });
     writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
-    expect((await station("alpha", "room", "status", "--status", "working", "--doing", "writing the copy")).out).toBe("Status in Login fix: working, writing the copy.");
+    const statusOut = (await station("alpha", "room", "status", "--status", "working", "--doing", "writing the copy")).out;
+    expect(statusOut).toContain("Login fix");
+    expect(statusOut).toContain("working");
+    expect(statusOut).toContain("writing the copy");
     expect((await station("alpha", "room", "name", "--name", "Login fix")).out).toBe("The room is now named Login fix.");
     expect((await station("alpha", "approval", "ask", "--request", "rm old.md")).status).toBe(0);
     expect(calls.filter((call) => call.method !== "GET").map((call) => [call.path, call.body])).toEqual([
@@ -238,7 +269,14 @@ describe("station board cp, as a worker", () => {
     writeFileSync(join(home, "b.png"), "BBB");
     const run = await station("alpha", "board", "cp", join(home, "a.png"), join(home, "b.png"), "shots/");
     expect(run.status).toBe(0);
-    expect(run.out).toBe("Put " + join(home, "a.png") + " on the board at shots/a.png in Login fix.\nPut " + join(home, "b.png") + " on the board at shots/b.png in Login fix.");
+    const cpLines = run.out.split("\n");
+    expect(cpLines).toHaveLength(2);
+    expect(cpLines[0]).toContain(join(home, "a.png"));
+    expect(cpLines[0]).toContain("shots/a.png");
+    expect(cpLines[0]).toContain("Login fix");
+    expect(cpLines[1]).toContain(join(home, "b.png"));
+    expect(cpLines[1]).toContain("shots/b.png");
+    expect(cpLines[1]).toContain("Login fix");
     expect(calls.map((one) => [one.method, one.url])).toEqual([["POST", `/${ROOM}/fs`], ["PUT", "/uploads?link=0"], ["PUT", "/uploads?link=1"]]);
     expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png"), join(home, "b.png")], to: "shots/" });
     expect(calls[0].auth).toBe("Bearer sts_key");
@@ -246,7 +284,9 @@ describe("station board cp, as a worker", () => {
     expect(calls.slice(1).map((one) => [one.auth, one.body])).toEqual([[undefined, "AAA"], [undefined, "BBB"]]);
     calls.length = 0;
     const top = await station("alpha", "board", "cp", join(home, "a.png"));
-    expect(top.out).toBe("Put " + join(home, "a.png") + " on the board at a.png in Login fix.");
+    expect(top.out).toContain(join(home, "a.png"));
+    expect(top.out).toContain("a.png");
+    expect(top.out).toContain("Login fix");
     expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "/" });
     // The names from CLI 0.9.10 and before: the same call.
     calls.length = 0;

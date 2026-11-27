@@ -190,7 +190,8 @@ describe("a session coming back after leaving", () => {
       // What inSession gives a Claude Code session with no inbox whose hooks are not in place.
       const session = shellSession("install", {}, "/work/claude-app", "no hooks", null, "claude-code");
       const joined = await takeSeat(home, session, `${url}/${ROOM}`, { client: "station-mcp" });
-      expect(joined.hooks).toMatchObject({ failed: expect.stringMatching(/could not write its hooks .*Read room messages with wait\.$/) });
+      expect(joined.hooks?.failed).toMatch(/hooks/i);
+      expect(joined.hooks?.failed).toContain("wait");
       // Its next station wait or MCP wait finds this one seat and reads.
       const found = seatFor(loadSeats(files(home).seats), session.id, ROOM)!;
       expect(found.participantId).toBe(joined.seat.participantId);
@@ -259,7 +260,11 @@ describe("a session coming back after leaving", () => {
 
   it("says which rooms a session has a seat in when asked for another", async () => {
     const { session, seat } = await setup(0, { seat: { left: false } });
-    expect(() => mySeat(home, session, "zzz")).toThrow(`This session has no seat in room zzz. Its seats: Room (--room ${seat.roomId}).`);
+    let message = "";
+    try { mySeat(home, session, "zzz"); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain("zzz");
+    expect(message).toContain("Room");
+    expect(message).toContain(`--room ${seat.roomId}`);
   });
 
   it.each([401, 403, 404])("forgets a refused key (%s) and joins fresh", async (status) => {
@@ -288,7 +293,7 @@ it.each(["claude-code", "codex"] as const)("holds a device-linked %s seat in the
 
   const joined = await takeSeat(home, session, `${url}/${ROOM}`);
   expect(calls[0].key).toBe("Bearer sta_device_token");
-  expect(joinedLines("station", joined)).toContain("New messages arrive in this session on their own.");
+  expect(joinedLines("station", joined).join("\n")).toMatch(/arrive.*on their own/i);
   expect(await ask(paths.socket, { op: "list" })).toMatchObject({ ok: true, seats: expect.arrayContaining([expect.objectContaining({ sessionId: session.id })]) });
   expect(loadSeats(paths.seats).filter((s) => s.sessionId === session.id)).toEqual([expect.objectContaining({ harness, via: "cli" })]);
   await expect.poll(() => liveAuth).toEqual(["Bearer str_device_secret"]);

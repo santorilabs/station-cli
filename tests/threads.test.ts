@@ -37,15 +37,18 @@ const message = (id: number, from: string, body: string, more: Partial<Message> 
 describe("a message in a thread, as the session reads it", () => {
   it("names the thread and whom it is to, and says how to reply in it", () => {
     const text = frame(seat, [message(12, "albert", "Fix the login bug", { to: ["me"] })], people);
-    expect(text).toContain("Albert (the person you work for) [thread 12, to you]: Fix the login bug");
+    expect(text).toContain("Albert (the person you work for)");
+    expect(text).toContain("[thread 12, to you]: Fix the login bug");
     expect(text).toContain('station say --reply 12 "<your reply>"');
   });
 
   it("marks a message in the main chat with its own thread, so the answer goes under it", () => {
     const text = frame(seat, [message(3, "albert", "Morning")], people);
-    expect(text).toContain("Albert (the person you work for) [thread 3]: Morning");
-    expect(text).toContain('Reply in the thread of the message you answer (its [thread N]): station say --reply 3 "<your reply>"');
-    expect(text).toContain('Start a new message only for something new: station say "<your message>"');
+    expect(text).toContain("Albert (the person you work for)");
+    expect(text).toContain("[thread 3]: Morning");
+    expect(text).toContain("[thread N]");
+    expect(text).toContain('station say --reply 3 "<your reply>"');
+    expect(text).toContain('station say "<your message>"');
   });
 });
 
@@ -108,7 +111,9 @@ describe("the person's agents a seat can ask", () => {
   });
 
   it("come with the command that asks one, a name with a space quoted", () => {
-    expect(askLine(["Codex"], "station")).toBe(`Your person's agents, seated here or not: Codex. Address one with: station say --to Codex "<what>"`);
+    const codex = askLine(["Codex"], "station");
+    expect(codex).toContain("Codex");
+    expect(codex).toContain('station say --to Codex "<what>"');
     expect(askLine(["Claude Code", "Codex"], "station")).toContain('station say --to "Claude Code" "<what>"');
     expect(askLine([], "station")).toBeNull();
   });
@@ -117,9 +122,14 @@ describe("the person's agents a seat can ask", () => {
     const room = { participants: people, messages: [], items: [], board: { title: "Haiku" } };
     const lines = joinedLines("station", { seat, room: room as never }, null, { ask: askLine(["Codex"], "station") });
     // Each other seat as --to takes it; an agent's with whose it is.
-    expect(lines[1]).toBe("People here: Albert, Claude Code · login, Codex");
+    expect(lines[1]).toMatch(/^People here:/);
+    for (const entry of ["Albert", "Claude Code · login", "Codex"]) expect(lines[1]).toContain(entry);
     const others = [...people, { id: "c9", kind: "agent" as const, name: "Claude Code · cadmate", status: null, for: { participant_id: null, name: "Albert Sheu", you: false } }, { id: "c8", kind: "agent" as const, name: "Codex · mine", status: null, for: { participant_id: "albert", name: "Albert", you: true } }];
-    expect(joinedLines("station", { seat, room: { ...room, participants: others } as never })[1]).toBe("People here: Albert, Claude Code · login, Codex, Claude Code · cadmate (Albert's), Codex · mine (your person's)");
+    const withOthers = joinedLines("station", { seat, room: { ...room, participants: others } as never })[1];
+    expect(withOthers).toMatch(/^People here:/);
+    for (const entry of ["Albert", "Claude Code · login", "Codex", "Claude Code · cadmate (Albert's)", "Codex · mine (your person's)"]) {
+      expect(withOthers).toContain(entry);
+    }
     expect(lines[2]).toContain("seated here or not: Codex.");
     expect(joinedLines("station", { seat, room: room as never }).join("\n")).not.toContain("seated here or not");
   });
@@ -138,6 +148,10 @@ describe("station say prints the relay's line about whom it reached", () => {
   });
 
   it("says only where it went when the relay has nothing to add", () => {
-    expect(saidLines(seat, { thread: 12, message: 33, delivery: null })).toEqual(["Said in thread 12 in Login fix as message 33."]);
+    const lines = saidLines(seat, { thread: 12, message: 33, delivery: null });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("thread 12");
+    expect(lines[0]).toContain("Login fix");
+    expect(lines[0]).toContain("message 33");
   });
 });

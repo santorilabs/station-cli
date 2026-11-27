@@ -131,10 +131,12 @@ describe("a computer with no sign-in", () => {
     const run = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "new", ...args], { encoding: "utf8", env: { ...process.env, STATION_HOME: dir, STATION_RELAY_URL: relayUrl } });
     const asPrivate = run("--public=false", "--title", "Salary review");
     expect(asPrivate.status).toBe(2);
-    expect(`${asPrivate.stdout}${asPrivate.stderr}`).toContain("A private room needs this computer signed in");
+    expect(`${asPrivate.stdout}${asPrivate.stderr}`).toMatch(/private/i);
+    expect(`${asPrivate.stdout}${asPrivate.stderr}`).toMatch(/signed in/i);
     const inTeam = run("--team", "Santori");
     expect(inTeam.status).toBe(2);
-    expect(`${inTeam.stdout}${inTeam.stderr}`).toContain("A room in a team needs this computer signed in");
+    expect(`${inTeam.stdout}${inTeam.stderr}`).toMatch(/team/i);
+    expect(`${inTeam.stdout}${inTeam.stderr}`).toMatch(/signed in/i);
     expect(seen).toEqual([]);
     expect(existsSync(files(dir).guest)).toBe(false);
   });

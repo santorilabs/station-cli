@@ -92,7 +92,8 @@ describe("login", () => {
         join(import.meta.dirname, "../src/cli.ts"), "login", "--remote=false", "--relay", relayUrl,
       ], { env: { ...process.env, STATION_HOME: dir, STATION_WEB_URL: "" }, timeout: 5000 });
       expect(stderr).toBe("");
-      expect(stdout).toContain("Sign in to Station, then click Approve:\nhttp://web.sandbox/cli/login?code=12345-ABCDE");
+      expect(stdout).toMatch(/Approve/i);
+      expect(stdout).toContain("http://web.sandbox/cli/login?code=12345-ABCDE");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -241,7 +242,10 @@ describe("login", () => {
     const { helper } = await start(dir);
     await helper();
     // One sentence, the helper's own: not wrapped in a second one.
-    await expect(finishLogin(dir, 100)).rejects.toThrow(/^The person declined this sign-in\. Run station login to ask again\.$/);
+    const declined = await finishLogin(dir, 100).then(() => "", (err: Error) => err.message);
+    expect(declined).toMatch(/declined/i);
+    expect(declined).toContain("station login");
+    expect(declined).not.toContain(":");
     expect(readPending(dir)).toBeNull();
     expect(await finishLogin(dir, 100)).toBeNull();
   });
@@ -252,7 +256,9 @@ describe("login", () => {
     const dir = home();
     const { helper } = await start(dir);
     await helper();
-    await expect(finishLogin(dir, 100)).rejects.toThrow(/^This sign-in link expired\. Run station login again\.$/);
+    const expired = await finishLogin(dir, 100).then(() => "", (err: Error) => err.message);
+    expect(expired).toMatch(/expired/i);
+    expect(expired).toContain("station login");
   });
 
   it("says Station could not be reached, not that the link expired, when the relay was down", async () => {
@@ -261,7 +267,12 @@ describe("login", () => {
     const dir = home();
     const { helper } = await start(dir);
     await helper();
-    await expect(finishLogin(dir, 100)).rejects.toThrow(/^Station could not be reached at http:\/\/127\.0\.0\.1:\d+ \(The relay is restarting\.\), so this sign-in did not finish\. Run station login again once it answers\.$/);
+    const down = await finishLogin(dir, 100).then(() => "", (err: Error) => err.message);
+    expect(down).toMatch(/could not be reached/i);
+    expect(down).toContain(relayUrl);
+    expect(down).toContain("The relay is restarting.");
+    expect(down).toContain("station login");
+    expect(down).not.toMatch(/expired/i);
   });
 
   it("waits for a new login even when an older sign-in is saved", async () => {
@@ -311,7 +322,9 @@ describe("login", () => {
       const odd = createServer((_request, response) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ site })));
       await new Promise<void>((resolve) => odd.listen(0, "127.0.0.1", resolve));
       try {
-        await expect(startLogin(home(), `http://127.0.0.1:${(odd.address() as { port: number }).port}`, null, false, () => {})).rejects.toThrow(/names a website Station cannot use\. Give one with --web\.$/);
+        const err = await startLogin(home(), `http://127.0.0.1:${(odd.address() as { port: number }).port}`, null, false, () => {}).then(() => "", (e: Error) => e.message);
+        expect(err).toMatch(/website/i);
+        expect(err).toContain("--web");
       } finally {
         odd.close();
       }

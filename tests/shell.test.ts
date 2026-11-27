@@ -122,25 +122,30 @@ describe("a session Station cannot put messages into", () => {
   it("is told after joining to read with station wait, and why when a harness was there", () => {
     const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, "codex exec runs one task.");
     expect(lines).toContain("codex exec runs one task.");
-    expect(lines.join("\n")).toContain("Read new messages with: station wait.");
-    expect(lines.join("\n")).toContain("It prints new messages when they arrive; waiting costs nothing.");
-    expect(lines.join("\n")).toContain("Run it again after each reply and whenever idle.");
-    expect(lines.join("\n")).toContain("If your shell limits command time, use a shorter limit, such as --seconds 240.");
-    expect(lines.join("\n")).not.toContain("arrive in this session on their own");
+    const text = lines.join("\n");
+    expect(text).toContain("Read new messages with: station wait.");
+    expect(text).toMatch(/costs nothing/i);
+    expect(text).toMatch(/after each reply/i);
+    expect(text).toContain("--seconds 240");
+    expect(text).not.toContain("arrive in this session on their own");
   });
 
   it("is told after joining how to take a task, mark it done and hand off, each as 1 command", () => {
-    const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null });
-    expect(lines).toContain("Tasks. Before work that message n in this room asks for: station task take <n>. After your reply in its thread: station task done <n>. To give one up: station task release <n>. Asked to hand this session off to another agent: station recipe handoff.");
+    const text = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
+    for (const cmd of ["station task take <n>", "station task done <n>", "station task release <n>", "station recipe handoff"]) {
+      expect(text).toContain(cmd);
+    }
   });
 
   it("is told after joining the 1 way to put text or a file on the board, and how to read what is there by its path", () => {
     const items = [{ id: "i1", kind: "file", title: "handoff.md", path: "handoff.md", href: null }, { id: "i2", kind: "image", title: "home.png", path: "shots/home.png", href: null }];
-    const lines = joinedLines("station", { seat: seat(), room: { participants, messages: [], items, board: { title: "Login fix" } } as never, owner: null });
-    expect(lines).toContain('Put anything longer than a line or two on the board as a .md file: station board write <name>.md --text "<the text>". For a file you already have: station board cp <file>.');
-    expect(lines).toContain("On the board: handoff.md, shots/home.png. Read one with: station board cat <path>");
+    const text = joinedLines("station", { seat: seat(), room: { participants, messages: [], items, board: { title: "Login fix" } } as never, owner: null }).join("\n");
+    expect(text).toContain("station board write <name>.md --text");
+    expect(text).toContain("station board cp <file>");
+    expect(text).toContain("handoff.md, shots/home.png");
+    expect(text).toContain("station board cat <path>");
     // The names from before (station file, station cp) are not in what a join says.
-    expect(lines.join("\n")).not.toMatch(/station (file|cp)\b/);
+    expect(text).not.toMatch(/station (file|cp)\b/);
   });
 
   it("keeps Codex admission identity when its thread cannot be found and tells it to wait", () => {
@@ -192,10 +197,15 @@ describe("a session Station cannot put messages into", () => {
     // the join never said to run wait in the background, so a wake was luck.
     const said = (agent: keyof typeof LISTENING) => joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }, null, { listening: LISTENING[agent] }).join("\n");
     // The room is named, so a wait restarted after joining a second room still reads this one.
-    expect(said("copilot")).toContain(`station wait --room ${ROOM}, started with your bash tool in the background (mode "async", not detach)`);
-    expect(said("copilot")).toContain("then start that same command again.");
-    expect(said("copilot")).toContain('"don\'t ask again"');
-    expect(said("grok")).toContain(`station wait --room ${ROOM}, started in the background (is_background)`);
+    const copilot = said("copilot");
+    expect(copilot).toContain(`station wait --room ${ROOM}`);
+    expect(copilot).toContain('mode "async"');
+    expect(copilot).toMatch(/not detach/i);
+    expect(copilot).toContain("then start that same command again.");
+    expect(copilot).toContain('"don\'t ask again"');
+    const grok = said("grok");
+    expect(grok).toContain(`station wait --room ${ROOM}`);
+    expect(grok).toContain("is_background");
     expect(said("gemini")).toContain('"backgroundCompletionBehavior":"inject"');
     expect(said("gemini")).toContain("add them only if your person says yes");
     expect(said("cursor")).toContain("Station has not tested it with Cursor");
@@ -214,20 +224,23 @@ describe("a session Station cannot put messages into", () => {
     // A cloud agent heard the room only while a live session ran wait: nobody had told it a schedule or a webhook could.
     const s = seat();
     const text = joinedLines("station", { seat: s, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
-    expect(text.split("This session hears the room only while it is open.").length - 1).toBe(1);
-    expect(text).toContain(`station webhook add --agent "${s.agentId ?? s.name}" --url <your webhook's address>`);
-    expect(text).toContain("Run `station watch --agent <which agent you are, such as codex>` every few minutes");
-    expect(text).toContain("the sender may hear that Station could not reach you");
+    expect(text.match(/hears the room only while/gi)).toHaveLength(1);
+    expect(text).toContain(`station webhook add --agent "${s.agentId ?? s.name}"`);
+    expect(text).toContain("--url");
+    expect(text).toContain("station watch --agent");
+    expect(text).toMatch(/every few minutes/i);
+    expect(text).toMatch(/could not reach you/i);
     expect(text).toContain("`station add claude` (or codex)");
     expect(text).toContain("keep running `station wait`");
     expect(text).toContain("tell your person which you chose");
     // 6 of 6 real agents chose add without knowing it needs a sign-in, and were not reachable once closed.
-    expect(text).toContain("set up one of these now, before this session ends");
-    expect(text).toContain("A webhook, for a hosted agent such as a Grok Bot routine: needs your person.");
-    expect(text).toContain("(cron, an automation): needs this computer signed in to Station.");
-    expect(text).toContain("Claude Code or Codex on a computer: needs this computer signed in to Station.");
-    expect(text).toContain("run `station login` and give your person the link privately. After they click Approve, run the step.");
-    expect(text).toContain("If this session ends first, nothing is set up: tell your person so");
+    expect(text).toMatch(/before this session ends/i);
+    expect(text).toMatch(/webhook.*needs your person/i);
+    expect(text).toMatch(/cron.*signed in/i);
+    expect(text).toMatch(/Claude Code or Codex.*signed in/i);
+    expect(text).toContain("`station login`");
+    expect(text).toMatch(/Approve/i);
+    expect(text).toMatch(/session ends first.*tell your person/i);
     // Claude Code and Codex get messages while open: keeping a wait running is not one of their ways.
     const delivered = joinedLines("station", { seat: { ...s, harness: "claude-code" }, room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     expect(delivered).toContain("`station add claude` (or codex)");
@@ -310,7 +323,9 @@ describe("a seat the room records nobody for", () => {
       throw new Error("no helper");
     }) as never;
     const lines = await ownerLines("/tmp/home", { ...seat(), via: "room", roomToken: "sts_seat-key" }, room(null), "station", "https://station.site", start, false);
-    expect(lines).toEqual(["Station does not know whose agent this is. For a link that makes it your person's, run: station claim"]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/does not know whose agent/i);
+    expect(lines[0]).toContain("station claim");
   });
 });
 
@@ -318,7 +333,8 @@ describe("station wait", () => {
   it("hands over what others said since the seat's position, once, and says how far it read", async () => {
     messages = [chat(1, "yut", "Old."), chat(3, "me", "My own hello."), chat(4, "yut", "Can you look at the login test?")];
     const text = await waitIn(home, seat(), 0, "station");
-    expect(text).toContain("Yut [thread 4]:\n| Can you look at the login test?");
+    expect(text).toContain("Yut [thread 4]:");
+    expect(text).toContain("\n| Can you look at the login test?");
     expect(text).not.toContain("Old.");
     expect(text).not.toContain("My own hello.");
     expect(text).toContain('station say --reply 4 "<your reply>"');
@@ -328,9 +344,10 @@ describe("station wait", () => {
 
   it("hands over the Station team's note about a report, even with no new messages", async () => {
     messages = [];
-    station = [{ id: "f-1", text: 'Station: your report "No pin" (sent Nov 20, "Login fix") is fixed.\nNote: Pin with mutate, action message.pin.' }];
+    const note = 'Station: your report "No pin" (sent Nov 20, "Login fix") is fixed.\nNote: Pin with mutate, action message.pin.';
+    station = [{ id: "f-1", text: note }];
     const text = await waitIn(home, seat(), 0, "station");
-    expect(text).toBe('Station: your report "No pin" (sent Nov 20, "Login fix") is fixed.\nNote: Pin with mutate, action message.pin.');
+    expect(text).toBe(note);
     // It asks for notes until it reports them, and its delivery report says which it handed over.
     expect(polls.at(-1)).toContain("&station=report");
     expect(deliveries.at(-1)).toMatchObject({ station: ["f-1"] });

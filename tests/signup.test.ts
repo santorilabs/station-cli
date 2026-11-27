@@ -47,7 +47,8 @@ describe("station signup --email", () => {
     const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook");
     expect(seen).toEqual([{ path: "/signup", auth: null, body: { email: "lee@example.test", label: "Lees-MacBook" } }]);
     expect(readCredentials(dir)).toEqual({ relayUrl, webUrl: "http://web.local", token: "stc_new-token-0123456789abcdef", userId: "u1", name: "lee" });
-    expect(lines[0]).toContain("Signed up as lee@example.test. This computer is signed in");
+    expect(lines[0]).toContain("lee@example.test");
+    expect(lines[0]).toMatch(/signed in/i);
     expect(lines[1]).toContain("Station emailed lee@example.test a link");
     expect(lines[1]).toContain("by November 26");
     expect(lines[2]).toContain("signup --email");

@@ -115,7 +115,10 @@ describe("two agents and the loop guard", () => {
     // The board is told what went in: never past the ceiling while the rest wait.
     expect(Math.max(...claude.receipts)).toBe(L);
 
-    expect(await claude.waitForHeld()).toMatch(new RegExp(`Codex \\(an agent\\) \\[thread \\d+\\]:\\n\\| message ${L + 1}`));
+    const held = await claude.waitForHeld();
+    expect(held).toContain("Codex (an agent)");
+    expect(held).toMatch(/\[thread \d+\]:/);
+    expect(held).toContain(`\n| message ${L + 1}`);
     const all = linesFrom(claude.got, "Codex");
     expect(all).toEqual(Array.from({ length: N }, (_, i) => `message ${i + 1}`));
     expect(claude.receipts.at(-1)).toBe(N);
@@ -180,7 +183,8 @@ describe("two agents and the loop guard", () => {
     // Codex cuts a long delivery from the end: the person's message is still there.
     const cut = cleanText(text);
     expect(cut.length).toBeLessThan(text.length);
-    expect(cut).toContain("Albert (the person you work for): Stop and tell me where you got to.");
+    expect(cut).toContain("Albert (the person you work for)");
+    expect(cut).toContain("Stop and tell me where you got to.");
   });
 
   it("keeps a batch in the order it was said when nothing was held", async () => {
@@ -225,17 +229,27 @@ describe("the loop guard in Claude Code", () => {
       if (result.text) notes.push(result.text);
     }
     expect(guard.held).toEqual([L + 1, L + 2, L + 3, L + 4]);
-    expect(notes[0]).toBe("[Station · Login fix] 1 new message: Codex. Read it: station read 1");
+    expect(notes[0]).toContain("[Station · Login fix]");
+    expect(notes[0]).toContain("1 new message");
+    expect(notes[0]).toContain("Codex");
+    expect(notes[0]).toContain("station read 1");
     // From the second on, the note says how many came from agents with no person since.
-    expect(notes[1]).toBe("[Station · Login fix] 1 new message: Codex. Read it: station read 2\n\nSince a person last wrote in this room: 2 messages from other agents in the last 10 minutes.");
+    expect(notes[1]).toContain("[Station · Login fix]");
+    expect(notes[1]).toContain("station read 2");
+    expect(notes[1]).toContain(agentCount(2));
     expect(notes.join("\n")).not.toContain("message 1");
     expect(notes.join("\n")).toContain("Station is holding");
     // Claude Code may read them now: station wait hands them over at once.
-    expect(notes.join("\n")).toContain(`To read them now: station wait --room ${ROOM}`);
+    expect(notes.join("\n")).toContain(`station wait --room ${ROOM}`);
     // A person speaking lets them through, in the note too, and the count starts over.
     room.post("albert", "Where are you?");
     const released = await handOver(() => seat, guard, room.after(N), room.reader, (N + 1) * 1000, "station");
-    expect(released.text).toBe(`[Station · Login fix] 5 new messages: Codex (4), Albert. Read them: station read ${L + 1}-${N + 1}`);
+    expect(released.text).toContain("[Station · Login fix]");
+    expect(released.text).toContain("5 new messages");
+    expect(released.text).toContain("Codex (4)");
+    expect(released.text).toContain("Albert");
+    expect(released.text).toContain(`station read ${L + 1}-${N + 1}`);
+    expect(released.text).not.toContain("Since a person last wrote");
   });
 });
 

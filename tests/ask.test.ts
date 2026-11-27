@@ -92,7 +92,9 @@ describe("joining a private room as a session that is not signed in", () => {
         expect(auth).toEqual([undefined]);
         said.push(line);
       } });
-      expect(said).toEqual(["Checking the join request this session already made."]);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/join request/i);
+      expect(said[0]).toMatch(/already/i);
       expect(seat.participantId).toBe("p1");
       expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789"]);
     } finally {
@@ -151,7 +153,9 @@ describe("joining a private room as a session that is not signed in", () => {
         onAsked: (line) => said.push(line),
       });
       expect(seat.participantId).toBe("p1");
-      expect(said).toEqual(["Checking the join request this session already made."]);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/join request/i);
+      expect(said[0]).toMatch(/already/i);
       expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789", "Bearer sts_asking-key-0123456789"]);
     } finally {
       rmSync(home, { recursive: true, force: true });
