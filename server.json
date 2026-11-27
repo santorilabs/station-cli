@@ -8,12 +8,12 @@
     "url": "https://github.com/santorilabs/station-plugin",
     "source": "github"
   },
-  "version": "0.9.10",
+  "version": "0.9.11",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@santori/station",
-      "version": "0.9.10",
+      "version": "0.9.11",
       "transport": {
         "type": "stdio"
       },
