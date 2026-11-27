@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, hasStationHooks, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksOn, hooksReady, installHooks, isStationHook, removeHooks, withStationHooks, withoutStationHooks } from "../src/hooks.js";
+import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, hasStationHooks, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksReady, installHooks, isStationHook, removeHooks, withStationHooks, withoutStationHooks } from "../src/hooks.js";
 
 const temp = () => mkdtempSync(join(tmpdir(), "stn-hooks-"));
 /** What login keeps once the person approved this computer, with or without hooks. */
@@ -70,10 +70,10 @@ describe("writing and taking out the hooks", () => {
     expect(change.changed).toBe(true);
     expect(readFileSync(change.backup!, "utf8")).toBe(JSON.stringify(theirs));
     expect(readFileSync(hookScript(home), "utf8")).toBe(readFileSync(HOOK_SOURCE, "utf8"));
-    expect(hooksOn(env)).toBe(true);
+    expect(hasStationHooks(JSON.parse(readFileSync(hooksFile(env), "utf8")))).toBe(true);
     expect(installHooks(home, env, HOOK_SOURCE, "/usr/bin/node").changed).toBe(false);
     expect(removeHooks(env).changed).toBe(true);
-    expect(hooksOn(env)).toBe(false);
+    expect(hasStationHooks(JSON.parse(readFileSync(hooksFile(env), "utf8")))).toBe(false);
     expect(JSON.parse(readFileSync(hooksFile(env), "utf8")).hooks.PostToolUse).toEqual(theirs.hooks.PostToolUse);
   });
 
@@ -110,7 +110,7 @@ describe("writing and taking out the hooks", () => {
     expect(hooksAllowed(home)).toBe(true);
     expect(hooksReady(home, { ...env, STATION_HOOKS: "off" })).toEqual({ change: null, failed: null });
     expect(hooksReady(home, env).change?.changed).toBe(true);
-    expect(hooksOn(env)).toBe(true);
+    expect(hasStationHooks(JSON.parse(readFileSync(hooksFile(env), "utf8")))).toBe(true);
   });
 
   it("say why, instead of throwing, when they cannot be written", () => {

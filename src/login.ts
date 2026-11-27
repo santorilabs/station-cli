@@ -58,7 +58,6 @@ export interface PendingLogin {
   webUrl: string;
   verifier: string;
   label: string;
-  signUp: boolean;
   startedAt: number;
   /** `station login --agent <name>`: the sign-in is that one agent's own
    * secret, not the person's token (the relay's connectByName). */
@@ -262,7 +261,6 @@ export async function startLogin(
     webUrl: site,
     verifier: newVerifier(),
     label: loginLabel(hostname(), remote),
-    signUp,
     startedAt: Date.now(),
     ...(asAgent ? { asAgent } : {}),
     ...(claims.length ? { claims } : {}),

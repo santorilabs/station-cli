@@ -483,8 +483,6 @@ export async function seatOrJoin(
 /** The longest the relay holds one read, in seconds. `station wait`
  * chains reads, so it can wait far longer than this. */
 export const WAIT_SECONDS = 25;
-/** The longest `room_wait` waits: MCP clients give up on a tool call after about a minute. */
-export const TOOL_WAIT_SECONDS = 50;
 
 /** What `station wait` hands a shell's agent: the room's new messages, in
  * the words a Claude Code or Codex session gets them, or null when nothing
@@ -727,28 +725,6 @@ export function saidLines(seat: Seat, said: Said): string[] {
 /** Give the room a name. The relay refuses when a person already named it. */
 export async function nameRoom(home: string, seat: Seat, title: string): Promise<{ title: string }> {
   return call<{ title: string }>(seat.relayUrl, `/${seat.roomId}`, authFor(seat, readCredentials(home)), { method: "PATCH", body: { title } });
-}
-
-/** Something to put on a board: text, which goes up as a .md file, or a link. */
-export type BoardItem = { kind: "markdown"; title: string; text: string } | { kind: "link"; title: string; href: string };
-
-/** The name a title gives a .md file. */
-export function markdownName(title: string): string {
-  return /\.(md|markdown)$/i.test(title) ? title : `${title}.md`;
-}
-
-export async function putItem(home: string, seat: Seat, item: BoardItem): Promise<{ id: string; kind: string; title: string; href: string | null }> {
-  const auth = authFor(seat, readCredentials(home));
-  const { items } =
-    item.kind === "link"
-      ? await call<{ items: { id: string; kind: string; title: string; href: string | null }[] }>(seat.relayUrl, `/${seat.roomId}/items`, auth, { body: { kind: "link", title: item.title, href: item.href } })
-      : await call<{ items: { id: string; kind: string; title: string; href: string | null }[] }>(seat.relayUrl, `/${seat.roomId}/files`, auth, {
-          method: "PUT",
-          raw: new TextEncoder().encode(item.text),
-          headers: { "Content-Type": "text/markdown; charset=utf-8", "X-File-Name": encodeURIComponent(markdownName(item.title)) },
-        });
-  const { id, kind, title, href } = items[0];
-  return { id, kind, title, href };
 }
 
 

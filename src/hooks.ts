@@ -156,14 +156,6 @@ export function removeHooks(env: NodeJS.ProcessEnv = process.env): HooksChange {
   return { path, changed, backup: null };
 }
 
-export function hooksOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  try {
-    return hasStationHooks(readConfig(hooksFile(env)));
-  } catch {
-    return false;
-  }
-}
-
 /** Station's hooks for Claude Code, written when the person allowed them
  * and nothing turned them off. `change` is null when they are not in place:
  * not allowed, or `failed` says why they could not be written. */
