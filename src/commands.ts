@@ -272,7 +272,11 @@ export async function inputsFrom(me: string, tool: Tool, argv: string[], io: Rea
       } catch {
         throw wrong(`Could not read ${given.slice(1)}.`);
       }
-    } else inputs[name] = scalar(given, prop);
+    } else {
+      const value = scalar(given, prop);
+      // A flag that also takes a list, given again, is a list of each (`--to A --to B`).
+      inputs[name] = allows(prop, "array") && name in inputs ? [...(Array.isArray(inputs[name]) ? (inputs[name] as unknown[]) : [inputs[name]]), value] : value;
+    }
   }
 
   if (positional.length > cli.args.length) throw wrong(`${cli.command} takes ${cli.args.length === 1 ? "one thing" : `${cli.args.length} things`} without a flag; ${JSON.stringify(positional[cli.args.length])} is one too many.`);

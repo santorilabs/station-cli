@@ -89,6 +89,12 @@ describe("commands Station defines", () => {
     await expect(inputs(MARK, ["a.md", "--set", "status"])).rejects.toThrow(/--set takes <name>=<value>/);
   });
 
+  it("takes a flag that is text or a list, given again, as a list of each", async () => {
+    const START = tool("task_start", { command: "task start", args: ["text"] }, { text: { type: "string" }, to: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] } });
+    expect(await inputs(START, ["Fix it", "--to", "Codex"])).toEqual({ text: "Fix it", to: "Codex" });
+    expect(await inputs(START, ["Fix it", "--to", "Codex", "--to", "Grok", "--to", "Jo"])).toEqual({ text: "Fix it", to: ["Codex", "Grok", "Jo"] });
+  });
+
   it("takes each item of a list of objects as JSON", async () => {
     const FIX = tool("shelf_fix", { command: "fix", args: ["path"] }, { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { old: { type: "string" }, new: { type: "string" } } } } });
     expect(await inputs(FIX, ["a.md", "--edits", '{"old": "x", "new": "y"}', "--edits", '{"old": "2", "new": "3"}'])).toEqual({ path: "a.md", edits: [{ old: "x", new: "y" }, { old: "2", new: "3" }] });

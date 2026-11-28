@@ -503,11 +503,10 @@ async function main(argv: string[]): Promise<number> {
       // `--to everyone` (or an empty --to) is everyone, said outright: in a
       // thread to someone it reaches the whole room, where a reply with no
       // --to stays among the thread's people.
-      // Each --to, and each name in a comma list, is someone it is for: a
-      // mention, an id, or a name as Station printed it. Older agents send
-      // these; the help teaches the mention in the text.
-      const named = all("to").flatMap((one) => one.split(",")).map((want) => want.trim()).filter(Boolean);
-      const to = !all("to").length ? undefined : named.some((want) => want.toLowerCase() === "everyone") ? [] : named;
+      // Each --to goes to the relay as written: the relay alone reads what
+      // it means (threads.ts toEntries), so it reaches the same seats as the
+      // same `to` over MCP or curl. The help teaches the mention in the text.
+      const to = all("to").length ? all("to") : undefined;
       // A reply goes to the room of the message it answers.
       const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
       const said = await sayIn(home, seat, text, { reply, to });
