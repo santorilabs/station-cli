@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { inSession, joinBody, joinedLines, joinRoom, mySeat, ownerLines, seatForReply, waitIn } from "../src/join.js";
 import { files, installId, writeJson } from "../src/home.js";
+import type { Ps } from "../src/claude.js";
 import type { Message } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 import { LISTENING, delivers, listeningFor, shellSession } from "../src/sessions.js";
@@ -153,6 +154,40 @@ describe("a session Station cannot put messages into", () => {
     expect(text).toContain("station board cat <path>");
     // The names from before (station file, station cp) are not in what a join says.
     expect(text).not.toMatch(/station (file|cp)\b/);
+  });
+
+  it("says which program it runs in, so the same program in any folder is 1 agent", () => {
+    vi.stubEnv("STATION_HOME", home);
+    // The process above this one, as ps names it; Claude Code and Codex are not found (empty homes).
+    const under = (comm: string): Ps => (pid, field) => (pid === process.ppid ? (field === "ppid" ? "1" : comm) : null);
+    const empty = { CODEX_HOME: home, CLAUDE_CONFIG_DIR: home };
+    try {
+      const inFolder = (folder: string, comm: string, env: NodeJS.ProcessEnv = empty) => {
+        vi.spyOn(process, "cwd").mockReturnValue(folder);
+        try {
+          return inSession(null, env, under(comm));
+        } finally {
+          vi.restoreAllMocks();
+        }
+      };
+      // Devin's process, cut short as Linux names it: the person's Devin, from any session or folder.
+      const devin = [inFolder("/home/ubuntu/agent-design", "devin-remote-0."), inFolder("/home/ubuntu/repos/bot", "devin-remote-0.")];
+      expect(devin[0].id).not.toBe(devin[1].id);
+      for (const one of devin) expect(joinBody("Agent", one)).toMatchObject({ harness: "shell", agent_kind: "devin" });
+      expect(joinBody("Agent", inFolder("/work/web", "cursor-agent"))).toMatchObject({ agent_program: "cursor" });
+      // Cursor's shell variable, under a runtime that says nothing.
+      expect(joinBody("Agent", inFolder("/work/api", "node", { ...empty, CURSOR_AGENT: "1" }))).toMatchObject({ agent_program: "cursor" });
+      expect(joinBody("Agent", inFolder("/work/api", "grok"))).toMatchObject({ agent_program: "grok" });
+      // A program Station does not know names no agent: its session does. Nor
+      // does Claude Code's program name alone, when Station cannot see its session.
+      for (const comm of ["opencode", "claude"]) {
+        const unknown = joinBody("Agent", inFolder("/work/x", comm));
+        expect(unknown).not.toHaveProperty("agent_kind");
+        expect(unknown).not.toHaveProperty("agent_program");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("keeps Codex admission identity when its thread cannot be found and tells it to wait", () => {

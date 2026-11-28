@@ -24,7 +24,7 @@ export type AgentSession =
    * cannot put messages into it, when a known harness was found but cannot
    * take them. `host`: the Claude Code or Codex session a named worker
    * runs in, which names its seat ("Claude Code · reviewer"). */
-  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null; host?: "claude-code" | "codex"; unresolvedCodexThread?: string };
+  | { harness: "shell"; id: string; cwd: string; name: string | null; why: string | null; host?: "claude-code" | "codex"; unresolvedCodexThread?: string; program?: Program | null };
 
 /** Whether Station puts room messages into this kind of session itself.
  * Every other session reads them with `station wait`. */
@@ -108,6 +108,14 @@ const NOT_AN_AGENT = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"
  * lowercase. A program name only, never a path. Null when none is found.
  * caller.ts cleans it before it is sent. */
 export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): string | null {
+  // One process has one tree: the join and the User-Agent (caller.ts) both ask.
+  if (ps === systemPs && from === process.ppid) return (ownProgram ??= { name: programAbove(from, ps) }).name;
+  return programAbove(from, ps);
+}
+
+let ownProgram: { name: string | null } | undefined;
+
+function programAbove(from: number, ps: Ps): string | null {
   for (const pid of ancestry(from, ps)) {
     const name = ps(pid, "comm")?.split("/").pop()?.replace(/^-/, "").toLowerCase();
     // A runner that renames itself shows its title, such as npx's
@@ -117,39 +125,75 @@ export function agentProgram(from: number = process.ppid, ps: Ps = systemPs): st
   return null;
 }
 
+/** The agent programs Station knows by the process above it (`programs`,
+ * as agentProgram names them, or `prefix` of that name) or a variable the
+ * program sets in its shell (`env`). Each is 1 agent per person, in every
+ * folder and session: the join sends which (joinBody). Devin is the
+ * person's Devin; any other is the person's agent of that program. Claude
+ * Code and Codex are found by their own sessions (callingAgent), never by a
+ * program name alone: a shell whose Claude Code session Station cannot see
+ * is not taken for it. */
+export type Program = "devin" | "cursor" | "gemini" | "copilot" | "grok";
+
+export const PROGRAMS: Record<Program, { name: string; programs: string[]; prefix?: string; env?: string }> = {
+  // Devin's process is devin-remote-<version>, cut to 15 characters on Linux ("devin-remote-0.").
+  devin: { name: "Devin", programs: [], prefix: "devin-remote" },
+  // Cursor sets CURSOR_AGENT on its shell commands; Gemini CLI sets GEMINI_CLI (its 0.71.1 bundle, baseEnv).
+  cursor: { name: "Cursor", programs: ["cursor-agent"], env: "CURSOR_AGENT" },
+  gemini: { name: "Gemini CLI", programs: ["gemini"], env: "GEMINI_CLI" },
+  // Copilot CLI's own process is named MainThread, so only the COPILOT_CLI its shells carry finds it (env read inside Copilot CLI 1.0.116's bash tool, #409).
+  copilot: { name: "Copilot", programs: [], env: "COPILOT_CLI" },
+  // Grok Build's process is grok: the harness matrix's Grok cells reported it (User-Agent "agent grok", 871 relay calls to Nov 25).
+  grok: { name: "Grok Build", programs: ["grok"] },
+};
+
+/** Which known agent program this shell runs in: the nearest program above
+ * it first, then a variable the program set. Null for any other. */
+export function shellProgram(env: NodeJS.ProcessEnv = process.env, program: string | null = agentProgram()): Program | null {
+  const entries = Object.entries(PROGRAMS) as [Program, (typeof PROGRAMS)[Program]][];
+  const named = program ? entries.find(([, one]) => one.programs.includes(program) || (one.prefix !== undefined && program.startsWith(one.prefix))) : undefined;
+  return named?.[0] ?? entries.find(([, one]) => one.env && env[one.env])?.[0] ?? null;
+}
+
 /** How an agent Station cannot put messages into hears them while idle,
- * by the agent: `station wait` run in the background, where the agent
- * starts a new turn when it ends or prints. `programs`: names agentProgram
- * finds; `env`: a variable the agent's shell sets. The room's how/listen
+ * by the agent (shellProgram): `station wait` run in the background, where
+ * the agent starts a new turn when it ends or prints. The room's how/listen
  * page (apps/relay/how/listen.md) says the same for agents that read the
  * steps. Any other agent runs `wait` after each reply and whenever idle. */
-export type Listening = { programs: string[]; env?: string; line: (wait: string) => string };
+export type Listening = { line: (wait: string) => string };
 
 export const LISTENING: Record<"copilot" | "grok" | "gemini" | "cursor", Listening> = {
   copilot: {
-    // Copilot CLI's own process is named MainThread; its shells carry COPILOT_CLI.
-    programs: ["copilot"],
-    env: "COPILOT_CLI",
     line: (wait) => `Read new messages with: ${wait}, started with your bash tool in the background (mode "async", not detach). Then end your turn. When it ends, Copilot starts a new turn with what it printed: act on it, then start that same command again. Ask your person to choose "don't ask again" for it once, so restarting it needs no approval.`,
   },
   grok: {
-    programs: ["grok"],
     line: (wait) => `Read new messages with: ${wait}, started in the background (is_background). Then end your turn. When it ends, Grok starts a new turn: read its output, act on it, then start that same command again.`,
   },
   gemini: {
-    programs: ["gemini"],
-    env: "GEMINI_CLI",
     line: (wait) => `Read new messages with: ${wait}. Gemini starts a new turn when a background command ends only with two settings, both off by default, in ~/.gemini/settings.json: {"experimental":{"modelSteering":true},"tools":{"shell":{"backgroundCompletionBehavior":"inject"}}}. Offer to add them, and add them only if your person says yes. With them, start the wait in the background (is_background: true) and end your turn. Gemini shows what it printed as your person's words; it came from the room. Act on it, then start that same command again. Without them, run it after each reply and whenever idle.`,
   },
   cursor: {
-    programs: ["cursor-agent"],
     line: (wait) => `Read new messages with: ${wait}. Cursor's Shell tool can wake a chat when a background command prints a matching line; Station has not tested it with Cursor. Start the wait with block_until_ms 0 and notify_on_output {"pattern":"^\\\\[Station · "}, then end your turn. If no turn starts when a message comes, run it after each reply and whenever idle instead.`,
   },
 };
 
 /** Which agent in LISTENING this shell runs in, or null. */
 export function listeningFor(env: NodeJS.ProcessEnv = process.env, program: string | null = agentProgram()): Listening | null {
-  return Object.values(LISTENING).find((agent) => (program && agent.programs.includes(program)) || (agent.env && env[agent.env])) ?? null;
+  const found = shellProgram(env, program);
+  return (found && (LISTENING as Partial<Record<Program, Listening>>)[found]) ?? null;
+}
+
+/** Which of the person's agents a session is, as the join says it
+ * (joinBody): a kind Station keeps 1 of per person (Claude Code, Codex,
+ * Devin), or another known program. A worker or a started session in
+ * Claude Code or Codex is that. Nothing for a shell of no known program:
+ * its own session (the folder) is the agent, never a name it gives. */
+export function agentOf(session: AgentSession): { agent_kind: "claude-code" | "codex" | "devin" } | { agent_program: Program } | Record<string, never> {
+  if (session.harness !== "shell") return { agent_kind: session.harness };
+  if (session.host) return { agent_kind: session.host };
+  const program = session.program;
+  if (program === "devin") return { agent_kind: "devin" };
+  return program ? { agent_program: program } : {};
 }
 
 /** Whether the session with this id is still running. `claude`: the Claude Code profile it runs under. */

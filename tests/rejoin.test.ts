@@ -258,6 +258,15 @@ describe("a session coming back after leaving", () => {
     expect(calls.at(-1)?.name).toBe("Agent · lone");
   });
 
+  it("names a seat after its agent alone when its folder is named after an id, never after the id", async () => {
+    const { url, calls } = await setup();
+    // A folder named after the room: the seat was "Agent · 39c8b149-…", the room's id.
+    const inRoomFolder = shellSession("install", {}, "/tmp/39c8b149-5d1e-4a43-9f6a-2f0c1e7a9b10");
+    await takeSeat(home, inRoomFolder, `${url}/${ROOM}`);
+    // It sends no name, so the relay calls the seat by its agent's own name.
+    expect(calls.at(-1)?.name).toBeUndefined();
+  });
+
   it("says which rooms a session has a seat in when asked for another", async () => {
     const { session, seat } = await setup(0, { seat: { left: false } });
     let message = "";

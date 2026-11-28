@@ -17,7 +17,7 @@ import { call, parseRoomUrl, RelayError, type Auth, type Message, type Participa
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { addClaim, elsewhere, startLogin } from "./login.js";
 import { hooksReady, type HooksChange } from "./hooks.js";
-import { HARNESS_NAMES, callingAgent, delivers, shellSession, startedSession, workerName, type AgentSession, type Listening } from "./sessions.js";
+import { HARNESS_NAMES, PROGRAMS, agentOf, agentProgram, callingAgent, delivers, shellProgram, shellSession, startedSession, workerName, type AgentSession, type Listening } from "./sessions.js";
 import { VERSION, agentCommand, newer } from "./self.js";
 import type { PageReader } from "./handover.js";
 import { Usage } from "./usage.js";
@@ -28,6 +28,12 @@ import { Usage } from "./usage.js";
  * wait`, and `why` says what kept a Claude Code or Codex session from
  * taking them, when one was there. */
 export function inSession(worker: string | null = workerName(process.env.STATION_SESSION), env: NodeJS.ProcessEnv = process.env, ps: Ps = systemPs): AgentSession {
+  const session = sessionIn(worker, env, ps);
+  // A shell of a known program (Cursor, Devin, Grok) is that program's agent, in any folder.
+  return session.harness === "shell" && !session.host ? { ...session, program: shellProgram(env, agentProgram(undefined, ps)) } : session;
+}
+
+function sessionIn(worker: string | null, env: NodeJS.ProcessEnv, ps: Ps): AgentSession {
   // Station started this agent to answer an ask: its session is the one the daemon named.
   const started = startedSession(env);
   if (started) return started;
@@ -161,12 +167,12 @@ export type Client = "station-cli" | "station-mcp";
 
 /** The join body for the session. client tells the relay a daemon holds
  * the seat, so it is not put on the curl path's listening window. */
-export function joinBody(name: string, session: AgentSession, client: Client = "station-cli"): Record<string, string> {
-  // The program the session runs in, which says whose agent it is: a
-  // worker or a started session in Codex is Codex, a shell's is its own.
-  const kind = session.harness === "shell" ? session.host : session.harness;
-  return { name, cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, ...(kind ? { agent_kind: kind } : {}), client: `${client}/${VERSION}` };
+export function joinBody(name: string | null, session: AgentSession, client: Client = "station-cli"): Record<string, string> {
+  // The program the session runs in, which says which of the person's agents it is (agentOf).
+  return { ...(name ? { name } : {}), cwd: session.cwd, git_branch: gitBranch(session.cwd), session_id: session.id, harness: session.harness, ...agentOf(session), client: `${client}/${VERSION}` };
 }
+
+const ID_LIKE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 /** What the CLI says when a private room has it ask to join. */
 export const ASKED_TO_JOIN =
@@ -304,8 +310,16 @@ export async function joinRoom(
   // A named worker in a Claude Code or Codex session is called after it, so the room shows which agent it is.
   const harness = session.harness === "shell" && session.host ? session.host : session.harness;
   // An agent's own sign-in knows which agent it is (STATION_AGENT_NAME).
-  const who = credentials?.agent && credentials.name ? credentials.name : HARNESS_NAMES[harness];
-  const name = (options.name ?? kept?.name ?? `${who} · ${session.name || basename(session.cwd)}`).slice(0, 80);
+  const who = credentials?.agent && credentials.name ? credentials.name : session.harness === "shell" && session.program ? PROGRAMS[session.program].name : HARNESS_NAMES[harness];
+  // The seat is called by the name given, else Station calls it by its agent's own name ("Claude Code").
+  // A named worker goes by its name in its agent ("Claude Code · reviewer"). An agent Station does not
+  // recognise is 1 agent per folder, so the folder is its name, unless the folder is named after an id
+  // (a room's, a task's), which says nothing about the agent.
+  const place = session.name || basename(session.cwd);
+  const unknown = session.harness === "shell" && !session.host && !session.program && !credentials?.agent;
+  // A name the seat kept is resent, unless it is only the folder name older CLIs added by default.
+  const keptName = kept?.name && kept.name !== `${who} · ${place}` ? kept.name : null;
+  const name = (options.name ?? keptName ?? (session.name ? `${who} · ${session.name}` : unknown && !ID_LIKE.test(place) ? `${who} · ${place}` : null))?.slice(0, 80) ?? null;
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
   const joinWith = async (bearer: string | null, resuming = false): Promise<JoinAnswer> => {
