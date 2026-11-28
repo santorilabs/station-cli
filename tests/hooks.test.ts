@@ -2,14 +2,15 @@
 // Code's settings once the person allowed it, and what the hook script
 // (hook/hook.mjs) does with the daemon's answers.
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, hasStationHooks, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksReady, installHooks, isStationHook, removeHooks, withStationHooks, withoutStationHooks } from "../src/hooks.js";
+import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, codexHooksFile, hasStationHooks, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksReady, installHooks, isStationHook, removeCodexHooks, removeHooks, withStationHooks, withoutStationHooks } from "../src/hooks.js";
+import { stopDeliveryMarker, stopDeliveryStatus } from "../src/codex.js";
 
 const temp = () => mkdtempSync(join(tmpdir(), "stn-hooks-"));
 /** What login keeps once the person approved this computer, with or without hooks. */
@@ -143,13 +144,73 @@ async function fakeDaemon(answer: (request: Record<string, unknown>) => Record<s
   return { path, asked, close: () => server.close() };
 }
 
-function runScript(socket: string, event: Record<string, unknown>, env: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
+describe("Codex hooks", () => {
+  it("installs with consent and merges and removes only Station's entries in the selected Codex home", () => {
+    const home = join(temp(), "Station home");
+    const profile = temp();
+    const env = { CODEX_HOME: profile };
+    const path = codexHooksFile(profile);
+    const config = { hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "/own/hook.mjs /own/other.sock" }] }], SessionEnd: [] } };
+    writeFileSync(path, JSON.stringify(config));
+    expect(hooksReady(home, env, profile)).toEqual({ change: null, failed: null });
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(config));
+    mkdirSync(home);
+    allowHooks(home, false);
+    expect(hooksReady(home, env, profile).change).toBeNull();
+    allowHooks(home);
+    expect(hooksReady(home, { ...env, STATION_HOOKS: "off" }, profile).change).toBeNull();
+    const result = hooksReady(home, env, profile);
+    expect(result.change).toMatchObject({ path, changed: true, backup: `${path}.before-station` });
+    const handler = { type: "command", command: expect.stringMatching(/hook\.mjs' .*daemon\.sock' codex$/), timeout: 5 };
+    const after = { hooks: {
+      ...config.hooks,
+      PostToolUse: [...config.hooks.PostToolUse, { hooks: [handler] }],
+      UserPromptSubmit: [{ hooks: [handler] }],
+      Stop: [{ hooks: [handler] }],
+    } };
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(after);
+    expect(hooksReady(home, env, profile).change?.changed).toBe(false);
+    expect(removeCodexHooks(home, profile).changed).toBe(true);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(config);
+  });
+
+  it("leaves an unreadable Codex hook configuration alone", () => {
+    const home = temp();
+    const profile = temp();
+    const path = codexHooksFile(profile);
+    allowHooks(home);
+    writeFileSync(path, '{"hooks":{"Stop":{}}}');
+    expect(hooksReady(home, {}, profile).failed).toContain("left it alone");
+    expect(removeCodexHooks(home, profile).changed).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe('{"hooks":{"Stop":{}}}');
+  });
+
+  it("keeps the positions of existing Codex hooks when rejoining or restoring a missing event", () => {
+    const home = temp();
+    const profile = temp();
+    const path = codexHooksFile(profile);
+    allowHooks(home);
+    hooksReady(home, {}, profile);
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    config.hooks.Stop.push({ hooks: [{ type: "command", command: "/own/later-hook" }] });
+    const edited = JSON.stringify(config);
+    writeFileSync(path, edited);
+    expect(hooksReady(home, {}, profile).change?.changed).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    delete config.hooks.PostToolUse;
+    writeFileSync(path, JSON.stringify(config));
+    expect(hooksReady(home, {}, profile).change?.changed).toBe(true);
+    expect(JSON.parse(readFileSync(path, "utf8")).hooks.Stop).toEqual(config.hooks.Stop);
+  });
+});
+
+function runScript(socket: string, event: Record<string, unknown>, env: Record<string, string> = {}, adapter?: "codex"): Promise<{ code: number | null; stdout: string; stderr: string; ms: number }> {
   const started = Date.now();
   // From a home of its own, as installed: its log goes next to it.
   const script = hookScript(temp());
   copyFileSync(HOOK_SOURCE, script);
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [script, socket], { env: { PATH: process.env.PATH ?? "", ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [script, socket, ...(adapter ? [adapter] : [])], { env: { PATH: process.env.PATH ?? "", ...env }, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -160,6 +221,32 @@ function runScript(socket: string, event: Record<string, unknown>, env: Record<s
 }
 
 describe("the hook script", () => {
+  it.each(["UserPromptSubmit", "PostToolUse", "Stop"] as const)("gives Codex the words at %s and only acknowledges step batches", async (event) => {
+    const daemon = await fakeDaemon((r) => r.op === "codexHook" ? { ok: true, text: "| Use the staging branch", token: "t1" } : { ok: true });
+    const run = await runScript(daemon.path, { hook_event_name: event, turn_id: "turn-1" }, {}, "codex");
+    await daemon.close();
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(run.stdout)).toEqual(event === "Stop"
+      ? { decision: "block", reason: "| Use the staging branch" }
+      : { hookSpecificOutput: { hookEventName: event, additionalContext: "| Use the staging branch" } });
+    expect(daemon.asked).toEqual([
+      { op: "codexHook", sessionId: "s1", event, turnId: "turn-1", stopHookActive: false, v: HOOK_PROTOCOL },
+      ...(event === "Stop" ? [] : [{ op: "hookRead", harness: "codex", sessionId: "s1", token: "t1", v: HOOK_PROTOCOL }]),
+    ]);
+  });
+
+  it("tells the daemon a continued turn ended but does not continue it again", async () => {
+    const daemon = await fakeDaemon(() => ({ ok: true, text: "unexpected", token: "t1" }));
+    const run = await runScript(daemon.path, { hook_event_name: "Stop", turn_id: "turn-1", stop_hook_active: true }, {}, "codex");
+    const off = await runScript(daemon.path, { hook_event_name: "Stop", turn_id: "turn-1" }, { STATION_HOOKS: "off" }, "codex");
+    await daemon.close();
+    expect(run).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    expect(off).toMatchObject({ code: 0, stdout: "", stderr: "" });
+    expect(daemon.asked).toEqual([
+      { op: "codexHook", sessionId: "s1", event: "Stop", turnId: "turn-1", stopHookActive: true, v: HOOK_PROTOCOL },
+    ]);
+  });
+
   it("gives the words between steps as added context, then says it wrote them", async () => {
     const daemon = await fakeDaemon((r) => (r.op === "hook" ? { ok: true, text: "| Use the staging branch", token: "t1" } : { ok: true }));
     const run = await runScript(daemon.path, { hook_event_name: "PostToolUse" }, { CLAUDE_CONFIG_DIR: "/profiles/work" });
@@ -236,5 +323,34 @@ describe("what station join says about the hooks", () => {
     const kept = hooksJoinLine({ path: "/home/me/.claude/settings.json", changed: false, backup: null });
     expect(kept).toBe("Messages from this room come into this Claude Code between the steps of a task, and wake it when idle. Your person allowed that when they signed this computer in to Station.");
     expect(hooksJoinLine({ path: "/s.json", changed: true, backup: "/s.json.before-station" })).toBe(`${kept} Station's hooks are in /s.json (your old file: /s.json.before-station).`);
+  });
+});
+
+describe("a Stop delivery in a real Codex rollout", () => {
+  // Recorded from Codex CLI 0.171.0-alpha.13.2 on 2026-11-27: a turn whose
+  // Stop hook Station answered with a held ask. Paths are replaced; every
+  // line is otherwise as Codex wrote it.
+  const RECORDED = readFileSync(new URL("./fixtures/codex-0.171-stop-rollout.jsonl", import.meta.url), "utf8");
+  const THREAD = "01a21f0b-c3f1-7ca3-9614-24344cf52e2c";
+  const TURN = "01a21f11-e3d7-79d3-81e3-e31bc6b5078e";
+  const DELIVERY = "f2219adb-51ae-47fe-8fe5-757e0667ee3b";
+  const rollout = (lines: string) => {
+    const home = temp();
+    const day = join(home, "sessions", "2026", "11", "27");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, `rollout-2026-11-27T14-06-34-${THREAD}.jsonl`), lines);
+    return home;
+  };
+
+  it("is accepted by its marker at the end of Codex's hook_prompt, and only for its own token", () => {
+    expect(RECORDED).toContain(`${stopDeliveryMarker(DELIVERY)}</hook_prompt>`);
+    const home = rollout(RECORDED);
+    expect(stopDeliveryStatus(home, THREAD, TURN, DELIVERY)).toBe("accepted");
+    expect(stopDeliveryStatus(home, THREAD, TURN, "00000000-0000-0000-0000-000000000000")).toBe("ended");
+  });
+
+  it("is running while the turn has started and Codex has not written the prompt yet", () => {
+    const home = rollout(RECORDED.split("\n")[0] + "\n");
+    expect(stopDeliveryStatus(home, THREAD, TURN, DELIVERY)).toBe("running");
   });
 });

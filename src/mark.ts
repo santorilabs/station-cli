@@ -315,3 +315,8 @@ export function askedText(room: string, seatName: string, asked: { name: string;
     : `Send your person ${links} in this session, in one line, never in the room. They answer on the card.`;
   return [`[Station · ${room}] ${who} to join. You are "${seatName}" here.`, "", ...lines, "", how].join("\n");
 }
+
+/** Station's lines about a message to an agent, written as its sender's
+ * (the relay's wake.ts askLine): an agent got it or took it, could not be
+ * reached, was handed it, ran out, or let it lapse. News for the sender. */
+export const ASK_NEWS = ["unreached", "reached", "handed", "out", "lapsed"];

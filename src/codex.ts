@@ -375,6 +375,47 @@ export function threadIdle(home: string, thread: string): boolean {
   }
 }
 
+export const stopDeliveryMarker = (token: string): string => `[Station delivery: ${token}]`;
+
+/** Codex 0.172 spills Stop reasons over 2,500 approximate tokens, at four UTF-8 bytes per token. */
+export const STOP_OUTPUT_BYTES = 10_000;
+
+/** Codex persists an accepted Stop reason as a user-role hook_prompt,
+ * before the turn's terminal event: `<hook_prompt hook_run_id="stop:…">`
+ * then the reason, ending in our marker (tests/fixtures holds a real
+ * Codex 0.171 turn). A veto never records that prompt. A spill preview
+ * adds a footer after our marker and does not count. */
+export function stopDeliveryStatus(home: string, thread: string, turnId: string, token: string): "accepted" | "ended" | "running" | "unknown" {
+  let status: "ended" | "running" | "unknown" = "unknown";
+  try {
+    const path = rolloutPath(home, thread);
+    if (!path) return status;
+    const marker = stopDeliveryMarker(token) + "</hook_prompt>";
+    for (const line of tailLines(path)) {
+      if (!line.includes(token) && !line.includes(turnId)) continue;
+      try {
+        const { type, payload } = JSON.parse(line) as {
+          type?: string;
+          payload?: { type?: string; turn_id?: string; role?: string; content?: { type?: string; text?: string }[] };
+        };
+        if (type === "response_item" && payload?.type === "message" && payload.role === "user" &&
+          Array.isArray(payload.content) && payload.content.some((item) => item?.type === "input_text" &&
+            typeof item.text === "string" && item.text.startsWith("<hook_prompt ") &&
+            item.text.endsWith(marker))) return "accepted";
+        if (type === "event_msg" && payload?.turn_id === turnId) {
+          if (payload.type === "task_started") status = "running";
+          if (payload.type === "task_complete" || payload.type === "turn_aborted") status = "ended";
+        }
+      } catch {
+        // The writer may still be adding the last line.
+      }
+    }
+  } catch {
+    // The rollout may be moving or not yet visible.
+  }
+  return status;
+}
+
 /** Codex takes text, tabs and newlines; any other control character could
  * edit or submit what it is part of. */
 export const MAX_TEXT_BYTES = 14_336;

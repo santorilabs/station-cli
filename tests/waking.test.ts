@@ -461,6 +461,28 @@ describe("the agent's last chat", () => {
     expect(outcomes()).toEqual([["queued", null], ["started", null]]);
   });
 
+  it.each([false, true])("releases a closed window's ask before fallback, with an existing receipt: %s", async (taken) => {
+    const chat = seat({ harness: "codex", sessionId: "thread-desktop", cwd: work });
+    let open = true;
+    const releaseAsk = vi.fn(async () => taken);
+    const start = vi.fn<typeof startAgent>(async (_plan, _wake, _relay, _server, options) => {
+      expect(releaseAsk).toHaveBeenCalledOnce();
+      options?.onStart?.();
+      return { code: 0, why: "", limit: null, resume: "thread-desktop" };
+    });
+    const { made } = waking([chat], {
+      start,
+      isOpen: () => open,
+      wait: async () => { open = false; },
+      deliver: async () => ({ kind: "retry", reason: "mid-turn" }),
+      releaseAsk,
+    });
+    await made.handle(credentials, wake());
+    expect(releaseAsk).toHaveBeenCalledWith(chat, expect.stringMatching(/^station-ask-/));
+    expect(start).toHaveBeenCalledTimes(taken ? 0 : 1);
+    expect(outcomes()).toEqual([["queued", null], ["started", null]]);
+  });
+
   it("retries a lost receipt without putting the ask into Codex twice", async () => {
     const fetchAnswer = globalThis.fetch;
     const posts = vi.fn<typeof fetch>()

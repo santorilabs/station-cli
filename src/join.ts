@@ -13,7 +13,7 @@ import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
 import { heldLine, lineOf, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
-import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
+import { call, parseRoomUrl, RelayError, type Auth, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { addClaim, elsewhere, startLogin } from "./login.js";
 import { hooksReady, type HooksChange } from "./hooks.js";
@@ -175,6 +175,8 @@ const STILL_ASKING = "Nobody has let this session in yet. Ask someone in the roo
 const CHECKING_REQUEST = "Checking the join request this session already made.";
 /** Ten minutes. */
 const ASK_FOR_MS = 600_000;
+/** How long a read waits before it tells the room a second time what it showed. */
+const RECEIPT_RETRY_MS = 1_000;
 
 type JoinAnswer = Joined["room"] & { participant: Participant; key?: string | null; status?: string; message?: string };
 
@@ -230,12 +232,10 @@ export async function takeSeat(home: string, session: AgentSession, url: string,
     throw new Usage("Inside Codex's sandbox, Station cannot start what puts room messages into this thread. Run the same command again with full access.");
   }
   const joined = await joinRoom(home, session, url, options);
-  // Claude Code gets Station's hooks however it took its seat (station join,
-  // the MCP's wait, a rejoin). When they cannot be written, it gets messages
-  // as when its person did not allow them, and the join says why.
+  // Hooks are installed however the session took its seat.
   const claudeCode = session.harness === "claude-code" || (session.harness === "shell" && session.host === "claude-code");
-  const ready = claudeCode ? hooksReady(home) : { change: null, failed: null };
-  const hooks: Joined["hooks"] = ready.failed ? { failed: `${ready.failed} ${session.harness === "claude-code" ? "Room messages still come in after each turn." : "Read room messages with wait."}` } : ready.change;
+  const ready = claudeCode || session.harness === "codex" ? hooksReady(home, process.env, joined.seat.codexHome) : { change: null, failed: null };
+  const hooks: Joined["hooks"] = ready.failed ? { failed: `${ready.failed} ${session.harness === "shell" ? "Read room messages with wait." : "Room messages still come in after each turn."}` } : ready.change;
   if (ownSeat) {
     keepAgentSeat(files(home).seats, joined.seat);
     clearJoinRequest(home, joined.seat);
@@ -561,7 +561,7 @@ export async function waitIn(
   if (seat.own) keepAgentSeat(files(home).seats, { ...seat, after });
   if (text) {
     // The board shows these as read under the newest message, as it does for a delivery.
-    await call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body: { through: after, state: "delivered", waiting: null, ...(exactReceipt ? { messages } : {}), ...(notes.length ? { station: notes.map((note) => note.id) } : {}) } }).catch(() => {});
+    await sendReceipt(seat, auth, { through: after, state: "delivered", waiting: null, ...(exactReceipt ? { messages } : {}), ...(notes.length ? { station: notes.map((note) => note.id) } : {}) });
   }
   return text;
 }
@@ -572,7 +572,7 @@ export async function waitIn(
 export async function readIn(home: string, seat: Seat, after: number, me: string): Promise<string> {
   const auth = authFor(seat, readCredentials(home));
   const [answer, room] = await Promise.all([
-    call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, auth),
+    call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1&receipt=1`, auth),
     call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
   ]);
   const hearer = hearerFor(seat, room.participants, me);
@@ -582,6 +582,7 @@ export async function readIn(home: string, seat: Seat, after: number, me: string
   const note = noteFor(hearer, authors);
   const first = firstOfEach(authors);
   const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants) + taskHint(m), first[i])) : ["(none)"]), ""];
+  await readReceipt(home, seat, chat.map((m) => m.id));
   lines.push(answer.messages.length === 100 ? `There are more. Read on with: ${me} read --after ${answer.next_after}` : "That is everything up to now.");
   // Who holds what now, whatever page of messages this is.
   if (room.open_tasks?.length) lines.push("", "Open tasks:", ...room.open_tasks.map((task) => heldLine(hearer, room.participants, task)));
@@ -674,11 +675,38 @@ export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[
 export async function readRunsIn(home: string, seat: Seat, runs: Run[], me: string): Promise<string> {
   const auth = authFor(seat, readCredentials(home));
   const [read, room] = await Promise.all([
-    messagesIn(runs, (after) => call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1`, auth)),
+    messagesIn(runs, (after) => call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1&receipt=1`, auth)),
     call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
   ]);
   const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId);
-  return numberedText(seat, runs, read, room.participants, me, otherRooms);
+  const text = numberedText(seat, runs, read, room.participants, me, otherRooms);
+  await readReceipt(home, seat, read.messages.map((m) => m.id));
+  return text;
+}
+
+/** The messages a read showed reached the agent: only those, not the rest
+ * of the page, and the seat's place does not move (through 0). */
+async function readReceipt(home: string, seat: Seat, messages: number[]): Promise<void> {
+  if (!messages.length) return;
+  await sendReceipt(seat, authFor(seat, readCredentials(home)), { through: 0, state: "delivered", messages });
+}
+
+/** Tells the room what reached the agent. A lost receipt leaves the
+ * messages "sent", and their senders later hear the agent could not be
+ * reached, so it is tried twice and a second failure is said on stderr. */
+async function sendReceipt(seat: Seat, auth: Auth, body: { through: number; messages?: number[] } & Record<string, unknown>): Promise<void> {
+  const post = () => call(seat.relayUrl, `/${seat.roomId}/delivery`, auth, { body });
+  try {
+    await post();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, RECEIPT_RETRY_MS));
+    try {
+      await post();
+    } catch (error) {
+      const which = body.messages?.length ? `messages ${body.messages.join(", ")}` : `messages up to ${body.through}`;
+      console.error(`Station could not record that you read ${which}: ${error instanceof Error ? error.message : String(error)} Their senders may be told you could not be reached, so answer them in the room.`);
+    }
+  }
 }
 
 /** The session's seat for a reply: in the room of the message it answers,

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Station's Claude Code hook. `station join` copies this file to
+// Station's Claude Code and Codex hook. `station join` copies this file to
 // ~/.station/hook.mjs once the person allowed hooks on this computer, and
 // Claude Code runs it by Node's absolute path, with the hook's event as
-// JSON on stdin and the daemon's socket as its one argument.
+// JSON on stdin and the daemon's socket as an argument.
 //
 // It holds no state. It asks the daemon, which owns the seats, their
 // cursors and the receipts, and carries back what the daemon gives it:
@@ -12,6 +12,7 @@
 // - Stop (run with asyncRewake, in the background): waits on the daemon
 //   until something comes for the session, then exits 2 with it on stderr,
 //   which wakes the idle session;
+// - Codex Stop: a short synchronous check for messages before the turn ends;
 // - SessionEnd: tells the daemon the session ended.
 //
 // It never stops Claude Code: any failure exits 0 and goes to hook.log
@@ -27,6 +28,7 @@ import { fileURLToPath } from "node:url";
 const PROTOCOL = 1;
 const HOME = dirname(fileURLToPath(import.meta.url));
 const SOCKET = process.argv[2] || join(HOME, "daemon.sock");
+const CODEX = process.argv[3] === "codex";
 /** How long one ask between steps may take: past it the step goes on without the messages. */
 const STEP_MS = 1500;
 /** One wait on the daemon. The daemon answers before this with "keep waiting". */
@@ -48,7 +50,7 @@ function ask(request, timeoutMs) {
       reject(new Error("the daemon did not answer in time"));
     }, timeoutMs);
     // Claude Code's profile, where the daemon finds whether this session still runs.
-    socket.on("connect", () => socket.write(`${JSON.stringify({ ...request, v: PROTOCOL, configDir: process.env.CLAUDE_CONFIG_DIR ? absolute(process.env.CLAUDE_CONFIG_DIR) : "" })}\n`));
+    socket.on("connect", () => socket.write(`${JSON.stringify({ ...request, v: PROTOCOL, ...(CODEX ? {} : { configDir: process.env.CLAUDE_CONFIG_DIR ? absolute(process.env.CLAUDE_CONFIG_DIR) : "" }) })}\n`));
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       const end = buffer.indexOf("\n");
@@ -86,6 +88,24 @@ async function main() {
   const name = event.hook_event_name;
   const sessionId = typeof event.session_id === "string" ? event.session_id : "";
   if (!sessionId) return 0;
+
+  if (CODEX) {
+    if (!["UserPromptSubmit", "PostToolUse", "Stop"].includes(name) || typeof event.turn_id !== "string" || !event.turn_id) return 0;
+    const stopHookActive = name === "Stop" && event.stop_hook_active === true;
+    const answer = await ask({ op: "codexHook", sessionId: sessionId.toLowerCase(), event: name, turnId: event.turn_id, stopHookActive }, STEP_MS);
+    if (!answer.ok) {
+      log(`${name}: ${answer.error}`);
+      return 0;
+    }
+    if (stopHookActive || !answer.text || !answer.token) return 0;
+    const output = name === "Stop"
+      ? { decision: "block", reason: answer.text }
+      : { hookSpecificOutput: { hookEventName: name, additionalContext: answer.text } };
+    await write(process.stdout, `${JSON.stringify(output)}\n`);
+    if (name === "Stop") return 0;
+    await ask({ op: "hookRead", harness: "codex", sessionId: sessionId.toLowerCase(), token: answer.token }, STEP_MS).catch((error) => log(`${name} receipt: ${error.message}`));
+    return 0;
+  }
 
   if (name === "UserPromptSubmit" || name === "PostToolUse" || name === "PostToolBatch") {
     const answer = await ask({ op: "hook", sessionId, event: name }, STEP_MS);

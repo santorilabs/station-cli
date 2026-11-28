@@ -10,13 +10,14 @@
 // The person allows them once per computer, on the page where they approve
 // its sign-in (login keeps that as `allowHooks` in credentials.json), and
 // `station join` in a Claude Code session then writes them. `station logout`
-// takes them out, and the daemon stops serving them once the sign-in is gone. Codex is unchanged: its
-// messages go the way codex.ts has them.
+// takes them out, and the daemon stops serving them once the sign-in is gone.
+// Codex uses a synchronous Stop and keeps its queue or router for idle turns.
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { claudeHome } from "./claude.js";
+import { codexHome } from "./codex.js";
 import { files, readJson, type Credentials } from "./home.js";
 import { Usage } from "./usage.js";
 
@@ -29,6 +30,12 @@ export const HOOK_EVENTS = [
   { event: "PostToolUse", timeout: 5 },
   { event: "Stop", timeout: 86_400, asyncRewake: true },
   { event: "SessionEnd", timeout: 5 },
+] as const;
+
+const CODEX_EVENTS = [
+  { event: "UserPromptSubmit", timeout: 5 },
+  { event: "PostToolUse", timeout: 5 },
+  { event: "Stop", timeout: 5 },
 ] as const;
 
 /** The script this package ships, copied into Station's home on install. */
@@ -46,6 +53,7 @@ export const hooksOffHere = (env: NodeJS.ProcessEnv = process.env) => (env.STATI
 
 /** Where Claude Code reads a person's own hooks from. */
 export const hooksFile = (env: NodeJS.ProcessEnv = process.env) => join(claudeHome(env), "settings.json");
+export const codexHooksFile = (home: string = codexHome()) => join(home, "hooks.json");
 
 const quote = (part: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`);
 
@@ -61,9 +69,10 @@ type Group = { matcher?: string; hooks?: Handler[] } & Record<string, unknown>;
 type HooksConfig = { hooks?: Record<string, Group[]> } & Record<string, unknown>;
 
 /** The config without Station's entries. Everything else stays as it was. */
-export function withoutStationHooks(config: HooksConfig): HooksConfig {
+export function withoutStationHooks(config: HooksConfig, owns = isStationHook): HooksConfig {
   if (!config.hooks || typeof config.hooks !== "object") return config;
   const events: Record<string, Group[]> = {};
+  let removed = false;
   for (const [event, groups] of Object.entries(config.hooks)) {
     if (!Array.isArray(groups)) {
       events[event] = groups;
@@ -71,21 +80,23 @@ export function withoutStationHooks(config: HooksConfig): HooksConfig {
     }
     const kept = groups.flatMap((group) => {
       if (!Array.isArray(group?.hooks)) return [group];
-      const handlers = group.hooks.filter((handler) => !isStationHook(handler?.command));
+      const handlers = group.hooks.filter((handler) => !owns(handler?.command));
       if (handlers.length === group.hooks.length) return [group];
+      removed = true;
       return handlers.length ? [{ ...group, hooks: handlers }] : [];
     });
-    if (kept.length) events[event] = kept;
+    if (kept.length || !groups.length) events[event] = kept;
   }
+  if (!removed) return config;
   const { hooks: _, ...rest } = config;
   return Object.keys(events).length ? { ...rest, hooks: events } : rest;
 }
 
 /** The config with Station's entries, once each. */
-export function withStationHooks(config: HooksConfig, command: string): HooksConfig {
-  const clean = withoutStationHooks(config);
+export function withStationHooks(config: HooksConfig, command: string, definitions: ReadonlyArray<{ event: string; timeout: number }> = HOOK_EVENTS, owns = isStationHook): HooksConfig {
+  const clean = withoutStationHooks(config, owns);
   const events: Record<string, Group[]> = { ...(clean.hooks ?? {}) };
-  for (const { event, ...rest } of HOOK_EVENTS) events[event] = [...(events[event] ?? []), { hooks: [{ type: "command", command, ...rest }] }];
+  for (const { event, ...rest } of definitions) events[event] = [...(events[event] ?? []), { hooks: [{ type: "command", command, ...rest }] }];
   return { ...clean, hooks: events };
 }
 
@@ -126,12 +137,42 @@ export interface HooksChange {
 
 /** Copies the script into Station's home and writes Station's entries into Claude Code's settings, backing the file up first. */
 export function installHooks(home: string, env: NodeJS.ProcessEnv = process.env, source = HOOK_SOURCE, node = process.execPath): HooksChange {
+  const path = hooksFile(env);
+  return install(home, path, source, (before) => withStationHooks(before, hookCommand(home, node)));
+}
+
+const codexHookArgs = (home: string) => [hookScript(home), files(home).socket, "codex"].map(quote).join(" ");
+const ownsCodexHook = (home: string) => (command: unknown) => typeof command === "string" && command.trim().endsWith(` ${codexHookArgs(home)}`);
+
+export function installCodexHooks(home: string, profile: string, source = HOOK_SOURCE, node = process.execPath): HooksChange {
+  const path = codexHooksFile(profile);
+  const command = `${quote(node)} ${codexHookArgs(home)}`;
+  const owns = ownsCodexHook(home);
+  return install(home, path, source, (before) => {
+    if (before.hooks !== undefined && (!before.hooks || typeof before.hooks !== "object" || Array.isArray(before.hooks) ||
+        CODEX_EVENTS.some(({ event }) => event in before.hooks! && !Array.isArray(before.hooks![event])))) {
+      throw new Usage(`${path} does not contain a Codex hook configuration Station can update, so Station left it alone.`);
+    }
+    const hooks = { ...before.hooks };
+    for (const definition of CODEX_EVENTS) {
+      const { event, timeout } = definition;
+      const groups = hooks[event] ?? [];
+      const owned = groups.flatMap((group) => Array.isArray(group?.hooks) ? group.hooks.filter((handler) => owns(handler?.command)).map((handler) => ({ group, handler })) : []);
+      const existing = owned.length === 1 ? owned[0] : undefined;
+      if (existing && !existing.group.matcher && existing.handler.command === command && existing.handler.type === "command" &&
+          existing.handler.timeout === timeout && (existing.handler.async === undefined || existing.handler.async === false)) continue;
+      hooks[event] = withStationHooks({ hooks: { [event]: groups } }, command, [definition], owns).hooks![event];
+    }
+    return { ...before, hooks };
+  });
+}
+
+function install(home: string, path: string, source: string, update: (before: HooksConfig) => HooksConfig): HooksChange {
+  const before = readConfig(path);
+  const after = update(before);
   mkdirSync(home, { recursive: true });
   // The script is copied only when it changed (a new Station), so a call with nothing to do writes nothing.
   if (!existsSync(hookScript(home)) || !readFileSync(source).equals(readFileSync(hookScript(home)))) copyFileSync(source, hookScript(home));
-  const path = hooksFile(env);
-  const before = readConfig(path);
-  const after = withStationHooks(before, hookCommand(home, node));
   if (JSON.stringify(before) === JSON.stringify(after)) return { path, changed: false, backup: null };
   mkdirSync(dirname(path), { recursive: true });
   const backup = existsSync(path) ? `${path}.before-station` : null;
@@ -142,7 +183,14 @@ export function installHooks(home: string, env: NodeJS.ProcessEnv = process.env,
 
 /** Takes Station's entries out of Claude Code's settings. */
 export function removeHooks(env: NodeJS.ProcessEnv = process.env): HooksChange {
-  const path = hooksFile(env);
+  return removeFrom(hooksFile(env), isStationHook);
+}
+
+export function removeCodexHooks(home: string, profile: string): HooksChange {
+  return removeFrom(codexHooksFile(profile), ownsCodexHook(home));
+}
+
+function removeFrom(path: string, owns: (command: unknown) => boolean): HooksChange {
   if (!existsSync(path)) return { path, changed: false, backup: null };
   let before: HooksConfig;
   try {
@@ -150,8 +198,8 @@ export function removeHooks(env: NodeJS.ProcessEnv = process.env): HooksChange {
   } catch {
     return { path, changed: false, backup: null };
   }
-  const after = withoutStationHooks(before);
-  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  const after = withoutStationHooks(before, owns);
+  const changed = after !== before;
   if (changed) writeSettings(path, after);
   return { path, changed, backup: null };
 }
@@ -159,14 +207,17 @@ export function removeHooks(env: NodeJS.ProcessEnv = process.env): HooksChange {
 /** Station's hooks for Claude Code, written when the person allowed them
  * and nothing turned them off. `change` is null when they are not in place:
  * not allowed, or `failed` says why they could not be written. */
-export function hooksReady(home: string, env: NodeJS.ProcessEnv = process.env): { change: HooksChange | null; failed: string | null } {
+export function hooksReady(home: string, env: NodeJS.ProcessEnv = process.env, codexProfile?: string): { change: HooksChange | null; failed: string | null } {
   if (!hooksAllowed(home) || hooksOffHere(env)) return { change: null, failed: null };
   try {
-    return { change: installHooks(home, env), failed: null };
+    return { change: codexProfile ? installCodexHooks(home, codexProfile) : installHooks(home, env), failed: null };
   } catch (error) {
-    return { change: null, failed: error instanceof Usage ? error.message : `Station could not write its hooks to ${hooksFile(env)}: ${error instanceof Error ? error.message : String(error)}.` };
+    return { change: null, failed: error instanceof Usage ? error.message : `Station could not write its hooks to ${codexProfile ? codexHooksFile(codexProfile) : hooksFile(env)}: ${error instanceof Error ? error.message : String(error)}.` };
   }
 }
+
+export const codexHooksJoinLine = (hooks: HooksChange): string =>
+  `Review and trust Station's hooks in Codex with /hooks to get room messages during a turn.${hooks.changed ? ` Station wrote them to ${hooks.path}.` : ""}`;
 
 /** What `station join` says about Station's hooks in a Claude Code
  * session, on every join: how messages come in, and that its person chose

@@ -43,6 +43,7 @@ import { ask } from "./daemon.js";
 import { guestFor, readGuest } from "./guest.js";
 import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { ensureDaemon, inSession, takeSeat } from "./join.js";
+import { codexHooksJoinLine } from "./hooks.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
 import { authFor, keepAgentSeat, loadSeats, seatDelivers, seatFor, type Seat } from "./seats.js";
@@ -130,7 +131,8 @@ export const thisComputer: Computer = {
   session: (worker, thread) => inSession(worker, thread ? { ...process.env, CODEX_THREAD_ID: thread } : process.env),
   takeSeat: async (home, session, url, name) => {
     const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined });
-    return hooks && "failed" in hooks ? { ...seat, note: hooks.failed } : seat;
+    if (hooks && "failed" in hooks) return { ...seat, note: hooks.failed };
+    return hooks && seat.harness === "codex" ? { ...seat, note: codexHooksJoinLine(hooks) } : seat;
   },
   read: async (home, seat, after) => {
     // A seat of an agent's own sign-in keeps its own place.

@@ -44,6 +44,7 @@ import { call, seatOver, type LiveTicket, type Message, type Participant, type R
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
 import { claudeHome, type Outcome } from "./claude.js";
+import { codexHome, rolloutPath, STOP_OUTPUT_BYTES, stopDeliveryMarker, stopDeliveryStatus, threadIdle } from "./codex.js";
 import { clearJoinRequest, daemonEnv, joinRoom } from "./join.js";
 import { createWaking } from "./waking.js";
 
@@ -85,8 +86,9 @@ export type Request =
    * wake it with. `again`: it asks once more after "keep waiting", so it
    * says nothing about the turn (a new one may have started since). */
   | { op: "hookWait"; v?: number; sessionId: string; again?: boolean; configDir?: string }
+  | { op: "codexHook"; v?: number; sessionId: string; event: "UserPromptSubmit" | "PostToolUse" | "Stop"; turnId: string; stopHookActive: boolean }
   /** The hook wrote out what it was given under this token. */
-  | { op: "hookRead"; v?: number; sessionId: string; token: string; configDir?: string }
+  | { op: "hookRead"; v?: number; sessionId: string; token: string; configDir?: string; harness?: "codex" }
   | { op: "stop" };
 export type Response = { ok: true; seats?: Seat[]; version?: string; text?: string | null; ids?: number[]; token?: string; wait?: boolean } | { ok: false; error: string };
 
@@ -129,8 +131,10 @@ export async function runDaemon(home: string): Promise<void> {
   const waitingSent = new Map<string, string | null>();
   /** Seats whose held messages `station wait` is writing out, and until when. */
   const lent = new Map<string, number>();
-  /** Sessions in a turn, by their hook's word, and until when that word holds. */
-  const busy = new Map<string, number>();
+  /** Sessions in a turn, by their hook's word, until when that word holds,
+   * and for Codex the turn's id. */
+  const busy = new Map<string, { until: number; turnId?: string }>();
+  const codexStops = new Map<string, { token: string; turnId: string; profile: string; keys: string[]; until: number; settled: Promise<void>; settle: () => void; timer?: NodeJS.Timeout }>();
   /** The Claude Code profile each session's hook runs under, by its own
    * CLAUDE_CONFIG_DIR: the session's registry entry is there, not always
    * in the daemon's. */
@@ -176,11 +180,11 @@ export async function runDaemon(home: string): Promise<void> {
   const save = () => writeJson(paths.seats, seats);
   const find = (key: string) => seats.find((seat) => keyOf(seat) === key && !seat.left) ?? null;
 
-  const participantsFor = async (seat: Seat, authors: string[]): Promise<Participant[]> => {
+  const participantsFor = async (seat: Seat, authors: string[], signal?: AbortSignal): Promise<Participant[]> => {
     const key = keyOf(seat);
     const known = people.get(key) ?? [];
     if (authors.every((id) => known.some((p) => p.id === id))) return known;
-    const room = await seatCall<RoomState>(seat, "");
+    const room = await seatCall<RoomState>(seat, "", { signal });
     people.set(key, room.participants);
     // Someone new spoke: maybe the person this seat works for, come in late.
     const learned = withOwner(seat, room.owner);
@@ -195,10 +199,31 @@ export async function runDaemon(home: string): Promise<void> {
   /** Reads a seat's room for the hand-over: its people, and held messages
    * again by id. As that seat, even when it left meanwhile: its caller then
    * hands nothing over. */
-  const roomOf = (seat: Seat): RoomReader => ({
-    participants: (authors) => participantsFor(seat, authors),
-    messages: (ids) => messagesById(ids, (after) => seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${after}&all=1`)),
+  const roomOf = (seat: Seat, signal?: AbortSignal): RoomReader => ({
+    participants: (authors) => participantsFor(seat, authors, signal),
+    messages: (ids) => messagesById(ids, (after) => seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${after}&all=1&receipt=1`, { signal })),
   });
+
+  /** Whether the session is in a turn, by its hook's word. A Codex turn
+   * that was interrupted runs no Stop hook, so its thread going idle ends it. */
+  function inTurn(seat: Pick<Seat, "harness" | "sessionId" | "codexHome">): boolean {
+    const turn = busy.get(seat.sessionId);
+    if (!turn || turn.until <= Date.now()) return false;
+    if (seat.harness !== "codex" || !threadIdle(seat.codexHome ?? codexHome(), seat.sessionId)) return true;
+    busy.delete(seat.sessionId);
+    return false;
+  }
+
+  /** Whether the session's hook takes its messages now, the one place the
+   * daemon picks the path: it is in a turn by its hook's word, or (Claude
+   * Code) its Stop hook waits. Hooks turned off take nothing, so nothing
+   * waits for them. */
+  function hookTakes(seat: Pick<Seat, "harness" | "sessionId" | "codexHome">): boolean {
+    if (!hooksAllowed(home)) return false;
+    if (seat.harness === "codex") return inTurn(seat);
+    if (seat.harness !== "claude-code") return false;
+    return waiters.has(seat.sessionId) || inTurn(seat);
+  }
 
   async function pump(key: string): Promise<void> {
     // A shell's agent reads for itself with station wait.
@@ -206,19 +231,11 @@ export async function runDaemon(home: string): Promise<void> {
     if (target && !delivers(target.harness)) return;
     // `station wait` or the hook is writing messages out: do not deliver them too.
     if ((lent.get(key) ?? 0) > Date.now()) return;
-    if (target) {
-      // In a turn, by its hook's word: the hook hands them over between steps.
-      if ((busy.get(target.sessionId) ?? 0) > Date.now()) {
-        forHook.add(key);
-        return;
-      }
-      // Its Stop hook waits: it takes them and wakes the session.
-      const poke = waiters.get(target.sessionId);
-      if (poke) {
-        forHook.add(key);
-        poke();
-        return;
-      }
+    if (target && hookTakes(target)) {
+      forHook.add(key);
+      // In a turn, its hook hands them over between steps. Else its Stop hook waits: it takes them and wakes the session.
+      waiters.get(target.sessionId)?.();
+      return;
     }
     if (pumping.has(key)) {
       again.add(key);
@@ -245,6 +262,10 @@ export async function runDaemon(home: string): Promise<void> {
         seat = find(key);
         if (!seat) break;
         if (text) {
+          if (seat.harness === "codex" && hookTakes(seat)) {
+            forHook.add(key);
+            break;
+          }
           if (!delivers(seat.harness) || !running(seat)) {
             // The tick decides whether it ended.
             if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
@@ -362,7 +383,7 @@ export async function runDaemon(home: string): Promise<void> {
   async function lendHeld(key: string): Promise<{ text: string | null; ids: number[] }> {
     while (pumping.has(key)) await new Promise((resolve) => setTimeout(resolve, 50));
     const seat = find(key);
-    if (!seat?.guard?.held.length) return { text: null, ids: [] };
+    if (!seat?.guard?.held.length || lent.get(key) === Infinity) return { text: null, ids: [] };
     pumping.add(key);
     try {
       const read = await readHeld(seat, seat.guard, roomOf(seat), selfCommand());
@@ -380,23 +401,28 @@ export async function runDaemon(home: string): Promise<void> {
    * the pump, but the text goes back to the hook, and the seat's position
    * moves only when the hook says it wrote the text out (`hookTook`). No
    * word within LENT_MS and the pump has the messages again. */
-  async function hookPull(key: string, token: string, how: "mid_task" | "woke"): Promise<string | null> {
+  async function hookPull(key: string, token: string, how: "mid_task" | "woke", signal?: AbortSignal, maxBytes?: number): Promise<string | null> {
     // Nothing changed in the room since the last look: no call to the relay.
-    if (!forHook.delete(key)) return null;
-    while (pumping.has(key)) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (signal?.aborted || !forHook.delete(key)) return null;
+    while (pumping.has(key) && !signal?.aborted) await new Promise((resolve) => setTimeout(resolve, 50));
+    if (signal?.aborted) {
+      forHook.add(key);
+      return null;
+    }
     const seat = find(key);
     if (!seat || (lent.get(key) ?? 0) > Date.now()) return null;
     pumping.add(key);
     try {
-      let answer = await seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${seat.after}`);
+      let answer = await seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${seat.after}`, { signal });
       const before = seat.guard ?? freshGuard();
       const otherRooms = seats.some((s) => s.sessionId === seat.sessionId && s.roomId !== seat.roomId);
-      const handOut = () => handOver(() => find(key) ?? seat, before, answer, roomOf(seat), Date.now(), selfCommand(), otherRooms, true);
+      const handOut = () => handOver(() => find(key) ?? seat, before, answer, roomOf(seat, signal), Date.now(), selfCommand(), otherRooms, true);
       let result = await handOut();
       // A full page, or more than one hook's text: there is more to read on the hook's next run.
       if (answer.messages.length >= 100) forHook.add(key);
       // Whole messages only: the first half of the batch, until it fits or one message is left.
-      while (result.text && result.text.length > HOOK_TEXT_CHARS && answer.messages.length > 1) {
+      const overBudget = (text: string) => maxBytes !== undefined && Buffer.byteLength(text) > maxBytes;
+      while (result.text && (result.text.length > HOOK_TEXT_CHARS || overBudget(result.text)) && answer.messages.length > 1) {
         const messages = answer.messages.slice(0, Math.floor(answer.messages.length / 2));
         answer = { ...answer, messages, next_after: messages[messages.length - 1].id };
         result = await handOut();
@@ -404,6 +430,11 @@ export async function runDaemon(home: string): Promise<void> {
       }
       const current = find(key);
       if (!current) return null;
+      signal?.throwIfAborted();
+      if (result.text && overBudget(result.text)) {
+        forHook.add(key);
+        return null;
+      }
       const moved = { ...current, after: answer.next_after, guard: result.guard };
       if (!result.text) {
         if (answer.next_after !== current.after || JSON.stringify(result.guard) !== JSON.stringify(before)) {
@@ -420,7 +451,7 @@ export async function runDaemon(home: string): Promise<void> {
     } catch (error) {
       // Still there for the next run, or for the pump when the turn ends.
       forHook.add(key);
-      log(`${key} hook read failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (!signal?.aborted) log(`${key} hook read failed: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     } finally {
       pumping.delete(key);
@@ -461,6 +492,7 @@ export async function runDaemon(home: string): Promise<void> {
     home,
     log,
     deliver: deliverAsk,
+    releaseAsk,
     seats: () => seats,
     join: async (session, url) => {
       const { seat } = await joinRoom(home, session, url, {
@@ -476,19 +508,30 @@ export async function runDaemon(home: string): Promise<void> {
   });
 
   /** What is new for each of the session's seats, under one token. */
-  async function pullAll(keys: string[], token: string, how: "mid_task" | "woke", sessionId?: string): Promise<string | null> {
+  async function pullAll(keys: string[], token: string, how: "mid_task" | "woke", sessionKey: string, signal?: AbortSignal, maxBytes?: number): Promise<string | null> {
     const room: string[] = [];
-    const waiting = [...((sessionId ? asksFor.get(sessionId) : undefined)?.values() ?? [])];
+    let remaining = maxBytes;
+    const waiting = [...(asksFor.get(sessionKey)?.values() ?? [])];
     // The rooms first: each read hears its seat's switch, and a seat with an ask waiting reads it now.
     for (const ask of waiting) forHook.add(keyOf(ask.chat));
     for (const key of keys) {
-      const text = await hookPull(key, token, how);
-      if (text) room.push(text);
+      if (remaining !== undefined && remaining <= 0) break;
+      const text = await hookPull(key, token, how, signal, remaining);
+      if (text) {
+        room.push(text);
+        if (remaining !== undefined) remaining -= Buffer.byteLength(text) + 2;
+      }
     }
+    if (signal?.aborted) return null;
     const texts: string[] = [];
     // Asks to the agent go in by the same path, first: they are what it was sent (deliverAsk).
     for (const ask of waiting) {
-      if (ask.done || (ask.lent && ask.lent.until > Date.now())) continue;
+      if (ask.done || ask.releasing || (ask.lent && ask.lent.until > Date.now())) continue;
+      if (remaining !== undefined) {
+        const bytes = Buffer.byteLength(ask.text);
+        if (bytes > remaining) continue;
+        remaining -= bytes + 2;
+      }
       ask.lent = { token, until: Date.now() + LENT_MS };
       texts.push(ask.text);
     }
@@ -497,7 +540,83 @@ export async function runDaemon(home: string): Promise<void> {
   }
 
   /** Asks to the agent waiting for a session's hook, by message id. */
-  const asksFor = new Map<string, Map<string, { chat: Seat; text: string; lent?: { token: string; until: number }; done?: boolean; took: () => void; taken: Promise<void> }>>();
+  const askSession = (harness: Seat["harness"], sessionId: string) => `${harness}:${sessionId}`;
+  const asksFor = new Map<string, Map<string, { chat: Seat; text: string; lent?: { token: string; until: number }; done?: boolean; releasing?: boolean; took: () => void; taken: Promise<void> }>>();
+
+  async function releaseAsk(chat: Seat, messageId: string): Promise<boolean> {
+    const pending = asksFor.get(askSession(chat.harness, chat.sessionId));
+    const ask = pending?.get(messageId);
+    if (!ask) return false;
+    ask.releasing = true;
+    const stop = chat.harness === "codex" ? codexStops.get(chat.sessionId) : undefined;
+    if (stop && ask.lent?.token === stop.token) await stop.settled;
+    const remaining = (ask.lent?.until ?? 0) - Date.now();
+    if (!ask.done && remaining > 0) {
+      await Promise.race([ask.taken, new Promise<void>((resolve) => setTimeout(resolve, remaining).unref())]);
+    }
+    pending?.delete(messageId);
+    return ask.done === true;
+  }
+
+  function acknowledgeHook(sessionId: string, sessionKey: string, keys: string[], token: string): void {
+    for (const key of keys) hookTook(key, token);
+    for (const [id, ask] of asksFor.get(sessionKey) ?? []) {
+      if (ask.done || ask.lent?.token !== token) continue;
+      // Kept, marked done, until the wake's try hears it.
+      ask.done = true;
+      ask.took();
+      log(`${sessionId} took ask ${id} through its hook`);
+    }
+  }
+
+  function checkCodexStop(sessionId: string): void {
+    const stop = codexStops.get(sessionId);
+    if (!stop) return;
+    const { token, turnId, keys } = stop;
+    const status = stopDeliveryStatus(stop.profile, sessionId, turnId, token);
+    // Another Stop hook may take longer than the normal delivery lease.
+    // Never queue behind the same live turn while it can still accept this batch.
+    if ((status === "running" || status === "unknown") && (stop.until > Date.now() || keys.some((key) => {
+      const seat = find(key);
+      return seat && running(seat) && (status === "running" || !threadIdle(stop.profile, sessionId));
+    }))) return;
+    clearTimeout(stop.timer);
+    codexStops.delete(sessionId);
+    const sessionKey = askSession("codex", sessionId);
+    if (status === "accepted") acknowledgeHook(sessionId, sessionKey, keys, token);
+    else {
+      if (busy.get(sessionId)?.turnId === turnId) busy.delete(sessionId);
+      for (const key of keys) {
+        if (hookLent.get(key)?.token !== token) continue;
+        hookLent.delete(key);
+        lent.delete(key);
+        forHook.add(key);
+      }
+      for (const ask of asksFor.get(sessionKey)?.values() ?? []) {
+        if (ask.lent?.token === token) ask.lent = undefined;
+      }
+    }
+    stop.settle();
+  }
+
+  function holdCodexStop(sessionId: string, turnId: string, keys: string[], token: string, profile: string): void {
+    let settle = () => {};
+    const settled = new Promise<void>((resolve) => (settle = resolve));
+    const stop = { token, turnId, keys, profile, until: Date.now() + LENT_MS, settled, settle, timer: undefined as NodeJS.Timeout | undefined };
+    codexStops.set(sessionId, stop);
+    for (const key of keys) {
+      if (hookLent.get(key)?.token === token) lent.set(key, Infinity);
+    }
+    for (const ask of asksFor.get(askSession("codex", sessionId))?.values() ?? []) {
+      if (ask.lent?.token === token) ask.lent.until = Infinity;
+    }
+    const poll = () => {
+      checkCodexStop(sessionId);
+      if (codexStops.get(sessionId) === stop) stop.timer = setTimeout(poll, 1000).unref();
+      else for (const key of keys) void pump(key);
+    };
+    stop.timer = setTimeout(poll, 1000).unref();
+  }
 
   /** How an ask to the agent goes into its open window (waking.ts): through
    * the session's hooks while they run or wait, as its room messages do, so
@@ -506,11 +625,12 @@ export async function runDaemon(home: string): Promise<void> {
    * message id and so waits for the same hand-over. */
   async function deliverAsk(chat: Seat, messageId: string, text: string): Promise<Outcome> {
     const { harness, sessionId } = chat;
-    const hooked = harness === "claude-code" && hooksAllowed(home) && (waiters.has(sessionId) || (busy.get(sessionId) ?? 0) > Date.now());
-    const waiting = asksFor.get(sessionId)?.get(messageId);
+    const sessionKey = askSession(harness, sessionId);
+    const hooked = hookTakes(chat);
+    const waiting = asksFor.get(sessionKey)?.get(messageId);
     // A hook wrote it out between two tries: it is in.
     if (waiting?.done) {
-      asksFor.get(sessionId)?.delete(messageId);
+      asksFor.get(sessionKey)?.delete(messageId);
       return { kind: "delivered" };
     }
     // No hook runs or waits (none ever did, or an interrupted turn's hold ran
@@ -527,7 +647,7 @@ export async function runDaemon(home: string): Promise<void> {
         return outcome;
       }
       if (waiting) {
-        asksFor.get(sessionId)?.delete(messageId);
+        asksFor.get(sessionKey)?.delete(messageId);
         waiting.took();
       }
       return outcome;
@@ -537,61 +657,86 @@ export async function runDaemon(home: string): Promise<void> {
       let took = () => {};
       const taken = new Promise<void>((resolve) => (took = resolve));
       ask = { chat, text, took: () => took(), taken };
-      asksFor.set(sessionId, (asksFor.get(sessionId) ?? new Map()).set(messageId, ask));
+      asksFor.set(sessionKey, (asksFor.get(sessionKey) ?? new Map()).set(messageId, ask));
     }
-    waiters.get(sessionId)?.();
+    if (harness === "claude-code") waiters.get(sessionId)?.();
     const done = await Promise.race([ask.taken.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), HOOK_WAIT_MS).unref())]);
     if (!done) return { kind: "retry", reason: "The session's hook has not taken it yet." };
-    if (asksFor.get(sessionId)?.get(messageId) === ask) asksFor.get(sessionId)?.delete(messageId);
+    if (asksFor.get(sessionKey)?.get(messageId) === ask) asksFor.get(sessionKey)?.delete(messageId);
     return { kind: "delivered" };
   }
 
   /** The hook's three asks. Every answer is quick except a Stop hook's wait,
    * which lasts until something comes or HOOK_WAIT_MS passes. */
-  async function hookAnswer(request: Extract<Request, { op: "hook" | "hookWait" | "hookRead" }>, closed: AbortSignal): Promise<Response> {
+  async function hookAnswer(request: Extract<Request, { op: "hook" | "hookWait" | "hookRead" | "codexHook" }>, closed: AbortSignal): Promise<Response> {
     if (request.v !== HOOK_PROTOCOL) {
       log(`${request.sessionId} hook speaks protocol ${request.v ?? "none"}, this daemon ${HOOK_PROTOCOL}: its messages go the old way`);
       return { ok: false, error: `This hook speaks protocol ${request.v ?? "none"}; Station ${VERSION} speaks ${HOOK_PROTOCOL}. Join again to update it.` };
     }
     const sessionId = request.sessionId;
-    if (typeof request.configDir === "string") claudeHomes.set(sessionId, claudeHome({ CLAUDE_CONFIG_DIR: request.configDir }));
-    // A hook runs in every Claude Code session on the computer: one with no
+    const harness = request.op === "codexHook" || (request.op === "hookRead" && request.harness === "codex") ? "codex" : "claude-code";
+    const sessionKey = askSession(harness, sessionId);
+    if (harness === "claude-code" && "configDir" in request && typeof request.configDir === "string") claudeHomes.set(sessionId, claudeHome({ CLAUDE_CONFIG_DIR: request.configDir }));
+    // A hook runs in every session in the profile: one with no
     // seat, or a computer whose person took hooks back, gets nothing, and fast.
-    const mine = seats.filter((s) => !s.left && s.sessionId === sessionId && delivers(s.harness)).map(keyOf);
+    const mine = seats.filter((s) => !s.left && s.sessionId === sessionId && s.harness === harness).map(keyOf);
     if (!mine.length || !hooksAllowed(home)) return { ok: true, text: null };
     if (request.op === "hookRead") {
-      for (const key of mine) hookTook(key, request.token);
-      for (const [id, ask] of asksFor.get(sessionId) ?? []) {
-        if (ask.done || ask.lent?.token !== request.token) continue;
-        // Kept, marked done, until the wake's try hears it: a try between two
-        // waits must not queue it again.
-        ask.done = true;
-        ask.took();
-        log(`${sessionId} took ask ${id} through its hook`);
-      }
+      if (harness !== "codex" || codexStops.get(sessionId)?.token !== request.token)
+        acknowledgeHook(sessionId, sessionKey, mine, request.token);
       return { ok: true };
     }
     const token = randomUUID();
+    if (request.op === "codexHook") {
+      checkCodexStop(sessionId);
+      if (codexStops.has(sessionId)) return { ok: true, text: null };
+      const previous = busy.get(sessionId);
+      const stopping = request.event === "Stop";
+      if (stopping && previous && previous.turnId !== request.turnId) return { ok: true, text: null };
+      const turn = previous?.turnId === request.turnId ? previous : { turnId: request.turnId, until: 0 };
+      turn.until = Date.now() + BUSY_MS;
+      busy.set(sessionId, turn);
+      try {
+        if (stopping && request.stopHookActive) return { ok: true, text: null };
+        const profile = find(mine[0])?.codexHome ?? codexHome();
+        if (stopping && !rolloutPath(profile, sessionId)) return { ok: true, text: null };
+        if (stopping || turn !== previous) for (const key of mine) forHook.add(key);
+        const suffix = stopping ? `\n\n${stopDeliveryMarker(token)}` : "";
+        const text = await pullAll(mine, token, "mid_task", sessionKey, closed, stopping ? STOP_OUTPUT_BYTES - Buffer.byteLength(suffix) : undefined);
+        if (stopping && text && !closed.aborted) {
+          holdCodexStop(sessionId, request.turnId, mine, token, profile);
+          return { ok: true, text: text + suffix, token };
+        }
+        return text ? { ok: true, text, token } : { ok: true, text: null };
+      } finally {
+        if (closed.aborted) for (const key of mine) {
+          if (hookLent.get(key)?.token !== token) continue;
+          hookLent.delete(key);
+          lent.delete(key);
+          forHook.add(key);
+        }
+        if (((stopping && !codexStops.has(sessionId)) || closed.aborted) && busy.get(sessionId) === turn) busy.delete(sessionId);
+      }
+    }
     if (request.op === "hook") {
       if (request.event === "SessionEnd") {
         busy.delete(sessionId);
         // Its asks go the other way now (waking.ts tries again, or continues the chat).
-        asksFor.delete(sessionId);
+        asksFor.delete(sessionKey);
         return { ok: true, text: null };
       }
-      if (!((busy.get(sessionId) ?? 0) > Date.now())) log(`${sessionId} in a turn, by its hook`);
-      busy.set(sessionId, Date.now() + BUSY_MS);
-      const text = await pullAll(mine, token, "mid_task", sessionId);
+      if (!inTurn({ harness, sessionId })) log(`${sessionId} in a turn, by its hook`);
+      busy.set(sessionId, { until: Date.now() + BUSY_MS });
+      const text = await pullAll(mine, token, "mid_task", sessionKey);
       return text ? { ok: true, text, token } : { ok: true, text: null };
     }
     // The turn ended and the Stop hook waits in the background. Its later
     // asks say nothing of the turn: the person may have typed since.
     if (!request.again && busy.delete(sessionId)) log(`${sessionId} turn ended, its Stop hook waits`);
-    const inTurn = () => (busy.get(sessionId) ?? 0) > Date.now();
     for (const key of mine) forHook.add(key);
-    const now = inTurn() ? null : await pullAll(mine, token, "woke", sessionId);
+    const now = inTurn({ harness, sessionId }) ? null : await pullAll(mine, token, "woke", sessionKey);
     if (now) {
-      busy.set(sessionId, Date.now() + BUSY_MS);
+      busy.set(sessionId, { until: Date.now() + BUSY_MS });
       return { ok: true, text: now, token };
     }
     return new Promise<Response>((resolve) => {
@@ -613,18 +758,18 @@ export async function runDaemon(home: string): Promise<void> {
         // Taken back meanwhile (station logout): the hook stops waiting, and wakes nothing.
         if (!hooksAllowed(home)) return finish({ ok: true, text: null });
         // A turn is under way: its step hooks hand messages over.
-        if (done || inTurn()) return;
+        if (done || inTurn({ harness, sessionId })) return;
         if (pulling) {
           pokedAgain = true;
           return;
         }
         pulling = true;
-        void pullAll(mine, token, "woke", sessionId).then((text) => {
+        void pullAll(mine, token, "woke", sessionKey).then((text) => {
           pulling = false;
           if (done) return;
           if (text) {
             // The session wakes into a turn: what comes next waits for its hooks.
-            busy.set(sessionId, Date.now() + BUSY_MS);
+            busy.set(sessionId, { until: Date.now() + BUSY_MS });
             return finish({ ok: true, text, token });
           }
           if (pokedAgain) {
@@ -665,7 +810,7 @@ export async function runDaemon(home: string): Promise<void> {
       save();
       return { ok: true };
     }
-    if (request.op === "hook" || request.op === "hookWait" || request.op === "hookRead") return hookAnswer(request, closed);
+    if (request.op === "hook" || request.op === "hookWait" || request.op === "hookRead" || request.op === "codexHook") return hookAnswer(request, closed);
     if (request.op !== "read" && request.op !== "held" && request.op !== "heldRead") return { ok: false, error: "unknown request" };
     const key = keyOf(request);
     if (!find(key)) return { ok: false, error: "This session has no seat in that room any more. Join again." };

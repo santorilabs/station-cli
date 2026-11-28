@@ -33,7 +33,7 @@ export async function call<T>(
   base: string,
   path: string,
   auth: Auth | null,
-  init: { method?: string; body?: unknown; raw?: Uint8Array; headers?: Record<string, string> } = {},
+  init: { method?: string; body?: unknown; raw?: Uint8Array; headers?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { ...(init.headers ?? {}) };
   if (auth) headers.Authorization = `Bearer ${auth.token}`;
@@ -46,7 +46,7 @@ export async function call<T>(
   }
   let response: Response;
   try {
-    response = await fetchAsCaller(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body });
+    response = await fetchAsCaller(`${base}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body, signal: init.signal });
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     // Node 20 has no way to use a proxy from the environment.

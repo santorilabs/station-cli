@@ -23,6 +23,8 @@ const participants = [
 let messages: Message[] = [];
 let later: { at: number; message: Message } | null = null;
 const deliveries: unknown[] = [];
+/** How many of the next delivery receipts the relay refuses. */
+let refuseDeliveries = 0;
 const polls: string[] = [];
 /** The Station team's notes the relay hands over on the next read (feedback.ts). */
 let station: { id: string; text: string }[] = [];
@@ -47,6 +49,11 @@ const relay = createHttp((req, res) => {
       return answer({ messages: next, next_after: Math.max(after, ...next.map((m) => m.id)), ...(notes.length ? { station: notes } : {}) });
     }
     if (url.pathname === `/${ROOM}/delivery`) {
+      if (refuseDeliveries > 0) {
+        refuseDeliveries--;
+        res.statusCode = 503;
+        return answer({ error: "Try again." });
+      }
       deliveries.push(JSON.parse(body));
       return answer({ ok: true });
     }
@@ -381,6 +388,21 @@ describe("station wait", () => {
     });
     expect(order).toEqual(["handed"]);
     expect(reads.at(-1)).toMatchObject({ op: "read", after: 5 });
+  });
+
+  it("tells the room again when its receipt fails once, and says so when it fails twice", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    messages = [chat(6, "yut", "Did the deploy finish?")];
+    deliveries.length = 0;
+    refuseDeliveries = 1;
+    expect(await waitIn(home, { ...seat(), after: 5 }, 0, "station")).toContain("Did the deploy finish?");
+    expect(deliveries).toEqual([{ through: 6, state: "delivered", waiting: null }]);
+    expect(said).not.toHaveBeenCalled();
+    refuseDeliveries = 2;
+    expect(await waitIn(home, { ...seat(), after: 5 }, 0, "station")).toContain("Did the deploy finish?");
+    expect(deliveries).toHaveLength(1);
+    expect(said.mock.calls.at(-1)?.[0]).toContain("Station could not record that you read messages up to 6");
+    said.mockRestore();
   });
 
   it("gives nothing when only its own messages came, and still moves past them", async () => {

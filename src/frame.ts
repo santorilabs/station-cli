@@ -1,7 +1,7 @@
 // What a session reads when room messages arrive: who in the room said
 // what, and whether that is the person the session works for. Claude Code
 // also marks it as from another session; Codex shows it as a user message.
-import { askedText, askNewsText, chatHeader, decisionText, hearerOf, lineOf, noteFor, firstOfEach, threadHint, whereOf, type Hearer } from "./mark.js";
+import { ASK_NEWS, askedText, askNewsText, chatHeader, decisionText, hearerOf, lineOf, noteFor, firstOfEach, threadHint, whereOf, type Hearer } from "./mark.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
 
@@ -30,11 +30,9 @@ export function decisionFrame(seat: Seat, decisions: Message[], participants: Pa
   return decisionText(roomLabel(seat), person, decisions.map((m) => ({ approved: m.event?.type === "approved", request: m.event?.request ?? "your request" })));
 }
 
-const ASK_NEWS = ["unreached", "handed", "out", "lapsed"];
-
-/** What became of this seat's own asks: Station could not reach an agent,
- * or handed the ask to another, or the agent holding it ran out of usage
- * or let its lease lapse.
+/** What became of this seat's own asks: an agent got it or took it,
+ * Station could not reach an agent, or handed the ask to another, or the
+ * agent holding it ran out of usage or let its lease lapse.
  * The event is about the sender's seat. */
 export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[]): Message[] {
   return messages.filter((m) => m.kind === "event" && ASK_NEWS.includes(String(m.event?.type)) && m.participant_id === seat.participantId);

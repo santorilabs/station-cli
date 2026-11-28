@@ -54,6 +54,8 @@ export interface WakingDeps {
   signIn?: (home: string, credentials: Credentials, install: string) => Promise<{ token: string }>;
   /** Puts an ask into an open chat; tests pass their own. */
   deliver?: (chat: Seat, messageId: string, text: string) => Promise<Outcome>;
+  /** Takes an unclaimed ask back from its window hook, or confirms it was already taken. */
+  releaseAsk?: (chat: Seat, messageId: string) => Promise<boolean>;
   /** Whether a seat's window is open now; tests pass their own. */
   isOpen?: (seat: Seat) => boolean;
   /** The folder the agent worked in last by its own records; tests pass their own. */
@@ -293,20 +295,22 @@ export function createWaking(deps: WakingDeps) {
    * False when the chat closed meanwhile: the ask then continues it in the background. */
   async function intoWindow(credentials: Credentials, wake: Wake, chat: Seat): Promise<boolean> {
     let told = false;
+    const messageId = `station-ask-${wake.room}-${wake.message}`;
+    const started = async () => {
+      log(`wake ${wake.message}: put into ${wake.agent.name}'s open chat ${chat.sessionId}`);
+      await answer(credentials, wake, "started");
+      return true;
+    };
     for (let attempt = 0; attempt < 120 && isOpen(chat); attempt++) {
-      const outcome = await deliver(chat, `station-ask-${wake.room}-${wake.message}`, startPrompt(wake, credentials.relayUrl, false));
-      if (outcome.kind !== "retry") {
-        log(`wake ${wake.message}: put into ${wake.agent.name}'s open chat ${chat.sessionId}`);
-        await answer(credentials, wake, "started");
-        return true;
-      }
+      const outcome = await deliver(chat, messageId, startPrompt(wake, credentials.relayUrl, false));
+      if (outcome.kind !== "retry") return started();
       if (!told) {
         told = true;
         await answer(credentials, wake, "queued");
       }
       await sleep(15_000);
     }
-    return false;
+    return await deps.releaseAsk?.(chat, messageId) ? started() : false;
   }
 
   return {

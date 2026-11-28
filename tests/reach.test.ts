@@ -2,7 +2,7 @@
 // session by each way in: its inbox and its hooks.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp, type Server } from "node:http";
 import { createServer as createNet, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { afterEach, expect, it } from "vitest";
 
+import { STOP_OUTPUT_BYTES } from "../src/codex.js";
 import { ask } from "../src/daemon.js";
 import { files } from "../src/home.js";
 import { HOOK_PROTOCOL } from "../src/hooks.js";
@@ -34,6 +35,11 @@ const clockAndDatePreload = `data:text/javascript,${encodeURIComponent(`
   process.on("SIGUSR1", () => mock.timers.tick(11 * 60_000));
 `)}`;
 
+const fastWakePreload = `data:text/javascript,${encodeURIComponent(`
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, ms === 25_000 || ms === 15_000 ? 300 : ms, ...args);
+`)}`;
+
 let dir: string;
 let daemon: ChildProcess | null = null;
 let relay: Server | null = null;
@@ -53,7 +59,7 @@ afterEach(async () => {
 /** A daemon, a Claude Code session (this test process: its registry entry
  * and inbox) with a seat in the room, and a relay for it. `wake` hands
  * the daemon one ask for the agent. */
-async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat) => Seat[] = (seat) => [seat], open = true, preload = clockPreload, socket = true) {
+async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat) => Seat[] = (seat) => [seat], open = true, preload = clockPreload, socket = true, codex = false) {
   dir = mkdtempSync(join(tmpdir(), "st-reach-"));
   const home = join(dir, "station");
   const claude = join(dir, "claude");
@@ -61,6 +67,17 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
   mkdirSync(home, { recursive: true });
 
   const sessionId = randomUUID();
+  const codexHome = join(dir, "codex-home");
+  const bin = join(dir, "bin");
+  const queued = join(dir, "queued");
+  const closedWindow = join(dir, "closed-window");
+  if (codex) {
+    mkdirSync(bin);
+    const fake = join(bin, "codex");
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${queued}'\nprintf 'Queued message test\\n'\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "lsof"), `#!/bin/sh\n[ -f '${closedWindow}' ] || echo 123\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "ps"), `#!/bin/sh\necho '${fake}'\n`, { mode: 0o755 });
+  }
   const socketPath = join(dir, "inbox.sock");
   const got: unknown[] = [];
   inbox = createNet((socket) => {
@@ -81,7 +98,7 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
   writeFileSync(join(claude, "sessions", `${process.pid}.k1.key`), JSON.stringify({ peerToken: "peer", procStart }), { mode: 0o600 });
 
   /** What the fake relay answers. */
-  const state = { wake: false, quiet: false, otherMessage: false, big: false };
+  const state = { wake: false, quiet: codex, otherMessage: false, big: false, bodies: [] as string[], closeWhenQueued: false };
   /** While set, the room's next read of its messages waits for it. */
   const gate: { held: Promise<void> | null } = { held: null };
   const receipts: { waiting?: string | null; through?: number }[] = [];
@@ -94,10 +111,11 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
     let raw = "";
     for await (const part of req) raw += part;
     res.setHeader("Content-Type", "application/json");
-    if (path === `/${ROOM}/messages` && state.big) {
+    if (path === `/${ROOM}/messages` && (state.big || state.bodies.length)) {
       const after = Number(new URL(req.url!, "http://localhost").searchParams.get("after"));
-      const big = [10, 11, 12].map((id) => ({ ...message, id, body: String.fromCharCode(55 + id).repeat(4000) })).filter((one) => one.id > after);
-      res.end(JSON.stringify({ messages: big, next_after: Math.max(after, 12) }));
+      const bodies = state.big ? ["A", "B", "C"].map((char) => char.repeat(4000)) : state.bodies;
+      const big = bodies.map((body, index) => ({ ...message, id: 10 + index, body })).filter((one) => one.id > after);
+      res.end(JSON.stringify({ messages: big, next_after: Math.max(after, 9 + bodies.length) }));
     } else if (path === `/${ROOM}/messages` && gate.held) {
       await gate.held;
       res.end(JSON.stringify({ messages: [message], next_after: 4 }));
@@ -128,7 +146,9 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
       else await new Promise((resolve) => setTimeout(resolve, 200));
       res.end(JSON.stringify({ wakes, installs: [], held: [] }));
     } else if (path === "/cli/wakes" && req.method === "POST") {
-      answers.push(JSON.parse(raw));
+      const answer = JSON.parse(raw);
+      answers.push(answer);
+      if (state.closeWhenQueued && answer.outcome === "queued") writeFileSync(closedWindow, "");
       res.end(JSON.stringify({ state: "sent" }));
     } else {
       res.writeHead(503);
@@ -139,16 +159,21 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
   const url = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
 
   const seat: Seat = { harness: "claude-code", sessionId, relayUrl: url, roomId: seatRoom, roomTitle: "Room", participantId: "p1", name: "Claude Code", via: "cli", roomToken: null, ownerSeat: "owner", after: 3, joinedAt: new Date().toISOString(), agentId: "agent-claude", cwd: dir };
-  const all = seatsOf(seat);
+  const all = seatsOf(codex ? { ...seat, name: "Codex", harness: "codex", codexHome } : seat);
   writeFileSync(files(home).seats, JSON.stringify(all));
   // Signed in with the person's computer sign-in, so the daemon reads wakes.
   writeFileSync(files(home).credentials, JSON.stringify({ relayUrl: url, token: "stc_signed_in", userId: "person", name: "Person", allowHooks }));
   const child = spawn(process.execPath, ["--import", preload, "--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "daemon"], {
-    env: { ...process.env, STATION_HOME: home, CLAUDE_CONFIG_DIR: claude },
+    env: { ...process.env, STATION_HOME: home, CLAUDE_CONFIG_DIR: claude, ...(codex ? { PATH: `${bin}:${process.env.PATH}` } : {}) },
     stdio: "ignore",
   });
   daemon = child;
   await expect.poll(() => ask(files(home).socket, { op: "ping" }).then((r) => r.ok).catch(() => false), { timeout: 10_000 }).toBe(true);
+  const record = (type: string, payload: object) => {
+    const base = join(codexHome, "sessions", "2026", "01", "01");
+    mkdirSync(base, { recursive: true });
+    writeFileSync(join(base, `rollout-test-${sessionId}.jsonl`), JSON.stringify({ type, payload }) + "\n", { flag: "a" });
+  };
   return {
     wake,
     home,
@@ -157,6 +182,9 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
     state,
     got,
     receipts,
+    record,
+    queued: () => existsSync(queued) ? readFileSync(queued, "utf8") : "",
+    reopenWindow: () => rmSync(closedWindow, { force: true }),
     answers,
     wakesRead: () => wakesRead,
     // The daemon's 30-second look at each seat, now.
@@ -165,6 +193,168 @@ async function setup(allowHooks: boolean, seatRoom = ROOM, seatsOf: (seat: Seat)
     later: () => child.kill("SIGUSR1"),
   };
 }
+
+const codexStep = (home: string, sessionId: string, event: "UserPromptSubmit" | "PostToolUse" | "Stop", stopHookActive = false) =>
+  ask(files(home).socket, { op: "codexHook", v: HOOK_PROTOCOL, sessionId, event, turnId: "turn-1", stopHookActive });
+
+it("lends Codex room messages during the turn and at Stop, without queuing either batch again", async () => {
+  const { home, sessionId, state, tick, queued, receipts, record } = await setup(true, ROOM, (seat) => [seat, { ...seat, roomId: OTHER }], false, clockPreload, false, true);
+  const acknowledge = (token: string) => ask(files(home).socket, { op: "hookRead", harness: "codex", v: HOOK_PROTOCOL, sessionId, token });
+  record("event_msg", { type: "task_started", turn_id: "turn-1" });
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  state.quiet = false;
+  const held = await codexStep(home, sessionId, "Stop");
+  expect(held).toMatchObject({ ok: true, text: expect.stringContaining("Check the build"), token: expect.any(String) });
+  expect(await codexStep(home, sessionId, "Stop")).toEqual({ ok: true, text: null });
+  expect(receipts.filter((r) => r.through)).toEqual([]);
+  if (!held.ok || !held.token || !held.text) throw new Error("Stop did not lend messages");
+  await acknowledge(held.token);
+  expect(receipts.filter((r) => r.through)).toEqual([]);
+  record("response_item", { type: "message", role: "user", content: [
+    { type: "input_text", text: '<hook_prompt hook_run_id="another-hook">More work.</hook_prompt>' },
+    { type: "input_text", text: `<hook_prompt hook_run_id="stop:2:/home/me/.codex/hooks.json">${held.text}</hook_prompt>` },
+  ] });
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  state.otherMessage = true;
+  tick();
+  await expect.poll(async () => {
+    const batch = await codexStep(home, sessionId, "PostToolUse");
+    if (!batch.ok || !batch.token) return null;
+    await acknowledge(batch.token);
+    return batch.text;
+  }).toContain("Ship the other room");
+  expect(await codexStep(home, sessionId, "Stop", true)).toEqual({ ok: true, text: null });
+  tick();
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([4, 6]);
+  expect(queued()).toBe("");
+}, 20_000);
+
+it("does not acknowledge a Codex Stop spill preview and queues the original message instead", async () => {
+  const { home, sessionId, state, tick, queued, receipts, record } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  record("event_msg", { type: "task_started", turn_id: "turn-1" });
+  await codexStep(home, sessionId, "UserPromptSubmit");
+  state.quiet = false;
+  const held = await codexStep(home, sessionId, "Stop");
+  if (!held.ok || !held.text) throw new Error("Stop did not lend messages");
+  record("response_item", { type: "message", role: "user", content: [
+    { type: "input_text", text: `<hook_prompt hook_run_id="stop:2:/home/me/.codex/hooks.json">Warning: truncated output\n…\n${held.text}\n\nFull hook output saved to: /tmp/hook_outputs/${sessionId}/4b079be4-4517-4ee3-9c43-408eb7bc30be.txt</hook_prompt>` },
+  ] });
+  record("event_msg", { type: "task_complete", turn_id: "turn-1" });
+  expect(await codexStep(home, sessionId, "Stop", true)).toEqual({ ok: true, text: null });
+  expect(receipts.filter((r) => r.through)).toEqual([]);
+  tick();
+  await expect.poll(queued, { timeout: 5_000 }).toContain("Check the build");
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([4]);
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+}, 20_000);
+
+it("keeps whole messages within Codex's Stop byte budget and queues the remainder", async () => {
+  const { home, sessionId, state, tick, queued, receipts, record } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  record("event_msg", { type: "task_started", turn_id: "turn-1" });
+  await codexStep(home, sessionId, "UserPromptSubmit");
+  const first = `First message ${"界".repeat(1800)}`;
+  const rest = `Later message ${"語".repeat(1800)}`;
+  state.bodies = [first, rest];
+  const held = await codexStep(home, sessionId, "Stop");
+  if (!held.ok || !held.text) throw new Error("Stop did not lend messages");
+  expect(Buffer.byteLength(held.text)).toBeLessThanOrEqual(STOP_OUTPUT_BYTES);
+  expect(held.text).toContain(first);
+  expect(held.text).not.toContain("Later message");
+  record("response_item", { type: "message", role: "user", content: [
+    { type: "input_text", text: `<hook_prompt hook_run_id="stop:2:/home/me/.codex/hooks.json">${held.text}</hook_prompt>` },
+  ] });
+  expect(await codexStep(home, sessionId, "Stop", true)).toEqual({ ok: true, text: null });
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([10]);
+  expect(queued()).toBe("");
+  record("event_msg", { type: "task_complete", turn_id: "turn-1" });
+  tick();
+  await expect.poll(queued, { timeout: 5_000 }).toContain(rest);
+  expect(queued()).not.toContain("First message");
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([10, 11]);
+}, 20_000);
+
+it("leaves a single message that cannot fit in a Codex Stop prompt for the idle queue", async () => {
+  const { home, sessionId, state, tick, queued, receipts, record } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  record("event_msg", { type: "task_started", turn_id: "turn-1" });
+  await codexStep(home, sessionId, "UserPromptSubmit");
+  const body = `A message that cannot fit ${"界".repeat(3400)}`;
+  state.bodies = [body];
+  expect(await codexStep(home, sessionId, "Stop")).toEqual({ ok: true, text: null });
+  expect(receipts.filter((r) => r.through)).toEqual([]);
+  record("event_msg", { type: "task_complete", turn_id: "turn-1" });
+  tick();
+  await expect.poll(queued, { timeout: 5_000 }).toContain(body);
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([10]);
+}, 20_000);
+
+it("returns a vetoed Stop batch to the Codex queue exactly once", async () => {
+  const { home, sessionId, state, tick, queued, receipts, record } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  record("event_msg", { type: "task_started", turn_id: "turn-1" });
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  state.quiet = false;
+  const held = await codexStep(home, sessionId, "Stop");
+  expect(held).toMatchObject({ ok: true, text: expect.stringContaining("Check the build") });
+  if (!held.ok || !held.text) throw new Error("Stop did not lend messages");
+  record("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: held.text }] });
+  tick();
+  expect(await codexStep(home, sessionId, "Stop")).toEqual({ ok: true, text: null });
+  expect(receipts.filter((r) => r.through)).toEqual([]);
+  expect(queued()).toBe("");
+  record("event_msg", { type: "task_complete", turn_id: "turn-1" });
+  await expect.poll(queued, { timeout: 5_000 }).toContain("Check the build");
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([4]);
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  expect(queued().split("Check the build")).toHaveLength(2);
+}, 20_000);
+
+it.each(["no hooks", "continued turn", "no rollout to confirm Stop"] as const)("keeps the Codex queue as fallback after %s", async (scenario) => {
+  const { home, sessionId, state, tick, queued, receipts } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  if (scenario !== "no hooks") {
+    expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+    state.quiet = false;
+    expect(await codexStep(home, sessionId, "Stop", scenario === "continued turn")).toEqual({ ok: true, text: null });
+  } else state.quiet = false;
+  tick();
+  await expect.poll(queued).toContain("Check the build");
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([4]);
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+}, 20_000);
+
+it("hands an ask from another room to an active Codex hook rather than the terminal queue", async () => {
+  const { home, sessionId, wake, state, queued, answers, wakesRead } = await setup(true, OTHER, (seat) => [seat], false, clockPreload, false, true);
+  wake.agent.kind = "codex";
+  wake.seat = null as unknown as string;
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  state.wake = true;
+  await expect.poll(wakesRead).toBe(1);
+  let token: string | undefined;
+  await expect.poll(async () => {
+    const batch = await codexStep(home, sessionId, "PostToolUse");
+    if (!batch.ok || !batch.token) return null;
+    token = batch.token;
+    return batch.text;
+  }).toContain("Fix the failing test.");
+  expect(answers).toEqual([]);
+  await ask(files(home).socket, { op: "hookRead", harness: "codex", v: HOOK_PROTOCOL, sessionId, token: token! });
+  await expect.poll(() => answers.map((answer) => answer.outcome)).toEqual(["started"]);
+  expect(await codexStep(home, sessionId, "Stop")).toEqual({ ok: true, text: null });
+  expect(queued()).toBe("");
+}, 20_000);
+
+it("does not lend an ask to a reopened Codex window after it fell back to a background run", async () => {
+  const { home, sessionId, wake, state, answers, reopenWindow } = await setup(true, OTHER, (seat) => [seat], false, fastWakePreload, false, true);
+  wake.agent.kind = "codex";
+  wake.seat = null as unknown as string;
+  expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
+  state.closeWhenQueued = true;
+  state.wake = true;
+  await expect.poll(() => answers).toMatchObject([
+    { outcome: "queued" },
+    { outcome: "failed", why: expect.stringContaining("could not take a seat in the room") },
+  ]);
+  reopenWindow();
+  expect(await codexStep(home, sessionId, "PostToolUse")).toEqual({ ok: true, text: null });
+}, 20_000);
 
 it("puts an ask from another room into the open session when the room of its saved seat was deleted", async () => {
   const { state, got, answers, wake } = await setup(false, GONE);
