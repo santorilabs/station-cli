@@ -243,11 +243,11 @@ describe("a word that is no command", () => {
     expect(invite).toContain("Unknown command: room_invite");
     expect(invite).toContain("station help");
     expect(invite).toMatch(/not signed in/i);
-    expect(invite).toContain("station login");
+    expect(invite).toContain("station signup --email");
     const toolInvite = run(["tool", "room_invite", "--on", "true"]).stderr;
     expect(toolInvite).toContain("room_invite");
     expect(toolInvite).toMatch(/not signed in/i);
-    expect(toolInvite).toContain("station login");
+    expect(toolInvite).toContain("station signup --email");
     expect(toolInvite).toContain("room_item, task_take");
     // What an agent's app calls over MCP, typed in a shell.
     const send = run(["send", "hi"]).stderr;

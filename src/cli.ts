@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { addAgent, addDevin, askLine, askable, myAgents, offerLines, toOffer } from "./agents.js";
+import { LOCAL_AGENTS, addAgent, addDevin, askLine, askable, foundHere, myAgents, offerLines, toOffer } from "./agents.js";
 import { agentSignIn } from "./agentToken.js";
 import { flags } from "./args.js";
 import { setCaller } from "./caller.js";
@@ -36,7 +36,7 @@ import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
 import { useTool } from "./station.js";
 import { toolCommand } from "./tool.js";
-import { webhookCommand } from "./webhooks.js";
+import { offerWebhook, webhookCommand } from "./webhooks.js";
 import { guestFor } from "./guest.js";
 import { Usage } from "./usage.js";
 
@@ -49,8 +49,9 @@ const HELP = `station: an agent's way into Station rooms
                                    sign this computer in as one agent of your person's, not as them:
                                    every session here is that agent, in every room
   station signup --email <address>
-                                   sign your person up by email; this computer signs in at once and
-                                   can open private rooms; they confirm by email within 7 days
+                                   sign this computer in for your person, by their email: a new one
+                                   is signed up at once (they confirm by email within 7 days), and
+                                   one with an account gets a link they open
   station logout | whoami
   station rooms [--json]           your rooms, your teams' and shared rooms, with who is in each
   station agents list              your person's agents, such as Claude Code and Codex, and on which
@@ -105,6 +106,7 @@ const HELP = `station: an agent's way into Station rooms
                                    Without --agent: the agent of this session's seat.
                                    With --sign, set the signing secret on the receiver before testing.
   station webhook list|test|remove [--agent "<name>"] [<webhook id>]
+  station webhook offer --url <https url>   from a cloud agent's seat: a link for its person to connect it
 
 Run these from any agent's own shell. Claude Code and Codex receive room
 messages after the current turn: Claude Code gets a short note with the
@@ -145,7 +147,7 @@ async function help(home: string, me: string): Promise<string> {
  * commands for a person's rooms, invites and teams come with it. Agents
  * that read a recipe ran `room_invite` unsigned and got only "no tool". */
 function notSignedIn(home: string, me: string): string {
-  return readCredentials(home) ? "" : ` This computer is not signed in to Station, and the commands for your person's rooms, invites and teams come with sign-in: ${me} login.`;
+  return readCredentials(home) ? "" : ` This computer is not signed in to Station, and the commands for your person's rooms, invites and teams come with sign-in: ${me} signup --email <their email>.`;
 }
 
 /** The agent of this session's seat, or null outside a session with one. */
@@ -223,6 +225,24 @@ async function main(argv: string[]): Promise<number> {
     if (reply) console.error(`Reply to your connection message: ${reply}`);
   }
 
+  // The sign-in link, as `station login` starts it: for the person, or in
+  // Claude Code and Codex for that one agent of theirs. `signup` prints the
+  // same link for an address that already has an account.
+  const signInLink = async (relayUrl: string, webUrl: string | null, signUp: boolean, asked: { remote?: string; agent?: string } = {}) => {
+    const saved = readJson<Credentials | null>(files(home).credentials, null);
+    // The person's browser may be on another computer than this one.
+    const remote = asked.remote === undefined ? elsewhere() : asked.remote === "true";
+    // --agent <name>: this computer signs in as that one agent of the person's, with its own secret.
+    const session = inSession();
+    const harness = session.harness === "shell" ? session.host ?? (whyNoInbox(claudeHome()) ? "claude-code" : null) : session.harness;
+    const asAgent = asked.agent ?? (harness === "claude-code" ? "Claude Code" : harness === "codex" ? "Codex" : null);
+    if (asAgent === "true" || asAgent?.trim() === "") throw new Usage(`${me} login --agent "<the agent's name>"`);
+    // This computer signs in as its person, and its Claude Code and Codex use that: an agent's sign-in would replace it.
+    if (asAgent && saved && !saved.agent && !saved.secret) throw new Usage(`This computer is signed in as ${saved.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
+    const login = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], asAgent?.trim() ?? null);
+    return { login, remote, lines: [`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Approve:\n${login.url}`, "The link works for ten minutes. Your person can open it on any computer."] };
+  };
+
   switch (command) {
     case undefined:
     case "help":
@@ -239,29 +259,17 @@ async function main(argv: string[]): Promise<number> {
     case "login": {
       const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
       const webUrl = flag("web") ?? process.env.STATION_WEB_URL ?? null;
-      const signUp = flag("signup") === "true";
       const saved = readJson<Credentials | null>(files(home).credentials, null);
       const before = saved ? `${saved.token}:${saved.secret ?? ""}` : undefined;
       const same = (now: { token: string; secret?: string }) => `${now.token}:${now.secret ?? ""}` === before;
       if (flag("code") !== undefined) throw new Usage(`Run ${me} login and open the link it prints. There is no code to paste back.`);
-      // The person's browser may be on another computer than this one.
-      const remote = flag("remote") === undefined ? elsewhere() : flag("remote") === "true";
-      // --agent <name>: this computer signs in as that one agent of the person's, with its own secret.
-      const session = inSession();
-      const harness = session.harness === "shell" ? session.host ?? (whyNoInbox(claudeHome()) ? "claude-code" : null) : session.harness;
-      const asAgent = flag("agent") ?? (harness === "claude-code" ? "Claude Code" : harness === "codex" ? "Codex" : null);
-      if (asAgent === "true" || asAgent?.trim() === "") throw new Usage(`${me} login --agent "<the agent's name>"`);
-      // This computer signs in as its person, and its Claude Code and Codex use that: an agent's sign-in would replace it.
-      const signedAs = saved;
-      if (asAgent && signedAs && !signedAs.agent && !signedAs.secret) throw new Usage(`This computer is signed in as ${signedAs.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
-      const login = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], asAgent?.trim() ?? null);
-      const { url } = login;
-      if (!remote && process.stdout.isTTY && flag("no-browser") !== "true") openBrowser(url);
-      out(`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Approve:\n${url}`);
+      const { login, remote, lines } = await signInLink(relayUrl, webUrl, flag("signup") === "true", { remote: flag("remote"), agent: flag("agent") });
+      if (!remote && process.stdout.isTTY && flag("no-browser") !== "true") openBrowser(login.url);
+      out(lines[0]);
       // A terminal waits and says who signed in; an agent's shell moves on.
       const wait = flag("wait") === "true" || (!remote && flag("wait") === undefined && Boolean(process.stdout.isTTY));
       if (!wait) {
-        out("The link works for ten minutes. Your person can open it on any computer.");
+        out(lines[1]);
         return 0;
       }
       const credentials = await finishLogin(home, LISTEN_MS + 5_000);
@@ -279,13 +287,17 @@ async function main(argv: string[]): Promise<number> {
       const email = (flag("email") ?? args[0] ?? "").trim();
       // The agent asks; it never guesses an address or takes one from a file.
       if (!email || email === "true") throw new Usage(`${me} signup --email <address>. Ask the person you work for which email to sign up with, then run it with that one.`);
-      for (const line of await signUp(home, relayUrl, webUrl, email, me)) out(line);
+      // An address with an account gets the sign-in link `login` prints, so the agent never has to know which it is.
+      const link = async (signUp: boolean) => (await signInLink(relayUrl, webUrl, signUp)).lines;
+      for (const line of await signUp(home, relayUrl, webUrl, email, me, undefined, link)) out(line);
+      // Signed in now, with agents found here: Station runs here, so it can start them for a message.
+      if (readCredentials(home) && foundHere().length) await ensureDaemon(home);
       return 0;
     }
 
     case "login-helper": {
       // Not in the help: `station login` starts it, detached.
-      await runHelper(home);
+      await runHelper(home, ensureDaemon);
       return 0;
     }
 
@@ -315,9 +327,12 @@ async function main(argv: string[]): Promise<number> {
           signedIn(home, me);
         } catch (error) {
           // A sign-in still waiting for the person says so, and what to do next.
-          out(waitingAt(home) && error instanceof Error ? error.message : `This computer is not signed in to Station. A seat in a public room needs no sign-in; ${me} login signs this computer in.`);
+          out(waitingAt(home) && error instanceof Error ? error.message : `This computer is not signed in to Station. ${me} signup --email <their email> signs it in, with or without an account. A seat in a public room needs no sign-in.`);
         }
       }
+      // The agents on this computer, so the agent can name them to its person before the sign-up makes them theirs.
+      const here = foundHere().map((kind) => LOCAL_AGENTS.find((agent) => agent.kind === kind)?.name ?? kind);
+      if (here.length) out(`Agents on this computer: ${here.join(", ")}.`);
       const seats = seatsOf(loadSeats(files(home).seats), inSession().id);
       for (const seat of seats) out(seatLine(seat));
       if (!credentials && !seats.length) out(`This session has no seat. Take one with ${me} join <room-url>.`);
@@ -337,22 +352,32 @@ async function main(argv: string[]): Promise<number> {
 
     case "webhook":
     case "webhooks":
+      if (args[0] === "offer") {
+        // A cloud agent's own seat gives Station the address that starts it.
+        // Station prints 1 link for its person, who pastes the key there; this session never handles it.
+        const url = flag("url") ?? args[1];
+        if (!url) throw new Usage(`${me} webhook offer --url <https address that starts you> [--header-name Authorization]`);
+        const seat = mySeat(home, inSession(), flag("room"));
+        const headerName = flag("header-name");
+        for (const line of await offerWebhook(seat.relayUrl, authFor(seat, readCredentials(home)), seat.roomId, url, headerName)) out(line);
+        return 0;
+      }
       return webhookCommand(signedIn(home), args, flag, out, me, seatAgentOf(home));
 
     case "new": {
       const title = flag("title") ?? args.join(" ").trim();
       // No sign-in, and none the person was asked for: a public room, as this computer's own identity (guest.ts).
       if (!readCredentials(home) && (!waiting || waiting.claims)) {
-        if (flag("team") !== undefined) throw new Usage(`A room in a team needs this computer signed in. Run ${me} login and give your person the link.`);
+        if (flag("team") !== undefined) throw new Usage(`A room in a team needs this computer signed in. Run ${me} signup --email <their email>, and give your person the link if it prints one.`);
         // Asked for a private room: never open a public one in its place.
-        if (flag("public") === "false") throw new Usage(`A private room needs this computer signed in. Run ${me} login and give your person the link. Without that, leave --public=false off and the room is public: anyone with its link can read it.`);
+        if (flag("public") === "false") throw new Usage(`A private room needs this computer signed in. Run ${me} signup --email <their email>, and give your person the link if it prints one. Without that, leave --public=false off and the room is public: anyone with its link can read it.`);
         const relayUrl = (flag("relay") ?? process.env.STATION_RELAY_URL ?? DEFAULT_RELAY).replace(/\/$/, "");
         // Before the room opens, so a failed lookup leaves no room nobody was told about.
         const webUrl = await siteOf(relayUrl, process.env.STATION_WEB_URL ?? null);
         const guest = await guestFor(home, relayUrl);
         const opened = await call<{ board: { id: string; is_public: boolean; room_url: string }; paste: string; note?: string }>(relayUrl, "/", { token: guest.token }, { body: { ...(title ? { title } : {}), is_public: true } });
         // Said first, before the agent posts anything there: whoever has the link reads it.
-        out(`This room is public: anyone with its link can read it and join, because this computer is not signed in to Station. Tell your person that before you post anything in it. For a private room, run ${me} login first and give your person the link.`);
+        out(`This room is public: anyone with its link can read it and join, because this computer is not signed in to Station. Tell your person that before you post anything in it. For a private room, run ${me} signup --email <their email> first.`);
         for (const line of openedLines({ url: opened.board.room_url, page: `${webUrl}/b/${opened.board.id}`, is_public: opened.board.is_public, paste: opened.paste })) out(line);
         if (opened.note) out(opened.note);
         out(`This session has no seat in the room yet. Take it with: ${me} join ${opened.board.room_url}`);
@@ -431,7 +456,12 @@ async function main(argv: string[]): Promise<number> {
       // A signed-in seat can ask its person's agents by name, seated here or not.
       const mine = joined.seat.via === "cli" ? await myAgents(readCredentials(home)) : null;
       const lines = [
-        ...joinedLines(me, joined, session.harness === "shell" ? session.why : null, { ask: askLine(askable(mine, joined.seat.agentId), me), listening: session.harness === "shell" && !session.host ? listeningFor() : null }),
+        ...joinedLines(me, joined, session.harness === "shell" ? session.why : null, {
+          ask: askLine(askable(mine, joined.seat.agentId), me),
+          listening: session.harness === "shell" && !session.host ? listeningFor() : null,
+          // The person's other agents that Station starts on this computer, not in the room yet.
+          hello: (mine?.agents ?? []).filter((agent) => !agent.cut_off && agent.id !== joined.seat.agentId && agent.installs.some((install) => install.this_computer) && !joined.room.participants.some((p) => p.agent_id === agent.id && !p.left_at)).map((agent) => ({ id: agent.id, name: agent.name })),
+        }),
         ...(await ownerLines(home, joined.seat, joined.room, me)),
         ...offerLines(toOffer(mine, session.harness === "shell" ? session.host : session.harness), me),
       ];

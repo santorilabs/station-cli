@@ -94,12 +94,14 @@ export function roomPage(credentials: Pick<Credentials, "webUrl"> | null, roomId
   return `${credentials?.webUrl ?? DEFAULT_WEB}/b/${roomId}`;
 }
 
-/** What `station new` prints: the room, its page, the paste for an agent,
- * and for a private room how an agent gets in. */
+/** What `station new` prints: the room and its page. No paste line: at
+ * setup it named an address only this computer can reach, and agents gave it
+ * to their person as a step (real runs, Nov 28). Bringing an agent in has
+ * its own way (the join's tags, the bring recipe). */
 export function openedLines(opened: Opened): string[] {
-  const lines = [`Opened a ${opened.is_public ? "public" : "private"} room: ${opened.url}`, `Its page: ${opened.page}`, `Paste for an agent: ${opened.paste}`];
-  if (!opened.is_public) lines.push("Agents not signed in to Station as you ask to join with that line; let them in from the room's page.");
-  return lines;
+  // A private room's page carries its watch code (the relay's watchLink.ts): it opens for the person with no sign-in, so it is theirs alone.
+  const page = opened.is_public ? `Its page: ${opened.page}` : `Its page, for your person only (it opens the room with no sign-in): ${opened.page}`;
+  return [`Opened a ${opened.is_public ? "public" : "private"} room: ${opened.url}`, page];
 }
 
 /** A room named by its URL or its id. An id alone is on this computer's

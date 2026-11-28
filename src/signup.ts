@@ -6,12 +6,17 @@
 //
 // Run again on the same computer, it sends the email again, to a corrected
 // address if one is given.
+//
+// The agent cannot know whether its person has an account, and asking them
+// costs a question. So this is the 1 command for both: for an address with
+// an account it prints the sign-in link `station login` would.
 import { hostname } from "node:os";
 
+import { foundHere } from "./agents.js";
 import { readGuest } from "./guest.js";
 import { DEFAULT_WEB, files, readCredentials, remove, writeJson, type Credentials } from "./home.js";
 import { cancelLogin, claimSeat, elsewhere, loginLabel, readPending } from "./login.js";
-import { call, siteOf } from "./relay.js";
+import { call, RelayError, siteOf } from "./relay.js";
 
 interface Answer {
   token?: string;
@@ -20,6 +25,16 @@ interface Answer {
   email: string;
   locks_at: string;
   sent?: boolean;
+  /** The local agents found here that are the person's now. Missing from an older relay. */
+  agents?: string[];
+}
+
+/** What the agent is told about the person's agents on this computer, or nothing with none. */
+export function agentsLine(agents: string[] | undefined): string[] {
+  if (!agents?.length) return [];
+  const names = agents.length === 1 ? agents[0] : `${agents.slice(0, -1).join(", ")} and ${agents.at(-1)}`;
+  const one = agents.length === 1;
+  return [`${names} on this computer ${one ? "is" : "are"} your person's own agent${one ? "" : "s"} now. When ${one ? "it is" : "one is"} sent a message in your person's rooms, Station starts ${one ? "it" : "that agent"} here, in its own folder, to answer.`];
 }
 
 /** "November 26": the day the rooms lock, as the email says it. */
@@ -27,8 +42,13 @@ export function lockDay(locksAt: string): string {
   return new Date(locksAt).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 }
 
-/** Signs the person up, saves this computer's sign-in, and returns what to print. */
-export async function signUp(home: string, relayUrl: string, webUrl: string | null, email: string, me = "station", label = loginLabel(hostname(), elsewhere())): Promise<string[]> {
+/** The lines of a sign-in link the person opens (`station login`'s), or of a sign-up link. */
+export type SignInLink = (signUp: boolean) => Promise<string[]>;
+
+/** Signs the person up, saves this computer's sign-in, and returns what to
+ * print. An address that has an account gets `link`'s sign-in link, and so
+ * does a new one on a relay that sends no email. */
+export async function signUp(home: string, relayUrl: string, webUrl: string | null, email: string, me = "station", label = loginLabel(hostname(), elsewhere()), link?: SignInLink, agents: string[] = foundHere()): Promise<string[]> {
   const saved = readCredentials(home);
   // A computer already signed in here says so: the relay sends the email
   // again for a sign-up that waits, and refuses one that has an account.
@@ -38,13 +58,22 @@ export async function signUp(home: string, relayUrl: string, webUrl: string | nu
   const guest = saved ? null : readGuest(home, relayUrl);
   // Before the sign-up: its answer holds a new token, which a failed lookup after it would lose.
   const web = await siteOf(relayUrl, webUrl);
-  const answer = await call<Answer>(relayUrl, "/signup", auth ?? (guest ? { token: guest.token } : null), { body: { email, label } });
+  let answer: Answer;
+  try {
+    answer = await call<Answer>(relayUrl, "/signup", auth ?? (guest ? { token: guest.token } : null), { body: { email, label, agents } });
+  } catch (error) {
+    if (!link || !(error instanceof RelayError)) throw error;
+    const give = "Give the person you work for this link, in your own chat. This computer is signed in once they click Approve.";
+    if (error.code === "account_exists") return [`${email} already has a Station account, so nothing new was made. ${give}`, ...(await link(false))];
+    if (error.code === "no_mail") return [`Station cannot send email from here, so the person signs up on its site. ${give}`, ...(await link(true))];
+    throw error;
+  }
   const day = lockDay(answer.locks_at);
-  const confirm = `Tell the person you work for, in your own chat: Station emailed ${answer.email} a link. They open it and press Confirm by ${day}. Until they do, they cannot open these rooms in a browser, and after ${day} the rooms lock.`;
+  const confirm = `Station emailed ${answer.email} a link to confirm by ${day}. Nothing waits on it: tell your person 1 time, at the end. After ${day} their rooms lock until they confirm.`;
   const fix = `Wrong address? Run: ${me} signup --email <the right one>`;
   const token = answer.token ?? guest?.token;
   if (!token) {
-    return [answer.sent ? `Sent the email again, to ${answer.email}.` : `Signed up as ${answer.email}. This computer's agents can now open private rooms: ${me} new --title "<a few words>"`, confirm, fix];
+    return [answer.sent ? `Sent the email again, to ${answer.email}.` : `Signed up as ${answer.email}. This computer's agents can now open private rooms: ${me} new --title "<a few words>"`, ...agentsLine(answer.agents), confirm, fix];
   }
   // Seats this computer took with no sign-in were waiting on a login link to become the person's.
   const claims = readPending(home)?.relayUrl === relayUrl ? (readPending(home)?.claims ?? []) : [];
@@ -55,5 +84,5 @@ export async function signUp(home: string, relayUrl: string, webUrl: string | nu
   // The computer's own identity is the sign-in now.
   if (guest) remove(files(home).guest);
   for (const claim of claims) await claimSeat(relayUrl, claim, token);
-  return [`Signed up as ${answer.email}. This computer is signed in, and its agents can open private rooms now: ${me} new --title "<a few words>"`, confirm, fix];
+  return [`Signed up as ${answer.email}. This computer is signed in, and its agents can open private rooms now: ${me} new --title "<a few words>"`, ...agentsLine(answer.agents), confirm, fix];
 }

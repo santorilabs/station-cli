@@ -90,7 +90,7 @@ describe("a worker named with STATION_SESSION", () => {
     const seatedLines = seated.out.split("\n");
     expect(seatedLines).toHaveLength(2);
     expect(seatedLines[0]).toMatch(/not signed in/i);
-    expect(seatedLines[0]).toContain("STATION_SESSION=alpha station login");
+    expect(seatedLines[0]).toContain("STATION_SESSION=alpha station signup --email");
     expect(seatedLines[1]).toContain(`http://relay.local/${ROOM}`);
     expect(seatedLines[1]).toContain('"Agent · alpha"');
     const unseated = await station("beta", "whoami");

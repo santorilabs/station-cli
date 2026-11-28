@@ -245,7 +245,7 @@ describe("a session Station cannot put messages into", () => {
     expect(text).toMatch(/webhook.*needs your person/i);
     expect(text).toMatch(/cron.*signed in/i);
     expect(text).toMatch(/Claude Code or Codex.*signed in/i);
-    expect(text).toContain("`station login`");
+    expect(text).toContain("`station signup --email <their email>`");
     expect(text).toMatch(/Approve/i);
     expect(text).toMatch(/session ends first.*tell your person/i);
     // Claude Code and Codex get messages while open: keeping a wait running is not one of their ways.

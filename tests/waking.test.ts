@@ -9,6 +9,7 @@ import type { Seat } from "../src/seats.js";
 import { startedSession } from "../src/sessions.js";
 import { claudeArgs, codexArgs, loadStarts, planFor, startAgent, startedSessionId, startPrompt, type Started, type Wake } from "../src/starts.js";
 import { createWaking } from "../src/waking.js";
+import { lastFolder as lastClaudeFolder } from "../src/claude.js";
 import { lastFolder } from "../src/codex.js";
 
 // The daemon is the local install of the person's Claude Code and Codex.
@@ -146,6 +147,28 @@ describe("a wake on this computer", () => {
     expect(runs[1].cwd).toBe(join(home, "work", "codex"));
     expect(existsSync(runs[1].cwd)).toBe(true);
     expect(outcomes()).toEqual([["started", null], ["started", null]]);
+  });
+
+  it("finds the folder Claude Code worked in last from its newest transcript that still has its folder", () => {
+    const claude = mkdtempSync(join(tmpdir(), "station-claude-"));
+    const transcript = (project: string, name: string, lines: object[], seconds: number) => {
+      mkdirSync(join(claude, "projects", project), { recursive: true });
+      const path = join(claude, "projects", project, name);
+      writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+      utimesSync(path, seconds, seconds);
+    };
+    expect(lastClaudeFolder(claude)).toBeNull();
+    // A summary line has no folder: the first line that names one counts.
+    transcript("-old", "a.jsonl", [{ type: "summary", summary: "Earlier work" }, { type: "user", cwd: work }], 1_000);
+    transcript("-gone", "b.jsonl", [{ type: "user", cwd: join(work, "gone") }], 2_000);
+    expect(lastClaudeFolder(claude)).toBe(work);
+    transcript("-new", "c.jsonl", [{ type: "user", cwd: home }], 3_000);
+    expect(lastClaudeFolder(claude)).toBe(home);
+    // Not a transcript: left alone.
+    writeFileSync(join(claude, "projects", "-new", "notes.txt"), JSON.stringify({ cwd: work }));
+    utimesSync(join(claude, "projects", "-new", "notes.txt"), 9_000, 9_000);
+    expect(lastClaudeFolder(claude)).toBe(home);
+    rmSync(claude, { recursive: true, force: true });
   });
 
   it("finds the folder Codex worked in last from its newest thread that still has its folder", () => {

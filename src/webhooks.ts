@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 
 import type { Flag } from "./args.js";
 import type { Credentials } from "./home.js";
-import { call } from "./relay.js";
+import { call, type Auth } from "./relay.js";
 import { Usage } from "./usage.js";
 
 export interface Webhook {
@@ -158,4 +158,12 @@ Without --agent: the agent of this session's seat.`;
     return 0;
   }
   throw new Usage(usage);
+}
+
+/** `station webhook offer`, from a cloud agent's own seat: it gives Station
+ * the address that starts it, and prints the 1 link its person connects it
+ * with. The key goes in on that page; this session never handles it. */
+export async function offerWebhook(relayUrl: string, auth: Auth, roomId: string, url: string, headerName?: string): Promise<string[]> {
+  const { link, message } = await call<{ link: string; message: string }>(relayUrl, `/${roomId}/webhook`, auth, { body: { url, ...(headerName ? { header_name: headerName } : {}) } });
+  return [link, message];
 }

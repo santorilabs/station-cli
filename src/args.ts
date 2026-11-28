@@ -40,7 +40,7 @@ export const COMMAND_FLAGS = {
   logout: [],
   whoami: [],
   rooms: ["json"],
-  webhook: ["agent", "url", "header-name", "sign", "on", "debounce", "wakes-per-day"],
+  webhook: ["agent", "url", "header-name", "sign", "on", "debounce", "wakes-per-day", "room"],
   webhooks: ["agent", "url", "header-name", "sign", "on", "debounce", "wakes-per-day"],
   new: ["title", "public", "team", "relay"],
   add: ["no", "org", "key-env", "max-acu"],

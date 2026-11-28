@@ -226,19 +226,20 @@ describe("the signed-in person's rooms", () => {
     const opened = await openRoom(credentials, { title: "Login fix" }, fakeStation(calls));
     expect(calls.at(-1)).toEqual({ name: "room_new", args: { title: "Login fix", public: false }, token: "stc_test-token-0123456789abcdef" });
     const privateLines = openedLines(opened);
-    expect(privateLines).toHaveLength(4);
+    // The room and its page only: no paste line at setup.
+    expect(privateLines).toHaveLength(2);
+    expect(privateLines.join("\n")).not.toMatch(/Paste for an agent|curl -s/);
     expect(privateLines[0]).toContain(`${RELAY}/${ROOM_ID}`);
     expect(privateLines[0]).toMatch(/private/i);
     expect(privateLines[1]).toContain(`http://web.local/b/${ROOM_ID}`);
-    expect(privateLines[2]).toContain(`curl -s ${RELAY}/${ROOM_ID}`);
-    expect(privateLines[3]).toMatch(/ask to join/i);
-    expect(privateLines[3]).toMatch(/room's page/i);
+    // The page carries its watch code: it is for the person alone.
+    expect(privateLines[1]).toMatch(/your person only/);
 
     const open = await openRoom(credentials, { isPublic: true, team: "Santori" }, fakeStation(calls));
     expect(calls.at(-1)?.args).toEqual({ public: true, team: "Santori" });
     const lines = openedLines(open);
     expect(lines[0]).toBe(`Opened a public room: ${RELAY}/${ROOM_ID}`);
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(2);
     expect(lines.join("\n")).not.toContain("stn_");
   });
 

@@ -13,7 +13,7 @@
 // (crates/relay-node/src/relay/claude.rs) is what this follows.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -94,6 +94,66 @@ export function transcriptPath(home: string, sessionId: string): string | null {
   for (const folder of readdirSync(root)) {
     const path = join(root, folder, `${sessionId}.jsonl`);
     if (existsSync(path)) return path;
+  }
+  return null;
+}
+
+/** The folder a transcript's session ran in: the first `cwd` its opening lines give. */
+function transcriptFolder(path: string): string | null {
+  let head: string;
+  try {
+    const file = openSync(path, "r");
+    try {
+      const bytes = Buffer.alloc(65_536);
+      head = bytes.toString("utf8", 0, readSync(file, bytes, 0, bytes.length, 0));
+    } finally {
+      closeSync(file);
+    }
+  } catch {
+    return null;
+  }
+  for (const line of head.split("\n")) {
+    try {
+      const cwd = (JSON.parse(line) as { cwd?: unknown }).cwd;
+      if (typeof cwd === "string" && cwd) return existsSync(cwd) ? cwd : null;
+    } catch {
+      // A line cut off at the end of what was read, or not a record.
+    }
+  }
+  return null;
+}
+
+/** The folder Claude Code worked in last on this computer: the transcript
+ * written to last, while its folder is there. Null when Claude Code has no
+ * session here. Station only reads these files. */
+export function lastFolder(home: string): string | null {
+  const root = join(home, "projects");
+  const found: { path: string; at: number }[] = [];
+  try {
+    for (const folder of readdirSync(root)) {
+      let names: string[];
+      try {
+        names = readdirSync(join(root, folder));
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith(".jsonl")) continue;
+        const path = join(root, folder, name);
+        try {
+          found.push({ path, at: statSync(path).mtimeMs });
+        } catch {
+          // Gone since it was listed.
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  // Past these, a person with many deleted folders gets none.
+  for (const { path } of found.sort((a, b) => b.at - a.at).slice(0, 50)) {
+    const cwd = transcriptFolder(path);
+    if (cwd) return cwd;
   }
   return null;
 }

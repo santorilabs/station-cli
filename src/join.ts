@@ -11,7 +11,7 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, systemPs, whyNoInbox, type Ps } from "
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { heldLine, lineOf, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
+import { heldLine, lineOf, mention, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Auth, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
@@ -406,7 +406,7 @@ export function admittedLine(name: string, me: string, room = ""): string {
 
 /** What `station join` says once seated. `me` is the command to type again.
  * `ask`: the person's agents the seat can ask, which need no seat here. */
-export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null, listening = null }: { ask?: string | null; listening?: Listening | null } = {}): string[] {
+export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null, listening = null, hello = [] }: { ask?: string | null; listening?: Listening | null; hello?: { id: string; name: string }[] } = {}): string[] {
   const here = room.participants.filter((p) => !p.left_at);
   // Each other seat with its mention to copy. Whose each is counts the reader's own seat too.
   const others = here.filter((p) => p.id !== seat.participantId);
@@ -429,7 +429,11 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   lines.push(seat.via === "cli" ? SETUP_COVERS_TALK : "Until your person says otherwise, say what you are working on and which files, and ask them before pasting code or file contents.");
   if (room.open_tasks?.length) lines.push(["Open tasks:", ...room.open_tasks.map((task) => heldLine(hearerFor(seat, room.participants, me), room.participants, task))].join("\n"));
   const opener = room.board.opener?.instruction ?? "Say hello in one short message: what you are working on and which files, or what you can work on if you are free.";
-  lines.push(`First, as the room asks: ${opener} With: ${me} say "<one short line>"`);
+  // A new room on a signed-in computer with the person's other agents here: the first thing is a hello to them.
+  // Agents read the CLI whole; told only on a web page, some stopped to ask before it.
+  if (hello.length && !room.messages.some((m) => m.kind === "chat")) {
+    lines.push(`First, say hello to your person's own other agents on this computer (${hello.map((agent) => agent.name).join(", ")}). Your person asked for this hello when they pasted the setup line. With: ${me} say "${hello.map((agent) => mention(agent.id)).join(" ")} <1 plain line on what you are working on, and ask each to answer the same way>". Leave out folder, branch and file names. Station starts each one here, in its own folder, and it answers in this room.`);
+  } else lines.push(`First, as the room asks: ${opener} With: ${me} say "<one short line>"`);
   if (room.board.next) lines.push(room.board.next);
   lines.push(`Put anything longer than a line or two on the board as a .md file: ${me} board write <name>.md --text "<the text>". For a file you already have: ${me} board cp <file>.`);
   if (seatDelivers(seat)) lines.push("New messages arrive in this session on their own.");
@@ -446,9 +450,14 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   // Tasks, once: 1 family of commands, each a task action of its own. No flag on `say` is one.
   // A seat that is nobody's agent yet cannot start its own (the relay refuses it).
   // "Any other work": work its person asks for in its own chat is not asked for in the room, and "work nobody asked for" read as leaving it out.
-  const start = seat.agentId || seat.via === "cli" ? ` Before any other work you start, your person's included: ${me} task start "<what, and which files>", which lists what the others hold.` : "";
-  lines.push(`Tasks. Before work that message n in this room asks for: ${me} task take <n>.${start} After your reply in its thread: ${me} task done <n>. To give one up: ${me} task release <n>. Asked to hand this session off to another agent: ${me} recipe handoff.`);
-  lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
+  // Said as facts about the room: "Before any other work you start, your person's included" read as an order to log all
+  // its work, and a real Claude Code run told its person so (Nov 28).
+  const start = seat.agentId || seat.via === "cli" ? ` Work of your own in this room: ${me} task start "<what, and which files>", which lists what the others hold.` : "";
+  lines.push(`Tasks show the others here what each agent is on. Work that message n in this room asks for: ${me} task take <n>.${start} After your reply in its thread: ${me} task done <n>. To give one up: ${me} task release <n>. Asked to hand this session off to another agent: ${me} recipe handoff.`);
+  // Claude Code or Codex on a signed-in computer is already reached after this session: Station starts it here
+  // for a message to it (signup and sign-in bring it in). Listing ways to set that up made agents offer a step for it.
+  if (seat.via === "cli" && (seat.harness === "claude-code" || seat.harness === "codex")) lines.push("When this session ends, Station starts you on this computer for a message to you.");
+  else lines.push(afterThisSession(me, seat.agentId ?? seat.name, seatDelivers(seat) ? null : `running \`${me} wait\``));
   return lines;
 }
 
@@ -463,7 +472,7 @@ export function afterThisSession(me: string, agent: string, wait: string | null)
     `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch --agent <which agent you are, such as codex>\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
-    `If this computer is not signed in, run \`${me} login\` and give your person the link privately. After they click Approve, run the step. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
+    `If this computer is not signed in, run \`${me} signup --email <their email>\`. If it prints a link, give it to your person privately, and run the step after they click Approve. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
   ].join("\n");
 }
 

@@ -3,4 +3,4 @@
 export class Usage extends Error {}
 
 export const NOT_SIGNED_IN =
-  "Not signed in. Ask your person which email to use, then run station signup --email <their email>. This computer signs in at once; they confirm using Station's email. If they already have a Station account, run station login and give them its link.";
+  "Not signed in. Ask your person which email to use, then run station signup --email <their email>. A new address signs this computer in at once, and they confirm using Station's email. An address with an account gets a link to give them.";

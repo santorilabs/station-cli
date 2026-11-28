@@ -24,7 +24,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { Outcome } from "./claude.js";
+import { claudeHome, lastFolder as lastClaudeFolder, type Outcome } from "./claude.js";
 import { codexHome, lastFolder } from "./codex.js";
 import { readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { agentLimit, describeLimit, type Limit } from "./limits.js";
@@ -108,7 +108,7 @@ export function createWaking(deps: WakingDeps) {
   const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome));
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : null));
+  const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : lastClaudeFolder(claudeHome())));
   /** Where a run of its own starts: the folder the agent last worked in
    * here (its seat in this room, else its newest), the one `station add`
    * ran in, or where the agent last worked by its own records. With none

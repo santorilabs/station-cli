@@ -44,8 +44,8 @@ const home = () => mkdtempSync(join(tmpdir(), "station-signup-"));
 describe("station signup --email", () => {
   it("signs this computer in at once and says what the person has to do, and by when", async () => {
     const dir = home();
-    const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook");
-    expect(seen).toEqual([{ path: "/signup", auth: null, body: { email: "lee@example.test", label: "Lees-MacBook" } }]);
+    const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook", undefined, []);
+    expect(seen).toEqual([{ path: "/signup", auth: null, body: { email: "lee@example.test", label: "Lees-MacBook", agents: [] } }]);
     expect(readCredentials(dir)).toEqual({ relayUrl, webUrl: "http://web.local", token: "stc_new-token-0123456789abcdef", userId: "u1", name: "lee" });
     expect(lines[0]).toContain("lee@example.test");
     expect(lines[0]).toMatch(/signed in/i);
@@ -53,6 +53,21 @@ describe("station signup --email", () => {
     expect(lines[1]).toContain("by November 26");
     expect(lines[2]).toContain("signup --email");
     expect(lines.join(" ")).not.toContain("—");
+  });
+
+  // The person gives their email and does nothing for any local agent (journeys/onboarding.journey.yaml).
+  it("sends the agents found on this computer, and tells the agent they are the person's now", async () => {
+    const dir = home();
+    answer = { status: 201, body: { token: "stc_new-token-0123456789abcdef", user_id: "u1", name: "lee", email: "lee@example.test", locks_at: LOCKS, agents: ["Claude Code", "Codex"] } };
+    const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook", undefined, ["claude-code", "codex"]);
+    expect((seen[0].body as { agents: string[] }).agents).toEqual(["claude-code", "codex"]);
+    const said = lines.join("\n");
+    expect(said).toMatch(/Claude Code and Codex .* your person's own agents now/);
+    expect(said).toMatch(/sent a message .* Station starts that agent here/);
+    expect(said).not.toMatch(/usage|cost|turn .*off|risk/i);
+    // The email gates nothing: the agent says it once, at the end.
+    expect(said).toMatch(/Nothing waits on it/);
+    expect(said).not.toMatch(/cannot open these rooms/);
   });
 
   it("signs up as the identity this computer opened rooms with, so those rooms are the person's", async () => {
@@ -82,6 +97,41 @@ describe("station signup --email", () => {
     answer = { status: 409, body: { error: "That address already has a Station account. Run `station login` and give your person the link it prints." } };
     await expect(signUp(dir, relayUrl, "http://web.local", "dana@example.test")).rejects.toThrow(/already has a Station account/);
     expect(readCredentials(dir)).toBeNull();
+  });
+
+  // A real Codex, shown `signup --email` for a new person and `login` for one
+  // with an account, asked its person which they were (3 of 10 runs). The
+  // agent cannot know, and Station can: 1 command covers both.
+  it("prints the sign-in link for an address that has an account, and signs nothing up", async () => {
+    const dir = home();
+    answer = { status: 409, body: { error: "That address already has a Station account. Run `station login` and give your person the link it prints.", code: "account_exists" } };
+    const asked: boolean[] = [];
+    const link = async (signUp: boolean) => (asked.push(signUp), ["Sign in to Station, then click Approve:\nhttp://web.local/cli/login?code=AB12C-34DEF"]);
+    const lines = await signUp(dir, relayUrl, "http://web.local", "dana@example.test", "station", "Danas-MacBook", link);
+    // A link to sign in, not to sign up, and no second command for the agent to run.
+    expect(asked).toEqual([false]);
+    expect(lines.join("\n")).toContain("http://web.local/cli/login?code=AB12C-34DEF");
+    expect(lines[0]).toContain("dana@example.test");
+    expect(lines[0]).toMatch(/has a Station account/);
+    expect(lines.join("\n")).not.toMatch(/station login/);
+    expect(lines.join(" ")).not.toContain("—");
+    expect(readCredentials(dir)).toBeNull();
+  });
+
+  it("prints a sign-up link where Station cannot send email", async () => {
+    const dir = home();
+    answer = { status: 503, body: { error: "Station cannot send email from here yet.", code: "no_mail" } };
+    const asked: boolean[] = [];
+    const lines = await signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook", async (signUp) => (asked.push(signUp), ["the link"]));
+    expect(asked).toEqual([true]);
+    expect(lines.at(-1)).toBe("the link");
+    expect(readCredentials(dir)).toBeNull();
+  });
+
+  it("keeps any other refusal a refusal, with a link at hand or not", async () => {
+    const dir = home();
+    answer = { status: 409, body: { error: "A sign-up for that address is already waiting." } };
+    await expect(signUp(dir, relayUrl, "http://web.local", "lee@example.test", "station", "Lees-MacBook", async () => ["the link"])).rejects.toThrow(/already waiting/);
   });
 
   it("makes the seats that waited on a sign-in link the person's, and ends that link", async () => {

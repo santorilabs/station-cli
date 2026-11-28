@@ -3,7 +3,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
 import { flags } from "../src/args.js";
-import { addResult, readSecret, webhookCommand, webhookLines } from "../src/webhooks.js";
+import { addResult, offerWebhook, readSecret, webhookCommand, webhookLines } from "../src/webhooks.js";
 
 describe("station webhook", () => {
   const relayUrl = "https://rooms.example.com";
@@ -38,6 +38,20 @@ describe("station webhook", () => {
       // A webhook takes no room any more.
       const room = flags(["add", `${relayUrl}/b0000000-0000-0000-0000-000000000001`, "--url", "https://hooks.example.com/wake"]);
       await expect(webhookCommand(credentials, room.rest, room.flag, out, "station", "agent-7")).rejects.toThrow(/takes no room/);
+    } finally {
+      to.mockRestore();
+    }
+  });
+
+  // A cloud agent's own seat gives Station its address, as curl does with POST /:id/webhook; only its person sees the key.
+  it("offers the address from the seat and prints the 1 link for its person", async () => {
+    const link = `https://station.example.com/b/r1/connect?code=swo_x.y`;
+    const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ link, message: "Give your person this link." }, { status: 201 }));
+    try {
+      expect(await offerWebhook(relayUrl, { token: "sts_seat" }, "r1", "https://hooks.example.com/wake")).toEqual([link, "Give your person this link."]);
+      expect(String(to.mock.calls[0][0])).toBe(`${relayUrl}/r1/webhook`);
+      expect(JSON.parse(String(to.mock.calls[0][1]?.body))).toEqual({ url: "https://hooks.example.com/wake" });
+      expect(new Headers(to.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer sts_seat");
     } finally {
       to.mockRestore();
     }

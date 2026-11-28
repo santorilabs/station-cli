@@ -97,11 +97,16 @@ export function openBrowser(url: string): void {
 /** The helper: polls the relay until the person answers the link, then
  * saves the sign-in. `station login-helper` runs it in its own process;
  * tests call it here. */
-export async function runHelper(home: string): Promise<void> {
+export async function runHelper(home: string, startStation: StartStation = async () => {}): Promise<void> {
   const pending = readPending(home);
   // A login.json with no device link is an older CLI's: its own helper finishes it.
-  if (pending?.device) await runDeviceHelper(home, pending);
+  if (pending?.device) await runDeviceHelper(home, pending, startStation);
 }
+
+/** Starts Station on this computer (its daemon), so the agents a sign-in
+ * made the person's can be started for a message. `station login-helper`
+ * passes the real one; tests pass their own. */
+export type StartStation = (home: string) => Promise<void>;
 
 type DeviceToken = {
   status?: "pending" | "declined";
@@ -116,7 +121,7 @@ type DeviceToken = {
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 type LoginReply = { id: string; pid: number; reply?: string };
 
-async function runDeviceHelper(home: string, pending: PendingLogin): Promise<void> {
+async function runDeviceHelper(home: string, pending: PendingLogin, startStation: StartStation): Promise<void> {
   const device = pending.device!;
   const file = files(home);
   const mine = () => readPending(home)?.verifier === pending.verifier;
@@ -166,6 +171,10 @@ async function runDeviceHelper(home: string, pending: PendingLogin): Promise<voi
       remove(file.login);
       if (answer.token) await carryGuest(home, pending.relayUrl, answer.token);
       else if (answer.secret) await carryGuest(home, pending.relayUrl, answer.secret, true);
+      // The person's own sign-in made the agents found here theirs: Station runs here so it can start them for a message.
+      if (answer.token && foundHere().length) {
+        await startStation(home).catch((error: unknown) => console.error(`station login: Station did not start on this computer, so it cannot start your agents yet: ${error instanceof Error ? error.message : String(error)}`));
+      }
       if (waited.length) return;
       try {
         while (replyState()?.id === tracking.id && Date.now() < deadline) {

@@ -75,7 +75,7 @@ export function keepAgentSeat(seatsPath: string, seat: Seat): void {
 
 export function authFor(seat: Seat, credentials: Credentials | null): Auth {
   const token = seat.via === "room" ? seat.roomToken : credentials?.relayUrl === seat.relayUrl ? credentials.token : null;
-  if (!token) throw new RelayError(401, "This computer is not signed in to this room's relay. Run station login, then station join again.");
+  if (!token) throw new RelayError(401, "This computer is not signed in to this room's relay. Run station signup --email <their email>, then station join again.");
   return { token, participant: seat.participantId };
 }
 

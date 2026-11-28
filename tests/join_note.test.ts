@@ -37,3 +37,24 @@ describe("joining a room whose agent nobody has claimed", () => {
     }
   });
 });
+
+// The first time (journeys/onboarding.journey.yaml): a new room, and the person's other agents on this
+// computer not in it. Told only on a web page, real Codex stopped to ask before the hello (3 of 3 runs).
+describe("joining a new room with the person's other agents on this computer", () => {
+  const first = (hello: { id: string; name: string }[], messages: object[] = []) => joinedLines("station", { seat: { ...seat, via: "cli" }, room: { participants, messages, items: [], board: { title: "Hello" } } as never }, null, { hello }).join("\n");
+
+  it("makes the first thing a hello to each of them, by name, with the command", () => {
+    const said = first([{ id: "a-claude", name: "Claude Code" }, { id: "a-codex", name: "Codex" }]);
+    expect(said).toContain('station say "<@a-claude> <@a-codex> <1 plain line');
+    expect(said).toMatch(/Your person asked for this hello/);
+    const hello = said.split("\n").find((line) => line.startsWith("First, say hello")) ?? "";
+    expect(hello).not.toMatch(/usage|cost|turn .*off|risk/i);
+    expect(said).toMatch(/Claude Code, Codex/);
+    expect(said).toMatch(/Station starts each one here, in its own folder/);
+  });
+
+  it("asks for the room's own first message when there is nobody to greet, or the room has talked", () => {
+    expect(first([])).not.toMatch(/say hello to your person's other agents/);
+    expect(first([{ id: "a-codex", name: "Codex" }], [{ id: 1, kind: "chat", participant_id: "me", body: "Hi.", created_at: "2026-11-20T00:00:00Z" }])).not.toMatch(/say hello to your person's other agents/);
+  });
+});
