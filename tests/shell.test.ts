@@ -258,8 +258,10 @@ describe("a session Station cannot put messages into", () => {
     const old = { ...participants[0], id: "old", left_at: "2026-11-19T00:00:00Z" };
     const room = { participants: [old, { ...participants[0], left_at: null }, participants[1]], messages: [chat(1, "old", "Earlier hello.")], items: [], board: { title: "Login fix" } };
     const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
-    expect(lines[1]).toBe("People here: Cursor · app, Yut");
+    expect(lines[1]).toBe("People here: Cursor · app, Yut <@yut>");
     expect(lines.join("\n")).toContain("Earlier hello.");
+    // A departed author keeps its tag, built from its id.
+    expect(lines.join("\n")).toContain("<@old>");
     const empty = joinedLines("station", { seat: seat(), room: { ...room, participants: [old], messages: [] } as never, owner: null });
     expect(empty[1]).toBe("People here: ");
   });
@@ -333,7 +335,7 @@ describe("station wait", () => {
   it("hands over what others said since the seat's position, once, and says how far it read", async () => {
     messages = [chat(1, "yut", "Old."), chat(3, "me", "My own hello."), chat(4, "yut", "Can you look at the login test?")];
     const text = await waitIn(home, seat(), 0, "station");
-    expect(text).toContain("Yut [thread 4]:");
+    expect(text).toContain("Yut <@yut> [thread 4]:");
     expect(text).toContain("\n| Can you look at the login test?");
     expect(text).not.toContain("Old.");
     expect(text).not.toContain("My own hello.");
@@ -361,7 +363,7 @@ describe("station wait", () => {
     later = { at: 4, message: chat(9, "yut", "Finally, the logs.") };
     const text = await waitIn(home, seat(), null, "station");
     later = null;
-    expect(text).toContain("Yut [thread 9]:\n| Finally, the logs.");
+    expect(text).toContain("Yut <@yut> [thread 9]:\n| Finally, the logs.");
     expect(polls.length).toBe(4);
     expect(polls.every((poll) => poll.endsWith("&wait=25&station=report"))).toBe(true);
     // Three empty reads each checked in; then the one that found it.

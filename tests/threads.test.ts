@@ -105,16 +105,16 @@ describe("the person's agents a seat can ask", () => {
   };
 
   it("are every agent not cut off, except the seat's own", () => {
-    expect(askable(mine, "a-claude")).toEqual(["Codex"]);
-    expect(askable(mine, null)).toEqual(["Claude Code", "Codex"]);
+    expect(askable(mine, "a-claude")).toEqual(["Codex <@a-codex>"]);
+    expect(askable(mine, null)).toEqual(["Claude Code <@a-claude>", "Codex <@a-codex>"]);
     expect(askable(null, null)).toEqual([]);
   });
 
-  it("come with the command that asks one, a name with a space quoted", () => {
-    const codex = askLine(["Codex"], "station");
-    expect(codex).toContain("Codex");
-    expect(codex).toContain('station say --to Codex "<what>"');
-    expect(askLine(["Claude Code", "Codex"], "station")).toContain('station say --to "Claude Code" "<what>"');
+  it("come with their <@id> and how to tag one with it", () => {
+    const codex = askLine(["Codex <@a-codex>"], "station");
+    expect(codex).toContain("Codex <@a-codex>");
+    expect(codex).toContain('put its <@id> in your message: station say "<@id> <what>"');
+    expect(codex).not.toContain("--to");
     expect(askLine([], "station")).toBeNull();
   });
 

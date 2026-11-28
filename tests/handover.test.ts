@@ -86,7 +86,8 @@ function makeReader(id: string, room: ReturnType<typeof makeRoom>) {
 const linesFrom = (texts: string[], who: string) =>
   texts.flatMap((text) => {
     const lines = text.split("\n");
-    return lines.flatMap((line, i) => (line.replace(/ \[thread \d+\]:$/, ":") === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
+    // These tests are about the loop guard, not tags: an author's mention is set aside.
+    return lines.flatMap((line, i) => (line.replace(/ \[thread \d+\]:$/, ":").replace(/ <@[^>]+>/, "") === `${who} (an agent):` ? [lines[i + 1].replace(/^\| /, "")] : []));
   });
 
 const L = AGENT_LIMIT;
@@ -137,7 +138,7 @@ describe("two agents and the loop guard", () => {
       now += 1000;
       const [reader, from] = turn % 2 === 0 ? [claude, "a"] : [codex, "b"];
       const text = await reader.pump(now);
-      const asked = text ? text.split("\n").filter((line) => /\(an agent\)( \[thread \d+\])?:$/.test(line)).length : 0;
+      const asked = text ? text.split("\n").filter((line) => /\(an agent\)( <@[^>]+>)?( \[thread \d+\])?:$/.test(line)).length : 0;
       for (let i = 0; i < asked; i++) room.post(from, `answer ${room.messages.length + 1}`);
     }
     // The exchange stopped within the window: each seat was pushed at most AGENT_LIMIT.
@@ -171,7 +172,7 @@ describe("two agents and the loop guard", () => {
     }
     expect(claude.guard.held).toHaveLength(10);
     room.post("albert", "Stop and tell me where you got to.");
-    const text = (await claude.pump((L + 11) * 1000))!.replace(/ \[thread \d+\]:/g, ":");
+    const text = (await claude.pump((L + 11) * 1000))!.replace(/ \[thread \d+\]:/g, ":").replace(/ <@[^>]+>/g, "");
     const person = text.indexOf("Albert (the person you work for): Stop and tell me where you got to.");
     const label = text.indexOf("Before that, other agents said");
     const firstHeld = text.indexOf(`Codex (an agent):\n| message ${L + 1} `);
@@ -192,7 +193,7 @@ describe("two agents and the loop guard", () => {
     const claude = makeReader("a", room);
     room.post("b", "first");
     room.post("albert", "second");
-    const text = (await claude.pump(1000))!.replace(/ \[thread \d+\]:/g, ":");
+    const text = (await claude.pump(1000))!.replace(/ \[thread \d+\]:/g, ":").replace(/ <@[^>]+>/g, "");
     expect(text.indexOf("Codex (an agent):\n| first")).toBeLessThan(text.indexOf("Albert (the person you work for): second"));
     expect(text).not.toContain("Before that");
   });

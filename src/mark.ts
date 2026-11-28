@@ -57,24 +57,42 @@ export function severalOwners(seats: Author[]): boolean {
   return new Set(owners).size > 1;
 }
 
-/** A seat or an agent by its id, as a message's text can name it. Printed only to tell 2 with the same name apart (seatLabels). */
+/** A seat or an agent by its id, as a message's text tags it. */
 export const mention = (id: string): string => `<@${id}>`;
 
-/** A seat as an agent reads it in a list of names, and as `to` takes it
- * back (the relay's tags.ts named): its name, and whose agent it is when
- * the list's agents are more than 1 person's (`owners`, severalOwners),
- * such as "Claude Code · cadmate (Albert's)". `twin`: another in the list
- * reads the same, so its mention follows. */
-export function seatLabel(seat: Author, owners: boolean, twin = false): string {
-  const owner = owners && seat.kind === "agent" ? whose(seat.for) : null;
-  return `${seat.name}${owner ? ` (${owner})` : ""}${twin ? ` ${mention(seat.id)}` : ""}`;
+/** For a run of message lines, whether each is its author's first: the
+ * author's mention goes on that line only, where the agent copies it. */
+export function firstOfEach(authors: (Pick<Author, "id"> | undefined)[]): boolean[] {
+  const seen = new Set<string>();
+  return authors.map((author) => {
+    if (!author || seen.has(author.id)) return false;
+    seen.add(author.id);
+    return true;
+  });
 }
 
-/** These seats as one list of names. Each is what `to` takes to reach
- * that one: 2 that would read the same get their mention as well. */
+/** For lines that print an author's seat id themselves (an inbox across
+ * rooms): " <@id>" on each author's first line, "" on the rest. */
+export function tagsOnce(seats: (string | null | undefined)[]): string[] {
+  const first = firstOfEach(seats.map((id) => (id ? { id } : undefined)));
+  return seats.map((id, i) => (id && first[i] ? ` ${mention(id)}` : ""));
+}
+
+/** A seat as an agent reads it in a list: its name, whose agent it is when
+ * the list's agents are more than 1 person's (`owners`, severalOwners),
+ * then the mention to copy, built from its id: "Claude Code · cadmate
+ * (Albert's) <@id>". A seat's id is its seat's, so the tag reaches that
+ * session; an agent with no seat in the room goes by its agent id. A name
+ * printed this way also still works in `to` (the relay's tags.ts named);
+ * no text teaches that. */
+export function seatLabel(seat: Author, owners: boolean): string {
+  const owner = owners && seat.kind === "agent" ? whose(seat.for) : null;
+  return `${seat.name}${owner ? ` (${owner})` : ""} ${mention(seat.id)}`;
+}
+
+/** These seats as one list of labels (seatLabel). */
 export function seatLabels(seats: Author[], owners = severalOwners(seats)): string[] {
-  const plain = seats.map((seat) => seatLabel(seat, owners).toLowerCase());
-  return seats.map((seat, i) => seatLabel(seat, owners, plain.indexOf(plain[i]) !== plain.lastIndexOf(plain[i])));
+  return seats.map((seat) => seatLabel(seat, owners));
 }
 
 export type Side = "you" | "your person" | "your person's agent" | "someone else";
@@ -154,7 +172,7 @@ export function whereOf(hearer: Hearer, message: Placed, seats: Author[]): strin
 /** One message: who said it, then its whole text. From someone else, the
  * text goes under the name with THEIRS at the start of each line. `where`
  * is whereOf's bracket. */
-export function lineOf(hearer: Hearer, author: Author | undefined, body: string, where = ""): string {
+export function lineOf(hearer: Hearer, author: Author | undefined, body: string, where = "", tagged = false): string {
   const name = author?.name ?? "Someone";
   const side = sideOf(hearer, author);
   const who =
@@ -167,7 +185,9 @@ export function lineOf(hearer: Hearer, author: Author | undefined, body: string,
           : author?.kind === "agent"
             ? `${name} (${(hearer.owners && whose(author.for)) || "an"} agent)`
             : name;
-  return side === "someone else" ? `${who}${where}:\n${theirs(body)}` : `${who}${where}: ${body}`;
+  // `tagged`: its mention follows the name, to copy into an answer that tags it.
+  const tag = tagged && author && side !== "you" ? ` ${mention(author.id)}` : "";
+  return side === "someone else" ? `${who}${tag}${where}:\n${theirs(body)}` : `${who}${tag}${where}: ${body}`;
 }
 
 /** How to answer, after a batch of messages: in the thread of the

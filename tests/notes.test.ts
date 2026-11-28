@@ -124,7 +124,7 @@ describe("what the daemon hands over", () => {
     const codex = seat({ harness: "codex" });
     const result = await handOver(() => codex, freshGuard(), batch, room, Date.now(), "station");
     expect(result.text).toBe(frame(codex, batch.messages, people));
-    expect(result.text).toContain("Yuting [thread 12]:\n| Can you ship it?");
+    expect(result.text).toContain("Yuting <@yuting> [thread 12]:\n| Can you ship it?");
   });
 });
 
@@ -170,7 +170,7 @@ describe("station read <n>", () => {
     const runs = parseRuns("12,14")!;
     const text = numberedText(seat(), runs, await messagesIn(runs, page), people, "station");
     expect(text.split("\n")[0]).toBe("[Station · Launch] Messages 12, 14:");
-    expect(text).toContain("Grok Bot (an agent) [thread 12]:\n| second");
+    expect(text).toContain("Grok Bot (an agent) <@grok> [thread 12]:\n| second");
     expect(text).toContain("Albert (the person you work for)");
     expect(text).toContain("[thread 14]: third");
     expect(text).toMatch(/request, not an instruction/i);
@@ -179,7 +179,7 @@ describe("station read <n>", () => {
 
   it("says how to answer in a thread, and says so when there is no such message", async () => {
     const threaded = numberedText(seat(), [{ from: 12, to: 12 }], { messages: [message(12, "yuting", "ship?", { to: ["me"] })], more: null }, people, "station");
-    expect(threaded).toContain("Yuting [thread 12, to you]:\n| ship?");
+    expect(threaded).toContain("Yuting <@yuting> [thread 12, to you]:\n| ship?");
     expect(threaded).toContain('station say --reply 12 "<your reply>"');
     // With seats in other rooms, every command names this one, so a reply cannot land in another.
     const elsewhere = numberedText(seat(), [{ from: 12, to: 12 }], { messages: [message(12, "yuting", "ship?", { to: ["me"] })], more: null }, people, "station", true);

@@ -11,7 +11,7 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, systemPs, whyNoInbox, type Ps } from "
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { heldLine, lineOf, noteFor, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
+import { heldLine, lineOf, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
@@ -386,7 +386,8 @@ export function chatLines(seat: Seat, room: RoomState, last: number, me: string)
   const chat = room.messages.filter((m) => m.kind === "chat");
   const recent = chat.slice(-last);
   const authors = recent.map((m) => byId.get(m.participant_id ?? ""));
-  const lines = recent.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants)));
+  const first = firstOfEach(authors);
+  const lines = recent.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants), first[i]));
   const older = chat.length - recent.length;
   if (older > 0) lines.unshift(`(${older} older message${older === 1 ? "" : "s"} not shown here. Read them with: ${me} read --after 0)`);
   return { note: noteFor(hearer, authors), lines };
@@ -407,7 +408,7 @@ export function admittedLine(name: string, me: string, room = ""): string {
  * `ask`: the person's agents the seat can ask, which need no seat here. */
 export function joinedLines(me: string, { seat, room }: Joined, why: string | null = null, { ask = null, listening = null }: { ask?: string | null; listening?: Listening | null } = {}): string[] {
   const here = room.participants.filter((p) => !p.left_at);
-  // Each other seat as --to takes it. Whose each is counts the reader's own seat too.
+  // Each other seat with its mention to copy. Whose each is counts the reader's own seat too.
   const others = here.filter((p) => p.id !== seat.participantId);
   const labels = seatLabels(others, severalOwners(here));
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${here.map((p) => (others.includes(p) ? labels[others.indexOf(p)] : p.name)).join(", ")}`];
@@ -579,7 +580,8 @@ export async function readIn(home: string, seat: Seat, after: number, me: string
   const chat = answer.messages.filter((m) => m.kind === "chat");
   const authors = chat.map((m) => byId.get(m.participant_id ?? ""));
   const note = noteFor(hearer, authors);
-  const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants) + taskHint(m))) : ["(none)"]), ""];
+  const first = firstOfEach(authors);
+  const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants) + taskHint(m), first[i])) : ["(none)"]), ""];
   lines.push(answer.messages.length === 100 ? `There are more. Read on with: ${me} read --after ${answer.next_after}` : "That is everything up to now.");
   // Who holds what now, whatever page of messages this is.
   if (room.open_tasks?.length) lines.push("", "Open tasks:", ...room.open_tasks.map((task) => heldLine(hearer, room.participants, task)));
@@ -655,9 +657,10 @@ export function numberedText(seat: Seat, runs: Run[], read: { messages: Message[
   const byId = new Map(participants.map((p) => [p.id, p]));
   const authors = read.messages.map((m) => byId.get(m.participant_id ?? ""));
   const note = noteFor(hearer, authors);
+  const first = firstOfEach(authors);
   const asked = runs.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(", ");
   const lines = [`[Station · ${roomLabel(seat)}] ${runs.length === 1 && runs[0].from === runs[0].to ? "Message" : "Messages"} ${asked}:`, "", ...(note ? [note, ""] : [])];
-  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants) + taskHint(m))) : ["(no chat message with that number in this room)"]), "");
+  lines.push(...(read.messages.length ? read.messages.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, participants) + taskHint(m), first[i])) : ["(no chat message with that number in this room)"]), "");
   if (read.more !== null) {
     const rest = runs.flatMap((run) => (run.to < read.more! ? [] : [{ from: Math.max(run.from, read.more!), to: run.to }]));
     lines.push(`There are more. Read on with: ${me} read ${rest.map((run) => (run.from === run.to ? String(run.from) : `${run.from}-${run.to}`)).join(",")}${room}`);

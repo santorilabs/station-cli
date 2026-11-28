@@ -1,7 +1,7 @@
 // What a session reads when room messages arrive: who in the room said
 // what, and whether that is the person the session works for. Claude Code
 // also marks it as from another session; Codex shows it as a user message.
-import { askedText, askNewsText, chatHeader, decisionText, hearerOf, lineOf, noteFor, threadHint, whereOf, type Hearer } from "./mark.js";
+import { askedText, askNewsText, chatHeader, decisionText, hearerOf, lineOf, noteFor, firstOfEach, threadHint, whereOf, type Hearer } from "./mark.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
 
@@ -71,7 +71,11 @@ export function frame(seat: Seat, messages: Message[], participants: Participant
   const hearer = hearerFor(seat, participants, command);
   const byId = new Map(participants.map((p) => [p.id, p]));
   const authorOf = (message: Message) => byId.get(message.participant_id ?? "");
-  const line = (message: Message) => lineOf(hearer, authorOf(message), message.body, whereOf(hearer, message, participants));
+  // Each author's mention on its first line only, across both lists.
+  const all = [...messages, ...before];
+  const firsts = firstOfEach(all.map(authorOf));
+  const first = new Map(all.map((message, i) => [message, firsts[i]]));
+  const line = (message: Message) => lineOf(hearer, authorOf(message), message.body, whereOf(hearer, message, participants), first.get(message));
   const note = noteFor(hearer, [...messages, ...before].map(authorOf));
   // Codex shows this as an ordinary user message, so the header says where it came from.
   // The mark goes before the messages: Codex cuts a long delivery at its end.

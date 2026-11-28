@@ -15,6 +15,7 @@ import { codexHome } from "./codex.js";
 import { type Credentials } from "./home.js";
 import { call } from "./relay.js";
 import { findProgram } from "./programs.js";
+import { mention } from "./mark.js";
 import { mcpCommand } from "./self.js";
 import type { LocalKind } from "./sessions.js";
 import { saveFolder } from "./starts.js";
@@ -72,21 +73,16 @@ export async function myAgents(credentials: Credentials | null): Promise<Mine | 
   return call<Mine>(credentials.relayUrl, "/me/agents", { token: credentials.token }).catch(() => null);
 }
 
-/** The person's agents a seat can ask by name, seated in the room or not:
- * every one not cut off, except the seat's own. */
+/** The person's agents a seat can tag, seated in the room or not, each
+ * with its mention: every one not cut off, except the seat's own. */
 export function askable(mine: Mine | null, own: string | null | undefined): string[] {
-  return (mine?.agents ?? []).filter((agent) => !agent.cut_off && agent.id !== own).map((agent) => agent.name);
+  return (mine?.agents ?? []).filter((agent) => !agent.cut_off && agent.id !== own).map((agent) => `${agent.name} ${mention(agent.id)}`);
 }
 
-/** `--to Codex`, or `--to "Claude Code"`. */
-export function toFlag(name: string): string {
-  return `--to ${name.includes(" ") ? `"${name}"` : name}`;
-}
-
-/** What a seat is told about the agents it can address, or null with none. */
-export function askLine(names: string[], me: string): string | null {
-  if (!names.length) return null;
-  return `Your person's agents, seated here or not: ${names.join(", ")}. Address one with: ${me} say ${toFlag(names[0])} "<what>"`;
+/** What a seat is told about the agents it can tag, or null with none. */
+export function askLine(agents: string[], me: string): string | null {
+  if (!agents.length) return null;
+  return `Your person's agents, seated here or not: ${agents.join(", ")}. To ask one, put its <@id> in your message: ${me} say "<@id> <what>"`;
 }
 
 /** The agents to offer a session that joins a room: on this computer,
@@ -136,12 +132,12 @@ export async function addDevin(credentials: Credentials, options: { org?: string
   const key = env[options.keyEnv];
   if (!key) throw new Usage(`Set ${options.keyEnv} to a Devin API key first. Station never takes the key on the command line. ${usage}`);
   const max = options.maxAcu === undefined ? 3 : Number(options.maxAcu);
-  const added = await call<{ agent: { name: string }; secret: string }>(credentials.relayUrl, "/me/agents", { token: credentials.token }, { body: { kind: "devin", devin: { org: options.org, key, max_acu_limit: max } } });
+  const added = await call<{ agent: { id: string; name: string }; secret: string }>(credentials.relayUrl, "/me/agents", { token: credentials.token }, { body: { kind: "devin", devin: { org: options.org, key, max_acu_limit: max } } });
   return [
     `Devin is your person's agent in Station now. When a message comes for it and no Devin session is listening, Station starts one in ${options.org} with that key, spending at most ${max} ACUs, or messages the session it started last.`,
     "Each session Station starts signs in as Devin for an hour, never as your person. For a session that should keep working past that, save this install secret in Devin as the secret STATION_INSTALL_SECRET. It is shown once:",
     added.secret,
-    `To ask it in a room, run: ${options.me} say --to Devin "<what to do>"`,
+    `To ask it in a room, run: ${options.me} say "${mention(added.agent.id)} <what to do>"`,
   ];
 }
 
@@ -166,7 +162,7 @@ export async function addAgent(home: string, credentials: Credentials, wanted: s
   }
   lines.push(
     `${agent.name} is your person's agent in Station now, in all their rooms, and runs on this computer. A message for it, from any room, goes into its last chat here when that chat is open, and continues that chat in the background when it is closed. With no chat here yet, Station starts ${agent.name} in ${options.cwd}.`,
-    `To ask it in a room, run: ${options.me} say ${toFlag(agent.name)} "<what to do>"`,
+    `To ask it in a room, run: ${options.me} say "${mention(added.agent.id)} <what to do>"`,
   );
   return lines;
 }
