@@ -30,7 +30,7 @@ export function decisionFrame(seat: Seat, decisions: Message[], participants: Pa
   return decisionText(roomLabel(seat), person, decisions.map((m) => ({ approved: m.event?.type === "approved", request: m.event?.request ?? "your request" })));
 }
 
-/** What became of this seat's own asks: an agent got it or took it,
+/** What became of this seat's own asks: an agent got it, took it or finished it,
  * Station could not reach an agent, or handed the ask to another, or the
  * agent holding it ran out of usage or let its lease lapse.
  * The event is about the sender's seat. */
