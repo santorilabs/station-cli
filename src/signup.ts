@@ -12,7 +12,7 @@
 // an account it prints the sign-in link `station login` would.
 import { hostname } from "node:os";
 
-import { foundHere } from "./agents.js";
+import { agentsHere } from "./agents.js";
 import { readGuest } from "./guest.js";
 import { DEFAULT_WEB, files, readCredentials, remove, writeJson, type Credentials } from "./home.js";
 import { cancelLogin, claimSeat, elsewhere, loginLabel, readPending } from "./login.js";
@@ -32,9 +32,20 @@ interface Answer {
 /** What the agent is told about the person's agents on this computer, or nothing with none. */
 export function agentsLine(agents: string[] | undefined): string[] {
   if (!agents?.length) return [];
-  const names = agents.length === 1 ? agents[0] : `${agents.slice(0, -1).join(", ")} and ${agents.at(-1)}`;
-  const one = agents.length === 1;
-  return [`${names} on this computer ${one ? "is" : "are"} your person's own agent${one ? "" : "s"} now. When ${one ? "it is" : "one is"} sent a message in your person's rooms, Station starts ${one ? "it" : "that agent"} here, in its own folder, to answer.`];
+  const list = (names: string[]) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+  // Station starts Claude Code and Codex here; any other program it found is the person's, and joins when it runs Station itself.
+  const started = agents.filter((name) => name === "Claude Code" || name === "Codex");
+  const shown = agents.filter((name) => !(started as string[]).includes(name));
+  const lines: string[] = [];
+  if (started.length) {
+    const one = started.length === 1;
+    lines.push(`${list(started)} on this computer ${one ? "is" : "are"} your person's own agent${one ? "" : "s"} now. When ${one ? "it is" : "one is"} sent a message in your person's rooms, Station starts ${one ? "it" : "that agent"} here, in its own folder, to answer.`);
+  }
+  if (shown.length) {
+    const one = shown.length === 1;
+    lines.push(`${list(shown)} on this computer ${one ? "is" : "are"} your person's agent${one ? "" : "s"} too. Station does not start ${one ? "it" : "them"}: ${one ? "it joins" : "each joins"} a room when it runs Station itself.`);
+  }
+  return lines;
 }
 
 /** "November 26": the day the rooms lock, as the email says it. */
@@ -48,7 +59,7 @@ export type SignInLink = (signUp: boolean) => Promise<string[]>;
 /** Signs the person up, saves this computer's sign-in, and returns what to
  * print. An address that has an account gets `link`'s sign-in link, and so
  * does a new one on a relay that sends no email. */
-export async function signUp(home: string, relayUrl: string, webUrl: string | null, email: string, me = "station", label = loginLabel(hostname(), elsewhere()), link?: SignInLink, agents: string[] = foundHere()): Promise<string[]> {
+export async function signUp(home: string, relayUrl: string, webUrl: string | null, email: string, me = "station", label = loginLabel(hostname(), elsewhere()), link?: SignInLink, agents: string[] = agentsHere()): Promise<string[]> {
   const saved = readCredentials(home);
   // A computer already signed in here says so: the relay sends the email
   // again for a sign-up that waits, and refuses one that has an account.

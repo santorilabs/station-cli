@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { openSync } from "node:fs";
 import { hostname } from "node:os";
 
-import { foundHere } from "./agents.js";
+import { agentsHere, foundHere } from "./agents.js";
 import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
 import { carryGuest } from "./guest.js";
 import { call, RelayError, siteOf } from "./relay.js";
@@ -275,7 +275,7 @@ export async function startLogin(
     ...(claims.length ? { claims } : {}),
   };
   const device = await call<{ code: string; proof: string; expires_at: string }>(relayUrl, "/api/device/start", null, {
-    body: { label: pending.label, agent: asAgent, ...(asAgent ? {} : { agents: foundHere() }) },
+    body: { label: pending.label, agent: asAgent, ...(asAgent ? {} : { agents: agentsHere() }) },
   });
   const link = new URL("/cli/login", site);
   link.searchParams.set("code", device.code);

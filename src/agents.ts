@@ -16,7 +16,7 @@ import { type Credentials } from "./home.js";
 import { call } from "./relay.js";
 import { findProgram } from "./programs.js";
 import { mention } from "./mark.js";
-import { mcpCommand } from "./self.js";
+import { mcpCommand, onPath } from "./self.js";
 import type { LocalKind } from "./sessions.js";
 import { saveFolder } from "./starts.js";
 import { Usage } from "./usage.js";
@@ -56,6 +56,21 @@ export const LOCAL_AGENTS: LocalAgent[] = [
 ];
 
 const installed = (agent: LocalAgent, env: NodeJS.ProcessEnv) => findProgram(agent.kind, env) !== null && existsSync(agent.home(env));
+
+/** The other agent programs Station knows (sessions.ts PROGRAMS), by the command each installs. Station
+ * does not start them: on sign-up and sign-in they become the person's agents, shown in their rooms,
+ * and each joins a room when it runs Station itself. Devin runs in its own cloud, never here. */
+const PROGRAM_COMMANDS: Record<string, string> = { cursor: "cursor-agent", gemini: "gemini", copilot: "copilot", grok: "grok" };
+
+/** The other agent programs on this computer's PATH (PROGRAM_COMMANDS). */
+export function programsHere(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.entries(PROGRAM_COMMANDS).filter(([, command]) => onPath(command, env) !== null).map(([kind]) => kind);
+}
+
+/** Every agent this computer finds on itself, for sign-up and sign-in: the local agents Station starts, then the other programs. */
+export function agentsHere(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [...foundHere(env), ...programsHere(env)];
+}
 
 /** The kinds of local agent installed on this computer: its program (on PATH or in its app, programs.ts) and its own folder. */
 export function foundHere(env: NodeJS.ProcessEnv = process.env): LocalKind[] {
