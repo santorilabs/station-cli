@@ -101,12 +101,19 @@ export function lastChat(seats: Seat[], agent: string): Seat | null {
   return seats.filter((seat) => seat.agentId === agent && (seat.harness === "claude-code" || seat.harness === "codex")).sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0] ?? null;
 }
 
+export function wakeCredentials(home: string): Credentials | null {
+  const credentials = readCredentials(home);
+  if (!credentials?.agent) return credentials;
+  return credentials.allowHooks !== undefined && credentials.secret ? { ...credentials, token: credentials.secret } : null;
+}
+
 export function createWaking(deps: WakingDeps) {
   const { home, log } = deps;
   const start = deps.start ?? startAgent;
   const limitOf = deps.limitOf ?? ((harness: Harness, id: string) => agentLimit(harness, id));
   const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome));
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
+  const openJoined = (seat: Seat) => !seat.left && isOpen(seat);
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : lastClaudeFolder(claudeHome())));
   /** Where a run of its own starts: the folder the agent last worked in
@@ -254,14 +261,11 @@ export function createWaking(deps: WakingDeps) {
 
   async function handle(credentials: Credentials, wake: Wake): Promise<void> {
     const kind = wake.agent.kind;
-    if (!isLocalKind(kind)) {
-      await answer(credentials, wake, "failed", `this computer cannot start ${wake.agent.name}`);
-      return;
-    }
     // The session it is for (sent to it, or the one that began the thread), while its window is open;
     // else the agent's last chat here: its newest Claude Code or Codex window, in any room.
-    const asked = wake.seat ? deps.seats().find((seat) => seat.participantId === wake.seat && seat.agentId === wake.agent.id) : undefined;
-    const last = wake.seat_only ? asked ?? null : (asked && isOpen(asked) ? asked : lastChat(deps.seats(), wake.agent.id));
+    const seats = credentials.agent ? deps.seats().filter(openJoined) : deps.seats();
+    const asked = wake.seat ? seats.find((seat) => seat.participantId === wake.seat && seat.agentId === wake.agent.id) : undefined;
+    const last = wake.seat_only ? asked ?? null : (asked && isOpen(asked) ? asked : lastChat(seats, wake.agent.id));
     const key = `${wake.agent.id}:${last ? last.sessionId : wake.room}`;
     // One run per ask, however often it is handed out.
     const ask = `${wake.agent.id}:${wake.room}:${wake.message}`;
@@ -275,8 +279,12 @@ export function createWaking(deps: WakingDeps) {
         return;
       }
       // Someone else's ask: Station starts the agent only for its own person.
-      if (wake.may_start === false) {
-        await answer(credentials, wake, "failed", `Station starts ${wake.agent.name} only for messages from its own person or their agents, and no window of it is open here`);
+      if (credentials.agent || wake.may_start === false) {
+        await answer(credentials, wake, "failed", credentials.agent ? "no window of it is open on this computer" : `Station starts ${wake.agent.name} only for messages from its own person or their agents, and no window of it is open here`);
+        return;
+      }
+      if (!isLocalKind(kind)) {
+        await answer(credentials, wake, "failed", `this computer cannot start ${wake.agent.name}`);
         return;
       }
       const before = runs.get(key);
@@ -319,8 +327,11 @@ export function createWaking(deps: WakingDeps) {
     running: () => runs.size > 0,
     /** One read of the relay's wakes. */
     async once(waitSeconds = 25): Promise<WakeAnswer | null> {
-      const credentials = readCredentials(home);
-      if (!credentials || credentials.agent) return null;
+      const credentials = wakeCredentials(home);
+      if (!credentials || (credentials.agent && !deps.seats().some(openJoined))) {
+        installsOn = false;
+        return null;
+      }
       const got = await call<WakeAnswer>(credentials.relayUrl, `/cli/wakes?wait=${waitSeconds}&seat_only=1`, { token: credentials.token });
       installsOn = got.installs.some((install) => install.on);
       for (const wake of got.wakes) {
@@ -335,7 +346,7 @@ export function createWaking(deps: WakingDeps) {
       while (!stopped) {
         try {
           const got = await this.once();
-          if (!got) await sleep(30_000);
+          if (!got) await sleep(wakeCredentials(home)?.agent ? 1_000 : 30_000);
         } catch (error) {
           log(`wakes not read: ${error instanceof Error ? error.message : String(error)}`);
           await sleep(15_000);

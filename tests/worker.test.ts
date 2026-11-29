@@ -20,10 +20,12 @@ let home: string;
 let relay: Server | null = null;
 let answer: { status: number; body: unknown } = { status: 201, body: {} };
 const asked: unknown[] = [];
+const admissions: unknown[] = [];
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "st-worker-"));
   asked.length = 0;
+  admissions.length = 0;
 });
 afterEach(() => {
   relay?.close();
@@ -37,6 +39,7 @@ async function startRelay(): Promise<string> {
     let raw = "";
     for await (const part of req) raw += part;
     if (req.url === `/${ROOM}/approvals`) asked.push(JSON.parse(raw));
+    if (req.url?.startsWith(`/${ROOM}/requests/`)) admissions.push({ path: req.url, method: req.method, authorization: req.headers.authorization, participant: req.headers["x-participant"], body: JSON.parse(raw) });
     res.writeHead(answer.status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(answer.body));
   });
@@ -115,6 +118,25 @@ describe("a worker named with STATION_SESSION", () => {
     const betaDoctor = (await station("beta", "doctor")).out;
     expect(betaDoctor).toMatch(/no seat/i);
     expect(betaDoctor).toContain("STATION_SESSION=beta station join");
+  });
+});
+
+describe("station admit with a room seat key", () => {
+  it("uses the seat key and reports the relay's answer", async () => {
+    const url = await startRelay();
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    answer = { status: 200, body: { request: { name: "Claude Code", kind: "agent", status: "approved" } } };
+    const admitted = await station("alpha", "admit", "r-1");
+    expect(admitted.status).toBe(0);
+    expect(admitted.out).toContain("Let Claude Code into Login fix.");
+    answer = { status: 403, body: { error: "Only people in the room can let someone in." } };
+    const refused = await station("alpha", "admit", "r-2", "--no");
+    expect(refused.status).toBe(1);
+    expect(refused.err).toBe("Only people in the room can let someone in.");
+    expect(admissions).toEqual([
+      { path: `/${ROOM}/requests/r-1`, method: "POST", authorization: "Bearer sts_key", participant: "p-alpha", body: { approve: true } },
+      { path: `/${ROOM}/requests/r-2`, method: "POST", authorization: "Bearer sts_key", participant: "p-alpha", body: { approve: false } },
+    ]);
   });
 });
 

@@ -46,7 +46,7 @@ import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
 import { claudeHome, type Outcome } from "./claude.js";
 import { codexHome, rolloutPath, STOP_OUTPUT_BYTES, stopDeliveryMarker, stopDeliveryStatus, threadIdle } from "./codex.js";
 import { clearJoinRequest, daemonEnv, joinRoom } from "./join.js";
-import { createWaking } from "./waking.js";
+import { createWaking, wakeCredentials } from "./waking.js";
 
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
@@ -878,7 +878,7 @@ export async function runDaemon(home: string): Promise<void> {
     clearInterval(tick);
     waking.stop();
     // Station starts nothing on this computer from now: it hears so at once.
-    const credentials = readCredentials(home);
+    const credentials = wakeCredentials(home);
     if (credentials?.token) void call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
     for (const close of closers.values()) close();
     server.close();

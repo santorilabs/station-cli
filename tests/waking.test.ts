@@ -465,6 +465,20 @@ describe("the agent's last chat", () => {
     expect(outcomes()).toEqual([["started", null]]);
   });
 
+  it("uses the open joined chat on a linked device, not a newer chat that left", async () => {
+    const linked = { ...credentials, agent: true, token: "sti_test", secret: "sti_test", allowHooks: false };
+    writeJson(join(home, "credentials.json"), linked);
+    const joined = seat({ left: false });
+    const departed = seat({ participantId: "seat-other", sessionId: "thread-other", joinedAt: "2026-11-22T00:00:00Z" });
+    const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+    const { made } = waking([joined, departed], { isOpen: () => true, deliver });
+    await made.handle(linked, wake({ seat: departed.participantId }));
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledWith(joined, expect.any(String), expect.any(String));
+    joined.left = true;
+    expect(await made.once()).toBeNull();
+  });
+
   it("continues that same chat in the background when it is closed, as that chat's session", async () => {
     const chat = seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-other", cwd: work, joinedAt: "2026-11-21T05:00:00Z" });
     const runs: Started[] = [];

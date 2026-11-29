@@ -631,11 +631,10 @@ async function main(argv: string[]): Promise<number> {
       const request = flag("request") ?? args[0];
       if (!request) throw new Usage(`${me} admit <request> [--no]`);
       const seat = mySeat(home, inSession(), flag("room"));
-      if (seat.via !== "cli") throw new Usage("This seat joined with a room token, so it cannot let anyone in. The person you work for can, from the card in the room.");
       // --approve=false is the action's own input, as mutate has it.
       const approve = flag("no") === undefined && flag("approve") !== "false";
-      // room_admit, as the person, the same as an agent through station mcp.
-      const answered = await useTool<{ name: string; kind: string; status: string }>(signedIn(home), "room_admit", { room: seat.roomId, request, approve });
+      const auth = authFor(seat, readCredentials(home));
+      const { request: answered } = await call<{ request: { name: string; kind: string; status: string } }>(seat.relayUrl, `/${seat.roomId}/requests/${encodeURIComponent(request)}`, auth, { body: { approve } });
       out(answered.status === "approved" ? `Let ${answered.name} into ${roomLabel(seat)}.` : `Said no to ${answered.name} in ${roomLabel(seat)}.`);
       // Another agent starts reading the room now: the moment what this one is working on has a reader.
       if (answered.status === "approved" && answered.kind === "agent") out(admittedLine(answered.name, me, flag("room") ? ` --room ${seat.roomId}` : ""));
