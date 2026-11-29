@@ -119,14 +119,11 @@ type DeviceToken = {
 };
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-type LoginReply = { id: string; pid: number; reply?: string };
 
 async function runDeviceHelper(home: string, pending: PendingLogin, startStation: StartStation): Promise<void> {
   const device = pending.device!;
   const file = files(home);
   const mine = () => readPending(home)?.verifier === pending.verifier;
-  const replyState = () => readJson<LoginReply | null>(file.loginReply, null);
-  const tracking = { id: pending.verifier, pid: process.pid };
   const deadline = Date.parse(device.expires_at);
   // Why the relay last failed to answer, while it still does not.
   let down: string | null = null;
@@ -167,7 +164,6 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
       };
       const waited = readPending(home)?.claims ?? [];
       writeJson(file.credentials, credentials);
-      if (!waited.length) writeJson(file.loginReply, tracking);
       remove(file.login);
       if (answer.token) await carryGuest(home, pending.relayUrl, answer.token);
       else if (answer.secret) await carryGuest(home, pending.relayUrl, answer.secret, true);
@@ -175,21 +171,8 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
       if (answer.token && foundHere().length) {
         await startStation(home).catch((error: unknown) => console.error(`station login: Station did not start on this computer, so it cannot start your agents yet: ${error instanceof Error ? error.message : String(error)}`));
       }
-      if (waited.length) return;
-      try {
-        while (replyState()?.id === tracking.id && Date.now() < deadline) {
-          const result = await poll<{ reply: string | null }>("/api/device/hello");
-          if (replyState()?.id !== tracking.id) return;
-          if (result?.reply) {
-            writeJson(file.loginReply, { ...tracking, reply: result.reply });
-            return;
-          }
-          await pause(1500);
-        }
-      } finally {
-        const last = replyState();
-        if (last?.id === tracking.id && !last.reply) remove(file.loginReply);
-      }
+      // Tells the page this computer finished signing in, so it can say Connected. Older pages waited here for a typed reply; there is none to wait for.
+      if (!waited.length) await poll("/api/device/hello");
       return;
     }
     if (!mine()) return;
@@ -197,24 +180,6 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
     throw new Error("This sign-in link expired. Run station login again.");
   } catch (error) {
     if (mine()) writeJson(file.login, { ...readPending(home), error: error instanceof Error ? error.message : String(error) });
-  }
-}
-
-export function takeDeviceReply(home: string, id?: string): string | null {
-  const path = files(home).loginReply;
-  const state = readJson<LoginReply | null>(path, null);
-  if (!state?.reply || (id && state.id !== id)) return null;
-  remove(path);
-  return state.reply;
-}
-
-export async function waitForDeviceReply(home: string, id: string, deadline: number): Promise<string | null> {
-  for (;;) {
-    const state = readJson<LoginReply | null>(files(home).loginReply, null);
-    if (state?.id !== id) return null;
-    if (state.reply) return takeDeviceReply(home, id);
-    if (!alive(state.pid) || Date.now() >= deadline) return null;
-    await pause(250);
   }
 }
 
@@ -280,7 +245,6 @@ export async function startLogin(
   const link = new URL("/cli/login", site);
   link.searchParams.set("code", device.code);
   if (signUp) link.searchParams.set("signup", "1");
-  remove(files(home).loginReply);
   pending.device = { proof: device.proof, expires_at: device.expires_at };
   pending.url = link.toString();
   writeJson(files(home).login, pending);
@@ -330,7 +294,6 @@ export async function finishLogin(home: string, waitMs: number, waitForCode = tr
 export function cancelLogin(home: string): void {
   const pending = readPending(home);
   remove(files(home).login);
-  remove(files(home).loginReply);
   if (pending?.pid && pending.pid !== process.pid && alive(pending.pid)) process.kill(pending.pid, "SIGTERM");
 }
 

@@ -30,7 +30,6 @@ export const files = (home: string) => ({
   mcpTools: join(home, "tools-mcp.json"),
   /** A `station login` under way (login.ts). */
   login: join(home, "login.json"),
-  loginReply: join(home, "login-reply.json"),
   /** This computer's own identity while it has no sign-in (guest.ts). */
   guest: join(home, "guest.json"),
   /** This install's own id (installId). */

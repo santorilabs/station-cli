@@ -21,7 +21,7 @@ import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { codexHooksJoinLine, hooksJoinLine, removeCodexHooks, removeHooks } from "./hooks.js";
 import { taskHint, admittedLine, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
-import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, takeDeviceReply, waitingAt, waitForDeviceReply } from "./login.js";
+import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, roomFor, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
 import { letInText, tagsOnce } from "./mark.js";
@@ -220,10 +220,6 @@ async function main(argv: string[]): Promise<number> {
     await finishLogin(home, 15_000);
     await agentSignIn();
   }
-  if (!["login", "login-helper", "signup", "logout", "daemon", "mcp", undefined].includes(command)) {
-    const reply = takeDeviceReply(home);
-    if (reply) console.error(`Reply to your connection message: ${reply}`);
-  }
 
   // The sign-in link, as `station login` starts it: for the person, or in
   // Claude Code and Codex for that one agent of theirs. `signup` prints the
@@ -240,7 +236,7 @@ async function main(argv: string[]): Promise<number> {
     // This computer signs in as its person, and its Claude Code and Codex use that: an agent's sign-in would replace it.
     if (asAgent && saved && !saved.agent && !saved.secret) throw new Usage(`This computer is signed in as ${saved.name}, and its agents use that. Run ${me} login --agent on the agent's own machine, or ${me} logout first.`);
     const login = await startLogin(home, relayUrl, webUrl, signUp, undefined, remote, [], asAgent?.trim() ?? null);
-    return { login, remote, lines: [`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Approve:\n${login.url}`, "The link works for ten minutes. Your person can open it on any computer."] };
+    return { login, remote, lines: [`${signUp ? "Sign up for Station" : "Sign in to Station"}, then click Connect:\n${login.url}`, "The link works for ten minutes. Your person can open it on any computer."] };
   };
 
   switch (command) {
@@ -276,8 +272,6 @@ async function main(argv: string[]): Promise<number> {
       // Only this login's own sign-in counts, not one saved before it.
       if (!credentials || same(credentials)) throw new Error(`Nobody finished signing in. Run ${me} login again.`);
       out(signedInLine(credentials, me));
-      const reply = await waitForDeviceReply(home, login.verifier, Date.parse(login.device!.expires_at));
-      if (reply) out(`Reply to your connection message: ${reply}`);
       return 0;
     }
 

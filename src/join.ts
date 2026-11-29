@@ -486,7 +486,7 @@ export function afterThisSession(me: string, agent: string, wait: string | null)
     `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch --agent <which agent you are, such as codex>\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),
-    `If this computer is not signed in, run \`${me} signup --email <their email>\`. If it prints a link, give it to your person privately, and run the step after they click Approve. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
+    `If this computer is not signed in, run \`${me} signup --email <their email>\`. If it prints a link, give it to your person privately, and run the step after they click Connect. If this session ends first, nothing is set up: tell your person so, and give them the step's command, starting with \`cd\` to this folder's full path.`,
   ].join("\n");
 }
 

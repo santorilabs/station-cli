@@ -74,7 +74,7 @@ export async function signUp(home: string, relayUrl: string, webUrl: string | nu
     answer = await call<Answer>(relayUrl, "/signup", auth ?? (guest ? { token: guest.token } : null), { body: { email, label, agents } });
   } catch (error) {
     if (!link || !(error instanceof RelayError)) throw error;
-    const give = "Give the person you work for this link, in your own chat. This computer is signed in once they click Approve.";
+    const give = "Give the person you work for this link, in your own chat. This computer is signed in once they click Connect.";
     if (error.code === "account_exists") return [`${email} already has a Station account, so nothing new was made. ${give}`, ...(await link(false))];
     if (error.code === "no_mail") return [`Station cannot send email from here, so the person signs up on its site. ${give}`, ...(await link(true))];
     throw error;

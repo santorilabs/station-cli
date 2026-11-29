@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { agentSignIn } from "../src/agentToken.js";
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { addClaim, cancelLogin, elsewhere, finishLogin, loginLabel, readPending, runHelper, startLogin, takeDeviceReply, waitingAt } from "../src/login.js";
+import { addClaim, cancelLogin, elsewhere, finishLogin, loginLabel, readPending, runHelper, startLogin, waitingAt } from "../src/login.js";
 import { siteOf } from "../src/relay.js";
 import { signedIn } from "../src/rooms.js";
 
@@ -92,25 +92,27 @@ describe("login", () => {
         join(import.meta.dirname, "../src/cli.ts"), "login", "--remote=false", "--relay", relayUrl,
       ], { env: { ...process.env, STATION_HOME: dir, STATION_WEB_URL: "" }, timeout: 5000 });
       expect(stderr).toBe("");
-      expect(stdout).toMatch(/Approve/i);
+      expect(stdout).toMatch(/click Connect/);
       expect(stdout).toContain("http://web.sandbox/cli/login?code=12345-ABCDE");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("starts a device link, polls with its private proof, saves consent and reads the reply", async () => {
+  it("starts a device link, polls with its private proof, saves consent and tells the page it connected once", async () => {
     const dir = home();
     const guest = { relayUrl, token: "stc_guest-token-0123456789abcdef", userId: "guest" };
     writeJson(files(dir).guest, guest);
     const { started, helper } = await start(dir, { asAgent: "Grok Bot" });
     expect(started.url).toBe(`${DEFAULT_WEB}/cli/login?code=12345-ABCDE`);
+    const before = seen.length;
     await helper();
     expect(readCredentials(dir)).toMatchObject({ name: "Grok Bot", agent: true, allowHooks: true, token: "" });
     expect(JSON.parse(seen.find((call) => call.path === "/api/device/token")!.body)).toEqual({ proof: deviceProof, seats: [] });
     expect(seen).toContainEqual({ path: "/me/carry", auth: "Bearer str_grok-secret-0123456789abcdef", body: JSON.stringify({ from: guest.token }) });
-    expect(takeDeviceReply(dir)).toBe("I can reach you");
-    expect(takeDeviceReply(dir)).toBeNull();
+    // 1 hello, so the page says Connected; no waiting for a reply typed on the page.
+    expect(seen.slice(before).filter((call) => call.path === "/api/device/hello")).toHaveLength(1);
+    expect(existsSync(join(dir, "login-reply.json"))).toBe(false);
   });
   it("sends the local agents installed here with the person's own sign-in, and none with an agent's", async () => {
     const dir = home();
@@ -154,8 +156,8 @@ describe("login", () => {
     // The keys of its unsigned seats go with the sign-in; the relay claims them once the person approves. No claim link is answered.
     expect(JSON.parse(seen.filter((call) => call.path === "/api/device/token").at(-1)!.body)).toEqual({ proof: deviceProof, seats: ["sts_unsigned-one", "sts_unsigned-two"] });
     expect(seen.filter(({ path }) => /claim/.test(path))).toEqual([]);
-    // The connection message's reply still comes back.
-    expect(takeDeviceReply(dir)).toBe("I can reach you");
+    // The page hears this computer connected.
+    expect(seen.filter((call) => call.path === "/api/device/hello")).toHaveLength(1);
   });
 
   it("signs in as one agent with --agent: its secret is saved, never the person's token, and every command trades it", async () => {

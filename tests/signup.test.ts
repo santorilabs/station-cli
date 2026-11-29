@@ -106,7 +106,7 @@ describe("station signup --email", () => {
     const dir = home();
     answer = { status: 409, body: { error: "That address already has a Station account. Run `station login` and give your person the link it prints.", code: "account_exists" } };
     const asked: boolean[] = [];
-    const link = async (signUp: boolean) => (asked.push(signUp), ["Sign in to Station, then click Approve:\nhttp://web.local/cli/login?code=AB12C-34DEF"]);
+    const link = async (signUp: boolean) => (asked.push(signUp), ["Sign in to Station, then click Connect:\nhttp://web.local/cli/login?code=AB12C-34DEF"]);
     const lines = await signUp(dir, relayUrl, "http://web.local", "dana@example.test", "station", "Danas-MacBook", link);
     // A link to sign in, not to sign up, and no second command for the agent to run.
     expect(asked).toEqual([false]);
