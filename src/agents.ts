@@ -60,7 +60,7 @@ const installed = (agent: LocalAgent, env: NodeJS.ProcessEnv) => findProgram(age
 /** The other agent programs Station knows (sessions.ts PROGRAMS), by the command each installs. Station
  * does not start them: on sign-up and sign-in they become the person's agents, shown in their rooms,
  * and each joins a room when it runs Station itself. Devin runs in its own cloud, never here. */
-const PROGRAM_COMMANDS: Record<string, string> = { cursor: "cursor-agent", gemini: "gemini", copilot: "copilot", grok: "grok" };
+const PROGRAM_COMMANDS: Record<string, string> = { cursor: "cursor-agent", gemini: "gemini", copilot: "copilot", grok: "grok", antigravity: "agy" };
 
 /** The other agent programs on this computer's PATH (PROGRAM_COMMANDS). */
 export function programsHere(env: NodeJS.ProcessEnv = process.env): string[] {

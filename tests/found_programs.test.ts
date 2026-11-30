@@ -13,11 +13,11 @@ import { agentsLine } from "../src/signup.js";
 describe("the agents a computer finds besides Claude Code and Codex", () => {
   it("are the programs Station knows that are on PATH, by the command each installs", () => {
     const bin = mkdtempSync(join(tmpdir(), "station-bin-"));
-    for (const command of ["cursor-agent", "gemini", "grok", "not-an-agent"]) {
+    for (const command of ["cursor-agent", "gemini", "grok", "agy", "not-an-agent"]) {
       writeFileSync(join(bin, command), "#!/bin/sh\n");
       chmodSync(join(bin, command), 0o755);
     }
-    expect(programsHere({ PATH: bin })).toEqual(["cursor", "gemini", "grok"]);
+    expect(programsHere({ PATH: bin })).toEqual(["cursor", "gemini", "grok", "antigravity"]);
     expect(programsHere({ PATH: "" })).toEqual([]);
   });
 

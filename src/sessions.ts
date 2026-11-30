@@ -133,7 +133,7 @@ function programAbove(from: number, ps: Ps): string | null {
  * Code and Codex are found by their own sessions (callingAgent), never by a
  * program name alone: a shell whose Claude Code session Station cannot see
  * is not taken for it. */
-export type Program = "devin" | "cursor" | "gemini" | "copilot" | "grok";
+export type Program = "devin" | "cursor" | "gemini" | "copilot" | "grok" | "antigravity";
 
 export const PROGRAMS: Record<Program, { name: string; programs: string[]; prefix?: string; env?: string }> = {
   // Devin's process is devin-remote-<version>, cut to 15 characters on Linux ("devin-remote-0.").
@@ -145,6 +145,8 @@ export const PROGRAMS: Record<Program, { name: string; programs: string[]; prefi
   copilot: { name: "Copilot", programs: [], env: "COPILOT_CLI" },
   // Grok Build's process is grok: the harness matrix's Grok cells reported it (User-Agent "agent grok", 871 relay calls to Nov 25).
   grok: { name: "Grok Build", programs: ["grok"] },
+  // Antigravity sets ANTIGRAVITY_AGENT in its shell commands; its CLI binary is agy.
+  antigravity: { name: "Antigravity", programs: ["agy"], env: "ANTIGRAVITY_AGENT" },
 };
 
 /** Which known agent program this shell runs in: the nearest program above
@@ -162,7 +164,7 @@ export function shellProgram(env: NodeJS.ProcessEnv = process.env, program: stri
  * steps. Any other agent runs `wait` after each reply and whenever idle. */
 export type Listening = { line: (wait: string) => string };
 
-export const LISTENING: Record<"copilot" | "grok" | "gemini" | "cursor", Listening> = {
+export const LISTENING: Record<"copilot" | "grok" | "gemini" | "cursor" | "antigravity", Listening> = {
   copilot: {
     line: (wait) => `Read new messages with: ${wait}, started with your bash tool in the background (mode "async", not detach). Then end your turn. When it ends, Copilot starts a new turn with what it printed: act on it, then start that same command again. Ask your person to choose "don't ask again" for it once, so restarting it needs no approval.`,
   },
@@ -174,6 +176,9 @@ export const LISTENING: Record<"copilot" | "grok" | "gemini" | "cursor", Listeni
   },
   cursor: {
     line: (wait) => `Read new messages with: ${wait}. Cursor's Shell tool can wake a chat when a background command prints a matching line; Station has not tested it with Cursor. Start the wait with block_until_ms 0 and notify_on_output {"pattern":"^\\\\[Station · "}, then end your turn. If no turn starts when a message comes, run it after each reply and whenever idle instead.`,
+  },
+  antigravity: {
+    line: (wait) => `Read new messages with: ${wait}, started in the background (run_command with WaitMsBeforeAsync: 500 and IsDaemon: true; leaving IsDaemon false blocks your person's chat queue). Then end your turn. When a message arrives, Antigravity wakes you in a new turn with what it printed: act on it, then start that same command again.`,
   },
 };
 

@@ -178,6 +178,9 @@ describe("a session Station cannot put messages into", () => {
       // Cursor's shell variable, under a runtime that says nothing.
       expect(joinBody("Agent", inFolder("/work/api", "node", { ...empty, CURSOR_AGENT: "1" }))).toMatchObject({ agent_program: "cursor" });
       expect(joinBody("Agent", inFolder("/work/api", "grok"))).toMatchObject({ agent_program: "grok" });
+      // Antigravity sets ANTIGRAVITY_AGENT in its desktop/IDE shells; its CLI binary is agy.
+      expect(joinBody("Agent", inFolder("/work/api", "node", { ...empty, ANTIGRAVITY_AGENT: "1" }))).toMatchObject({ agent_program: "antigravity" });
+      expect(joinBody("Agent", inFolder("/work/api", "agy"))).toMatchObject({ agent_program: "antigravity" });
       // A program Station does not know names no agent: its session does. Nor
       // does Claude Code's program name alone, when Station cannot see its session.
       for (const comm of ["opencode", "claude"]) {
@@ -252,12 +255,17 @@ describe("a session Station cannot put messages into", () => {
     expect(said("gemini")).toContain("add them only if your person says yes");
     expect(said("cursor")).toContain("Station has not tested it with Cursor");
     expect(said("cursor")).toContain('notify_on_output {"pattern":"^\\\\[Station · "}');
+    expect(said("antigravity")).toContain(`station wait --room ${ROOM}`);
+    expect(said("antigravity")).toContain("WaitMsBeforeAsync: 500");
+    expect(said("antigravity")).toContain("IsDaemon: true");
     for (const agent of Object.keys(LISTENING) as (keyof typeof LISTENING)[]) expect(said(agent)).not.toContain("--seconds 240");
     // Found by the program that runs the shell, or Gemini's own variable.
     expect(listeningFor({ COPILOT_CLI: "1" }, "mainthread")).toBe(LISTENING.copilot);
     expect(listeningFor({}, "grok")).toBe(LISTENING.grok);
     expect(listeningFor({ GEMINI_CLI: "1" }, "node")).toBe(LISTENING.gemini);
     expect(listeningFor({}, "cursor-agent")).toBe(LISTENING.cursor);
+    expect(listeningFor({ ANTIGRAVITY_AGENT: "1" }, "node")).toBe(LISTENING.antigravity);
+    expect(listeningFor({}, "agy")).toBe(LISTENING.antigravity);
     expect(listeningFor({}, "opencode")).toBeNull();
     expect(listeningFor({}, null)).toBeNull();
   });

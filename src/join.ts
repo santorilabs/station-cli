@@ -319,7 +319,7 @@ export async function joinRoom(
   const unknown = session.harness === "shell" && !session.host && !session.program && !credentials?.agent;
   // A name the seat kept is resent, unless it is only the folder name older CLIs added by default.
   const keptName = kept?.name && kept.name !== `${who} · ${place}` ? kept.name : null;
-  const name = (options.name ?? keptName ?? (session.name ? `${who} · ${session.name}` : unknown && !ID_LIKE.test(place) ? `${who} · ${place}` : null))?.slice(0, 80) ?? null;
+  const name = (options.name ?? keptName ?? (session.name ? `${who} · ${session.name}` : unknown && place && !ID_LIKE.test(place) ? `${who} · ${place}` : null))?.slice(0, 80) ?? null;
   const body = joinBody(name, session, options.client);
   if (invite && !token) body.invite_token = invite;
   const joinWith = async (bearer: string | null, resuming = false): Promise<JoinAnswer> => {
