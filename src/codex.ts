@@ -283,7 +283,14 @@ export function rolloutPath(home: string, thread: string): string | null {
 /** Each day's rollouts, newest day first and newest first within it. */
 function* rolloutDays(home: string): Generator<string[]> {
   const root = join(home, "sessions");
-  const down = (dir: string) => (existsSync(dir) ? readdirSync(dir).sort().reverse() : []);
+  // A file where a folder is expected (Finder's .DS_Store), or a folder gone since it was listed, holds no threads.
+  const down = (dir: string) => {
+    try {
+      return readdirSync(dir).sort().reverse();
+    } catch {
+      return [];
+    }
+  };
   for (const year of down(root))
     for (const month of down(join(root, year)))
       for (const day of down(join(root, year, month))) {

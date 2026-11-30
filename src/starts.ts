@@ -18,7 +18,7 @@ import { existsSync } from "node:fs";
 import { files, readJson, writeJson } from "./home.js";
 import { fromMessage, type Limit } from "./limits.js";
 import { findProgram, programName } from "./programs.js";
-import type { LocalKind } from "./sessions.js";
+import { isLocalKind, type LocalKind } from "./sessions.js";
 
 /** What the relay asks the daemon to start (wake.ts in the relay). */
 export interface Wake {
@@ -71,6 +71,30 @@ export function saveFolder(home: string, agent: string, cwd: string): void {
 export function folderOf(home: string, agent: string): string | null {
   const value = readJson<Record<string, unknown>>(startsFile(home), {})[`${agent}:folder`];
   return typeof value === "string" ? value : null;
+}
+
+/** A chat Station continued in the background, and its kind. The run joins
+ * as a shell with the chat's own session id (waking.ts), so in the chat's
+ * own room the daemon's row for it reads as a shell's from then on. This is
+ * what still says the row is the agent's chat. */
+export function saveChat(home: string, session: string, kind: LocalKind): void {
+  const starts = readJson<Record<string, unknown>>(startsFile(home), {});
+  if (starts[`chat:${session}`] !== kind) writeJson(startsFile(home), { ...starts, [`chat:${session}`]: kind });
+}
+
+/** Takes a chat off that record: it cannot be continued any more (deleted), so its row is a shell's and nothing else. */
+export function forgetChat(home: string, session: string): void {
+  const { [`chat:${session}`]: gone, ...rest } = readJson<Record<string, unknown>>(startsFile(home), {});
+  if (gone !== undefined) writeJson(startsFile(home), rest);
+}
+
+/** The chats Station continued in the background here, by session id. */
+export function chatsOf(home: string): Record<string, LocalKind> {
+  const chats: Record<string, LocalKind> = {};
+  for (const [key, value] of Object.entries(readJson<Record<string, unknown>>(startsFile(home), {}))) {
+    if (key.startsWith("chat:") && isLocalKind(value)) chats[key.slice("chat:".length)] = value;
+  }
+  return chats;
 }
 
 /** The session a started agent of this agent in this room acts as: the same one every time. */

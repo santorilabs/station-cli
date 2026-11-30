@@ -10,7 +10,7 @@ import { startedSession } from "../src/sessions.js";
 import { claudeArgs, codexArgs, loadStarts, planFor, startAgent, startedSessionId, startPrompt, type Started, type Wake } from "../src/starts.js";
 import { createWaking } from "../src/waking.js";
 import { lastFolder as lastClaudeFolder } from "../src/claude.js";
-import { lastFolder } from "../src/codex.js";
+import { lastFolder, rolloutPath, threadIdle } from "../src/codex.js";
 
 // The daemon is the local install of the person's Claude Code and Codex.
 // For each wake the relay sends it, it puts the ask into an open window of
@@ -189,6 +189,23 @@ describe("a wake on this computer", () => {
     expect(lastFolder(codex)).toBe(home);
     // An older chat resumed today writes to its old rollout: it is the one worked in last.
     at("2026/11/20", "rollout-2026-11-20T10-00-00-a.jsonl", 4_000);
+    expect(lastFolder(codex)).toBe(work);
+    rmSync(codex, { recursive: true, force: true });
+  });
+
+  it("reads past a file that sits where Codex keeps a year, a month or a day of threads", () => {
+    const codex = mkdtempSync(join(tmpdir(), "station-codex-"));
+    const thread = "019a0000-0000-7000-8000-000000000001";
+    mkdirSync(join(codex, "sessions", "2026", "10", "30"), { recursive: true });
+    mkdirSync(join(codex, "sessions", "2026", "11", "02"), { recursive: true });
+    const rollout = join(codex, "sessions", "2026", "10", "30", `rollout-2026-10-30T10-00-00-${thread}.jsonl`);
+    writeFileSync(rollout, [{ type: "session_meta", payload: { cwd: work } }, { type: "event_msg", payload: { type: "task_started" } }, { type: "event_msg", payload: { type: "task_complete" } }].map((line) => JSON.stringify(line)).join("\n"));
+    // What Finder leaves in a folder a person opened: it sorts after every month, so a thread from an earlier month is looked for past it.
+    for (const folder of [["sessions"], ["sessions", "2026"], ["sessions", "2026", "11"]]) writeFileSync(join(codex, ...folder, ".DS_Store"), "");
+    expect(rolloutPath(codex, thread)).toBe(rollout);
+    // The daemon asks this from a timer and before it reads a room, where a throw ends it.
+    expect(threadIdle(codex, thread)).toBe(true);
+    expect(rolloutPath(codex, "019a0000-0000-7000-8000-00000000dead")).toBeNull();
     expect(lastFolder(codex)).toBe(work);
     rmSync(codex, { recursive: true, force: true });
   });
@@ -488,6 +505,106 @@ describe("the agent's last chat", () => {
     expect(joined).toEqual(["thread-desktop codex"]);
     // Not a thread of its own: nothing kept for the room.
     expect(loadStarts(home)["agent-codex:room-1"]).toBeUndefined();
+  });
+
+  /** Seats as the daemon keeps them: one row per session and room, so a run's join (a shell with the
+   * chat's own session id) replaces the chat's row in that room, and its leave marks the row left. */
+  function daemonSeats(seats: Seat[]) {
+    return {
+      seats: () => seats,
+      join: async (session: { id: string; cwd: string }, url: string) => {
+        const room = url.split("/").pop()!;
+        const joined = seat({ sessionId: session.id, roomId: room, harness: "shell", cwd: session.cwd, left: false, joinedAt: "2026-11-23T00:00:00Z" });
+        seats.splice(0, seats.length, ...seats.filter((one) => !(one.sessionId === joined.sessionId && one.roomId === joined.roomId)), joined);
+        return joined;
+      },
+      leave: (gone: Seat) => void seats.splice(0, seats.length, ...seats.map((one) => (one.sessionId === gone.sessionId && one.roomId === gone.roomId ? { ...one, left: true } : one))),
+    };
+  }
+
+  it("continues that same chat for the next ask too, when the ask came in the chat's own room", async () => {
+    // The agent's newest chat sat in the ask's room; an older chat of it sat in another.
+    const seats = [
+      seat({ harness: "codex", sessionId: "thread-desktop", cwd: work, joinedAt: "2026-11-21T05:00:00Z" }),
+      seat({ harness: "codex", sessionId: "thread-older", roomId: "room-other", participantId: "seat-older", cwd: work, joinedAt: "2026-11-20T05:00:00Z" }),
+    ];
+    const runs: Started[] = [];
+    const { made } = waking(seats, { ...daemonSeats(seats), isOpen: () => false, start: async (plan, _w, _r, _s, o) => (runs.push(plan), o?.onStart?.(), { code: 0, why: "", limit: null, resume: plan.resume }) });
+    await made.handle(credentials, wake({ message: 12 }));
+    await made.handle(credentials, wake({ message: 13 }));
+    // Not the older chat from the other room, and not a session that knows nothing of the first ask.
+    expect(runs.map((plan) => plan.resume)).toEqual(["thread-desktop", "thread-desktop"]);
+
+    // The person opens the chat again to see the work: the next ask goes into that window.
+    const delivered: string[] = [];
+    const { made: reopened } = waking(seats, { ...daemonSeats(seats), isOpen: (one) => one.sessionId === "thread-desktop" && one.harness === "codex", deliver: async (chat) => (delivered.push(chat.sessionId), { kind: "delivered" }), start: async (plan) => (runs.push(plan), { code: 0, why: "", limit: null, resume: plan.resume }) });
+    await reopened.handle(credentials, wake({ message: 14 }));
+    expect(delivered).toEqual(["thread-desktop"]);
+    expect(runs).toHaveLength(2);
+  });
+
+  it("stops going back to a chat that was deleted: the ask after it starts a run of its own, and a passing failure keeps the chat", async () => {
+    // The chat was deleted in Codex; its folder is still there.
+    const seats = [seat({ harness: "codex", sessionId: "thread-desktop", cwd: work })];
+    const runs: Started[] = [];
+    let why = "codex stopped with code 1: Error: thread/resume failed: no rollout found for thread id thread-desktop";
+    const { made } = waking(seats, {
+      ...daemonSeats(seats),
+      isOpen: () => false,
+      start: async (plan, _w, _r, _s, o) => {
+        runs.push(plan);
+        o?.onStart?.();
+        return plan.resume === "thread-desktop" ? { code: 1, why, limit: null, resume: plan.resume } : { code: 0, why: "", limit: null, resume: "thread-new" };
+      },
+    });
+    await made.handle(credentials, wake({ message: 12 }));
+    await made.handle(credentials, wake({ message: 13 }));
+    // The second ask does not try the deleted chat again.
+    expect(runs.map((plan) => plan.resume)).toEqual(["thread-desktop", null]);
+    expect(outcomes().map(([outcome]) => outcome)).toEqual(["started", "failed", "started"]);
+    await made.handle(credentials, wake({ message: 14 }));
+    expect(runs[2].resume).toBe("thread-new");
+
+    // A failure that says nothing about the chat being gone (the network, a crash) keeps the chat for the next ask.
+    const kept = [seat({ harness: "codex", sessionId: "thread-desktop", roomId: "room-2", cwd: work })];
+    runs.length = 0;
+    why = "codex stopped with code 1: stream disconnected before completion";
+    const { made: again } = waking(kept, { ...daemonSeats(kept), isOpen: () => false, start: async (plan, _w, _r, _s, o) => (runs.push(plan), o?.onStart?.(), { code: 1, why, limit: null, resume: plan.resume }) });
+    await again.handle(credentials, wake({ room: "room-2", message: 20 }));
+    await again.handle(credentials, wake({ room: "room-2", message: 21 }));
+    expect(runs.map((plan) => plan.resume)).toEqual(["thread-desktop", "thread-desktop"]);
+  });
+
+  it("holds an ask that comes while the chat's background run is under way until the run ends, and never puts it into the run", async () => {
+    const seats = [seat({ harness: "codex", sessionId: "thread-desktop", cwd: work })];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let running = false;
+    const runs: number[] = [];
+    const deliver = vi.fn(async () => ({ kind: "delivered" as const }));
+    const { made } = waking(seats, {
+      ...daemonSeats(seats),
+      // While it runs, the run's own process holds the session: by its files the chat looks open.
+      isOpen: (one) => running && one.sessionId === "thread-desktop" && one.harness === "codex",
+      deliver,
+      start: async (plan, w, _r, _s, o) => {
+        runs.push(w.message);
+        running = true;
+        o?.onStart?.();
+        if (w.message === 12) await gate;
+        running = false;
+        return { code: 0, why: "", limit: null, resume: plan.resume };
+      },
+    });
+    const first = made.handle(credentials, wake({ message: 12 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = made.handle(credentials, wake({ message: 13 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(outcomes()).toEqual([["started", null], ["queued", null]]);
+    release();
+    await Promise.all([first, second]);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(runs).toEqual([12, 13]);
   });
 
   it("waits while the open chat is busy, saying queued, then puts it in", async () => {

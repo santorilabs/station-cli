@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
+import { connect } from "node:net";
 import { basename, join, resolve } from "node:path";
 
 import { KNOWN_PEER_PROTOCOL, claudeHome, systemPs, whyNoInbox, type Ps } from "./claude.js";
@@ -115,6 +116,38 @@ export async function ensureDaemon(home: string): Promise<void> {
     if (existsSync(paths.socket) && (await answers(paths.socket))) return;
   }
   throw new Error(`The Station daemon did not start. See ${paths.log}.`);
+}
+
+/** Whether nothing listens on the daemon's socket: no file, or one a dead
+ * daemon left. A daemon too busy to answer still takes the connection, so
+ * it is not gone, and no second one is started beside it. */
+export function daemonGone(socketPath: string): Promise<boolean> {
+  if (!existsSync(socketPath)) return Promise.resolve(true);
+  return new Promise((done) => {
+    const socket = connect(socketPath);
+    socket.once("connect", () => {
+      socket.destroy();
+      done(false);
+    });
+    socket.once("error", () => done(true));
+  });
+}
+
+/** For a seat the daemon holds: only the daemon brings the room's messages
+ * into the session, and `say`, `wait` and the MCP tools work without it. So
+ * when none listens (the computer restarted, it crashed) they start it
+ * again, as `station join` does. Null once one runs; else why new messages
+ * do not arrive, in words for the agent. */
+export async function daemonHolds(home: string, session: AgentSession | null, seat: Seat, start: (home: string) => Promise<void> = ensureDaemon): Promise<string | null> {
+  if (!seatDelivers(seat) || !(await daemonGone(files(home).socket))) return null;
+  // A daemon started inside Codex's sandbox could not see the thread (takeSeat).
+  if (session?.harness === "codex" && session.codex.pid === 0) return "New messages do not arrive in this session: Station is not running on this computer, and Codex's sandbox cannot start it. Run the same command again with full access.";
+  try {
+    await start(home);
+    return null;
+  } catch (error) {
+    return `New messages do not arrive in this session: ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 
 /** The calling session's seat, in `room` when given. */
@@ -387,6 +420,7 @@ export async function joinRoom(
     ...(joined.participant.agent_id ? { agentId: joined.participant.agent_id } : {}),
     cwd: session.cwd,
     ...(session.harness === "codex" ? { codexHome: resolve(codexHome()) } : {}),
+    ...(session.harness === "claude-code" ? { claudeHome: resolve(claudeHome()) } : {}),
   };
   return { seat, room: joined };
 }

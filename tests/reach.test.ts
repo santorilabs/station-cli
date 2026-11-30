@@ -307,6 +307,23 @@ it("returns a vetoed Stop batch to the Codex queue exactly once", async () => {
   expect(queued().split("Check the build")).toHaveLength(2);
 }, 20_000);
 
+it("queues more than Codex takes at once as whole messages over several deliveries, each receipted for what it carried", async () => {
+  const { state, tick, queued, receipts } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
+  // Four messages of 5,000 characters: more than the 14,336 bytes one Codex delivery keeps.
+  const bodies = ["First", "Second", "Third", "Fourth"].map((word) => `${word} message ${word[0].repeat(5000)}`);
+  state.bodies = bodies;
+  tick();
+  await expect.poll(queued, { timeout: 10_000 }).toContain(bodies[3]);
+  for (const body of bodies) expect(queued().split(body)).toHaveLength(2);
+  expect(queued()).not.toContain("cut short");
+  // No receipt says a message went in with a delivery that did not carry it.
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through).at(-1)).toBe(13);
+  const delivered = receipts.filter((r) => r.through) as { through: number; messages: number[] }[];
+  expect(delivered.length).toBeGreaterThan(1);
+  expect(delivered[0].through).toBeLessThan(13);
+  expect(delivered.flatMap((r) => r.messages)).toEqual([10, 11, 12, 13]);
+}, 30_000);
+
 it.each(["no hooks", "continued turn", "no rollout to confirm Stop"] as const)("keeps the Codex queue as fallback after %s", async (scenario) => {
   const { home, sessionId, state, tick, queued, receipts } = await setup(true, ROOM, (seat) => [seat], false, clockPreload, false, true);
   if (scenario !== "no hooks") {
@@ -505,11 +522,12 @@ it("leaves a seat its session took before hooks were allowed to station wait", a
 
 /** A Claude Code profile apart from the daemon's, with this session's registry entry: `pid` a live
  * process (this test's) or one that is gone, as Claude Code killed with -9 leaves it. */
-function otherProfile(sessionId: string, pid: number): string {
+function otherProfile(sessionId: string, pid: number, inbox = false): string {
   const profile = join(dir, "profile-b");
   mkdirSync(join(profile, "sessions"), { recursive: true });
   const procStart = execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], { encoding: "utf8", env: { ...process.env, TZ: "UTC" } }).trim();
-  writeFileSync(join(profile, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId, cwd: dir, peerProtocol: 1, procStart }));
+  writeFileSync(join(profile, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId, cwd: dir, peerProtocol: 1, procStart, ...(inbox ? { messagingSocketPath: join(dir, "inbox.sock") } : {}) }));
+  if (inbox) writeFileSync(join(profile, "sessions", `${pid}.k1.key`), JSON.stringify({ peerToken: "peer", procStart }), { mode: 0o600 });
   return profile;
 }
 
@@ -537,6 +555,25 @@ it("keeps the seat of a session that runs under another Claude Code profile, fou
   await ticks(1);
   expect((await hook("PostToolUse")).text).toContain("Check the build");
 }, 30_000);
+
+it("keeps the seat of a session with no hooks that joined under another Claude Code profile, and puts its messages and an ask into it", async () => {
+  // The seat says which profile its session runs under (its join wrote it); the daemon's own has no entry for it.
+  const { home, sessionId, state, got, receipts, answers, tick } = await setup(false, ROOM, (seat) => [{ ...seat, claudeHome: join(dir, "profile-b") }], false, clockAndDatePreload);
+  otherProfile(sessionId, process.pid, true);
+  const { ticks } = hooksFor(home, sessionId, "", tick);
+  state.quiet = true;
+  // Three minutes on the daemon's clock: past the two a session may be missing for.
+  await ticks(6);
+  expect((await ask(files(home).socket, { op: "list" })).seats?.map((seat) => seat.left ?? false)).toEqual([false]);
+  state.quiet = false;
+  await ticks(1);
+  await expect.poll(() => got.length, { timeout: 10_000 }).toBe(1);
+  expect(receipts.map((one) => one.waiting ?? "").filter((why) => /not open|not running/.test(why))).toEqual([]);
+  // An ask to the agent goes into that open window: nothing is started for it.
+  state.wake = true;
+  await expect.poll(() => answers.map((answer) => answer.outcome), { timeout: 20_000 }).toEqual(["started"]);
+  expect(got).toHaveLength(2);
+}, 60_000);
 
 it("drops the seat of a killed session whose Stop hook still asks, and reports nothing delivered after", async () => {
   // Claude Code killed with -9: its registry entry stays, its process is gone, its Stop hook runs on.

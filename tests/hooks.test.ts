@@ -1,7 +1,7 @@
 // Station's hooks in Claude Code: what `station join` writes into Claude
 // Code's settings once the person allowed it, and what the hook script
 // (hook/hook.mjs) does with the daemon's answers.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -124,6 +124,25 @@ describe("writing and taking out the hooks", () => {
     writeFileSync(hooksFile(unreadable), "{ not json");
     expect(hooksReady(home, unreadable).failed).toMatch(/is not JSON Station can read, so Station left it alone/);
   });
+
+  it("station logout takes them out of every Claude Code profile a seat joined under, not only the one it runs in", () => {
+    const home = temp();
+    const [here, other] = [temp(), temp()];
+    for (const profile of [here, other]) installHooks(home, { CLAUDE_CONFIG_DIR: profile }, HOOK_SOURCE, "/usr/bin/node");
+    // A session under the other profile joined a room: its seat says which profile (join.ts).
+    writeFileSync(join(home, "seats.json"), JSON.stringify([{ harness: "claude-code", sessionId: "s1", relayUrl: "https://rooms.station.site", roomId: "r1", roomTitle: null, participantId: "p1", name: "Claude Code", via: "cli", roomToken: null, ownerSeat: null, after: 0, joinedAt: "2026-11-29T00:00:00Z", left: true, claudeHome: other }]));
+    // Not signed in, so logout calls no relay. Every home it may read is a scratch one.
+    const ran = spawnSync(process.execPath, ["--import", "tsx", join(import.meta.dirname, "../src/cli.ts"), "logout"], {
+      env: { ...process.env, HOME: home, STATION_HOME: home, CLAUDE_CONFIG_DIR: here, CODEX_HOME: join(home, "codex") },
+      encoding: "utf8",
+    });
+    expect(ran.status).toBe(0);
+    for (const profile of [here, other]) {
+      const settings = hooksFile({ CLAUDE_CONFIG_DIR: profile });
+      expect(hasStationHooks(JSON.parse(readFileSync(settings, "utf8")))).toBe(false);
+      expect(ran.stdout).toContain(`Took Station's hooks out of ${settings}.`);
+    }
+  }, 60_000);
 });
 
 /** A daemon stand-in on a socket: answers each request with `answer`, and keeps what it was asked. */

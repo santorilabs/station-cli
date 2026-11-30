@@ -25,7 +25,8 @@ import { openSync } from "node:fs";
 import { hostname } from "node:os";
 
 import { agentsHere, foundHere } from "./agents.js";
-import { DEFAULT_WEB, files, readCredentials, readJson, remove, writeJson, type Credentials } from "./home.js";
+import { systemPs } from "./claude.js";
+import { DEFAULT_WEB, files, readCredentials, readJson, remove, withLock, writeJson, type Credentials } from "./home.js";
 import { carryGuest } from "./guest.js";
 import { call, RelayError, siteOf } from "./relay.js";
 import { loadSeats } from "./seats.js";
@@ -68,6 +69,10 @@ export interface PendingLogin {
   claims?: { roomId: string; key: string }[];
   /** Set by the helper once it polls. */
   pid?: number;
+  /** When that process started (processStart), set with `pid`: what tells
+   * the helper from a later process the system gave its number to. Absent
+   * in a file an older CLI's helper wrote, or where the system cannot say. */
+  pidStart?: string | null;
   url?: string;
   /** Set by the helper when the sign-in failed. */
   error?: string;
@@ -86,6 +91,38 @@ function alive(pid: number | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+/** How long past its link's deadline a helper may still be ending its last poll. */
+const HELPER_SLACK_MS = 60_000;
+
+/** Whether the login's helper may still be at work. A helper stops at its
+ * link's deadline. Later than that the pid in login.json is not the helper,
+ * whoever has the number now: a helper killed before it could clean up (the
+ * computer restarted) leaves its pid behind, and the system gives the
+ * number to another process, which must not be waited on or signalled. */
+function helping(pending: PendingLogin): boolean {
+  const deadline = pending.device ? Date.parse(pending.device.expires_at) : pending.startedAt + LISTEN_MS;
+  // A file that does not say when its link ends is judged by the pid alone, as before.
+  if (Number.isFinite(deadline) && Date.now() >= deadline + HELPER_SLACK_MS) return false;
+  if (!alive(pending.pid)) return false;
+  // Inside the link's time the number may be another process's too: it started at another time than the helper wrote down.
+  return pending.pidStart ? processStart(pending.pid!) === pending.pidStart : true;
+}
+
+/** When a process started, as the system says it (the clock ticks in /proc
+ * on Linux, else what `ps -o lstart=` prints). Null when the process is
+ * gone or the system cannot say. */
+export function processStart(pid: number): string | null {
+  return (systemPs(pid, "starttime") ?? systemPs(pid, "lstart"))?.replace(/\s+/g, " ").trim() || null;
+}
+
+/** Whether that pid is surely this login's helper: by its number and by its
+ * start. Only then is it signalled. A file with no start written down gives
+ * no proof, and its helper needs no signal: it ends by itself within a poll
+ * once login.json is no longer its own (`mine` in runDeviceHelper). */
+function isHelper(pending: PendingLogin): boolean {
+  return Boolean(pending.pid && pending.pid !== process.pid && pending.pidStart) && helping(pending);
 }
 
 export function openBrowser(url: string): void {
@@ -140,8 +177,13 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
         return null;
       },
     );
-  if (!mine()) return;
-  writeJson(file.login, { ...readPending(home), pid: process.pid });
+  // Every change to login.json is one turn under its lock, so a seat a join adds at this moment (addClaim) is not written over.
+  const marked = withLock(file.login, () => {
+    if (!mine()) return false;
+    writeJson(file.login, { ...readPending(home), pid: process.pid, pidStart: processStart(process.pid) });
+    return true;
+  });
+  if (!marked) return;
   try {
     while (mine() && Date.now() < deadline) {
       // The seats this computer joined with no sign-in go with it: once the person approves, the relay makes them theirs.
@@ -179,7 +221,9 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
     if (down) throw new Error(`Station could not be reached at ${pending.relayUrl} (${down}), so this sign-in did not finish. Run station login again once it answers.`);
     throw new Error("This sign-in link expired. Run station login again.");
   } catch (error) {
-    if (mine()) writeJson(file.login, { ...readPending(home), error: error instanceof Error ? error.message : String(error) });
+    withLock(file.login, () => {
+      if (mine()) writeJson(file.login, { ...readPending(home), error: error instanceof Error ? error.message : String(error) });
+    });
   }
 }
 
@@ -227,7 +271,9 @@ export async function startLogin(
   const site = await siteOf(relayUrl, webUrl);
   // A newer login replaces one still polling.
   const before = readPending(home);
-  if (before?.pid && before.pid !== process.pid && alive(before.pid)) process.kill(before.pid, "SIGTERM");
+  if (before?.pid && isHelper(before)) process.kill(before.pid, "SIGTERM");
+  /** The seats this link is started for, when a join started it (ownerLines in join.ts). */
+  const joining = asAgent ? [] : claims;
   // Seats an earlier link was to make the person's stay on the new one.
   if (!asAgent && before?.relayUrl === relayUrl) claims = [...(before.claims ?? []).filter((one) => !claims.some((it) => it.key === one.key)), ...claims];
   const pending: PendingLogin = {
@@ -242,12 +288,27 @@ export async function startLogin(
   const device = await call<{ code: string; proof: string; expires_at: string }>(relayUrl, "/api/device/start", null, {
     body: { label: pending.label, agent: asAgent, ...(asAgent ? {} : { agents: agentsHere() }) },
   });
+  // Two joins at the same moment on a computer with no sign-in: each found no link waiting and asked
+  // for its own. The one that gets here second rides on the first one's link, as it would have a
+  // moment later (addClaim). Saving its own would stop the first link's helper, and that link, which
+  // its agent has already handed on, would sign nobody in. The link asked for here is never used.
+  // The look and the save are one turn under the file's lock, so two joins cannot both save.
   const link = new URL("/cli/login", site);
   link.searchParams.set("code", device.code);
   if (signUp) link.searchParams.set("signup", "1");
   pending.device = { proof: device.proof, expires_at: device.expires_at };
   pending.url = link.toString();
-  writeJson(files(home).login, pending);
+  const first = withLock(files(home).login, () => {
+    if (joining.length && readPending(home)?.verifier !== before?.verifier) {
+      let waiting: string | null = null;
+      for (const claim of joining) waiting = claimOnto(home, relayUrl, claim) ?? waiting;
+      const theirs = readPending(home);
+      if (waiting && theirs) return { ...theirs, url: waiting };
+    }
+    writeJson(files(home).login, pending);
+    return null;
+  });
+  if (first) return first;
   launch(home);
   return { ...pending, url: pending.url };
 }
@@ -279,7 +340,7 @@ export async function finishLogin(home: string, waitMs: number, waitForCode = tr
       // The helper's own words are a whole sentence already.
       throw new Error(pending.error);
     }
-    if (!alive(pending.pid) && (pending.pid || !pending.device || Date.now() - pending.startedAt >= 20_000)) {
+    if (!helping(pending) && (pending.pid || !pending.device || Date.now() - pending.startedAt >= 20_000)) {
       // The helper is gone without a word: the login is over.
       if (readPending(home)?.verifier === pending.verifier) remove(files(home).login);
       continue;
@@ -294,12 +355,17 @@ export async function finishLogin(home: string, waitMs: number, waitForCode = tr
 export function cancelLogin(home: string): void {
   const pending = readPending(home);
   remove(files(home).login);
-  if (pending?.pid && pending.pid !== process.pid && alive(pending.pid)) process.kill(pending.pid, "SIGTERM");
+  if (pending?.pid && isHelper(pending)) process.kill(pending.pid, "SIGTERM");
 }
 
 /** Adds a seat to a login still waiting for its person, so its link makes
  * that seat theirs too; the link, or null when none is waiting. */
 export function addClaim(home: string, relayUrl: string, claim: { roomId: string; key: string }): string | null {
+  return withLock(files(home).login, () => claimOnto(home, relayUrl, claim));
+}
+
+/** addClaim's own work, for a caller that holds login.json's lock. */
+function claimOnto(home: string, relayUrl: string, claim: { roomId: string; key: string }): string | null {
   const pending = readPending(home);
   const url = waitingAt(home);
   if (!pending || !url || pending.relayUrl !== relayUrl || pending.asAgent) return null;
@@ -311,5 +377,5 @@ export function addClaim(home: string, relayUrl: string, claim: { roomId: string
 /** The link of a login still waiting for the person, if there is one. */
 export function waitingAt(home: string): string | null {
   const pending = readPending(home);
-  return pending && !pending.error && (alive(pending.pid) || (!pending.pid && pending.device && Date.now() - pending.startedAt < 20_000)) && pending.url ? pending.url : null;
+  return pending && !pending.error && (helping(pending) || (!pending.pid && pending.device && Date.now() - pending.startedAt < 20_000)) && pending.url ? pending.url : null;
 }

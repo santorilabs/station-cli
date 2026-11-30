@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,6 +96,44 @@ describe("a computer with no sign-in", () => {
     const bodies = seen.filter((call) => call.path === "/cli/guest").map((call) => JSON.parse(call.body));
     expect(bodies.map((body) => body.test)).toEqual([true, undefined, undefined]);
     expect(bodies.every((body) => typeof body.label === "string")).toBe(true);
+  });
+
+  it("keeps one identity when two commands ask for it at the same moment: the one saved first stands for both", async () => {
+    const dir = home();
+    const [one, two] = await Promise.all([guestFor(dir, relayUrl), guestFor(dir, relayUrl)]);
+    // Both act as the identity this computer keeps, so each room they open is one a sign-in can carry.
+    expect(two).toEqual(one);
+    expect(readGuest(dir, relayUrl)).toEqual(one);
+  });
+
+  it("waits for another command that is saving the identity at that moment, and keeps theirs", async () => {
+    const dir = home();
+    // Another command is between its last look at guest.json and its write: it holds the file's lock.
+    const lock = `${files(dir).guest}.lock`;
+    writeFileSync(lock, "");
+    // This command, a process of its own, asks the relay for an identity meanwhile.
+    const second = promisify(execFile)(process.execPath, ["--import", "tsx", join(import.meta.dirname, "fixtures/second_command.ts"), "guest", dir, relayUrl], { env: { ...process.env, HOME: dir, STATION_HOME: dir } });
+    await expect.poll(() => seen.some((call) => call.path === "/cli/guest"), { timeout: 45_000, interval: 50 }).toBe(true);
+    // It has its answer now and is at the lock. The lock is still the other command's own, held a moment ago.
+    utimesSync(lock, new Date(), new Date());
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The other command saves its identity and lets go.
+    const theirs = { relayUrl, token: "stc_guest-theirs", userId: "g0" };
+    writeJson(files(dir).guest, theirs);
+    rmSync(lock);
+    expect(JSON.parse((await second).stdout)).toEqual(theirs);
+    expect(readGuest(dir, relayUrl)).toEqual(theirs);
+  }, 60_000);
+
+  it("does not wait on a lock that a killed command left behind", async () => {
+    const dir = home();
+    const lock = `${files(dir).guest}.lock`;
+    writeFileSync(lock, "");
+    const aMinuteAgo = new Date(Date.now() - 60_000);
+    utimesSync(lock, aMinuteAgo, aMinuteAgo);
+    const guest = await guestFor(dir, relayUrl);
+    expect(readGuest(dir, relayUrl)).toEqual(guest);
+    expect(existsSync(lock)).toBe(false);
   });
 
   it("hands its rooms to the person who signs in, then lets the identity go", async () => {

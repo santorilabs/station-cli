@@ -188,6 +188,26 @@ describe("two agents and the loop guard", () => {
     expect(cut).toContain("Stop and tell me where you got to.");
   });
 
+  // Open, for a decision (bug 39): when held messages are released, more can come through at
+  // once than one Codex delivery keeps. The page can be split by whole messages (daemon.ts, pump);
+  // released messages cannot yet, so the cut takes the last of them and the receipt still lists
+  // them. This states what should hold. It is `fails` while it does not: when the release is
+  // split too, this test goes red and becomes a plain `it`.
+  it.fails("lists in the receipt only the released messages that Codex's cut left whole", async () => {
+    const room = makeRoom();
+    const claude = makeReader("a", room);
+    for (let n = 1; n <= L + 10; n++) {
+      room.post("b", `message ${n} ${"x".repeat(2000)}`);
+      await claude.pump(n * 1000);
+    }
+    expect(claude.guard.held).toHaveLength(10);
+    room.post("albert", "Stop and tell me where you got to.");
+    const result = await handOver(() => seatOf("a"), claude.guard, room.after(L + 10), room.reader, (L + 11) * 1000, "station");
+    const reached = cleanText(result.text!);
+    const cutOff = result.messages.filter((id) => !reached.includes(room.messages[id - 1].body));
+    expect(cutOff).toEqual([]);
+  });
+
   it("keeps a batch in the order it was said when nothing was held", async () => {
     const room = makeRoom();
     const claude = makeReader("a", room);

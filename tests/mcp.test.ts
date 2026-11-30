@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { joinBody } from "../src/join.js";
 import { files, writeJson } from "../src/home.js";
 import { readPending } from "../src/login.js";
-import { createStationServer, instructionsFrom, OFFLINE_INSTRUCTIONS, stationTools, type AgentPost, type Computer } from "../src/mcp.js";
+import { createStationServer, instructionsFrom, OFFLINE_INSTRUCTIONS, stationTools, thisComputer, type AgentPost, type Computer } from "../src/mcp.js";
 import type { Seat } from "../src/seats.js";
 import { VERSION } from "../src/self.js";
 import type { AgentSession } from "../src/sessions.js";
@@ -292,6 +292,49 @@ describe("station mcp", () => {
     // Another room: no seat there, so as the person.
     await client.callTool({ name: "room_read", arguments: { room: "d0000000-0000-0000-0000-000000000009" } });
     expect(station.sent.at(-1)!.headers.Authorization).toBe(CLI_TOKEN);
+  });
+
+  it("checks that the daemon holds the seat before saying messages are delivered, and says so when it cannot", async () => {
+    const home = homeWith(RELAY);
+    writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID)]));
+    const station = fakeStation(TOOLS);
+    const { computer } = fakeComputer(home);
+    const checked: string[] = [];
+    let down: string | null = null;
+    computer.holds = async (_home, _session, seat) => {
+      checked.push(seat.roomId);
+      return down;
+    };
+    const client = await clientFor(home, station.post, computer);
+    // The daemon runs, or was started again: the call says messages are delivered.
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
+    expect(checked).toEqual([ROOM_ID]);
+    expect(station.sent.at(-1)!.headers["X-Station-Delivered"]).toBe("1");
+    // No daemon and none can start: Station is not told messages arrive, and the agent hears why.
+    down = "New messages do not arrive in this session: The Station daemon did not start.";
+    const answer = await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
+    expect(station.sent.at(-1)!.headers["X-Station-Delivered"]).toBeUndefined();
+    expect((answer.content as { text: string }[])[0].text).toBe(down);
+  });
+
+  it("saves how far a wait read without starting the daemon, when the daemon could not be started for the seat", async () => {
+    const home = homeWith(RELAY);
+    writeFileSync(join(home, "seats.json"), JSON.stringify([seatIn(ROOM_ID)]));
+    // With no daemon to deliver, Station hands the messages over itself and says how far that went.
+    const station = fakeStation(TOOLS, (name) => ({ content: [{ type: "text", text: `${name} done` }], _meta: { "station/after": 12 } }));
+    const { computer } = fakeComputer(home);
+    const reads: [number, boolean | undefined][] = [];
+    computer.read = async (_home, _seat, after, start) => void reads.push([after, start]);
+    // Codex's sandbox: the daemon is gone and may not be started from here.
+    computer.holds = async () => "New messages do not arrive in this session: Station is not running on this computer, and Codex's sandbox cannot start it.";
+    const client = await clientFor(home, station.post, computer);
+    await client.callTool({ name: "room_wait", arguments: { room: ROOM_ID } });
+    // The place is kept, and keeping it must not start the daemon either.
+    expect(reads).toEqual([[12, false]]);
+    // The real thing, with no daemon in this home: the place goes into the seats file for the next daemon, and none is started.
+    await thisComputer.read(home, seatIn(ROOM_ID), 12, false);
+    expect((JSON.parse(readFileSync(join(home, "seats.json"), "utf8")) as Seat[])[0].after).toBe(12);
+    expect(existsSync(files(home).socket)).toBe(false);
   });
 
   it("takes a seat first for a tool Station marks, says so, and moves the seat's place as Station answers", async () => {

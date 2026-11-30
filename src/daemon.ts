@@ -40,11 +40,11 @@ import { freshGuard, throughOf } from "./guard.js";
 import { handOver, heldRead, heldWaiting, messagesById, readHeld, type RoomReader } from "./handover.js";
 import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
 import { HOOK_PROTOCOL, hooksAllowed } from "./hooks.js";
-import { call, seatOver, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
+import { call, RelayError, seatOver, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
 import { claudeHome, type Outcome } from "./claude.js";
-import { codexHome, rolloutPath, STOP_OUTPUT_BYTES, stopDeliveryMarker, stopDeliveryStatus, threadIdle } from "./codex.js";
+import { codexHome, MAX_TEXT_BYTES, rolloutPath, STOP_OUTPUT_BYTES, stopDeliveryMarker, stopDeliveryStatus, threadIdle } from "./codex.js";
 import { clearJoinRequest, daemonEnv, joinRoom } from "./join.js";
 import { createWaking, wakeCredentials } from "./waking.js";
 
@@ -139,7 +139,9 @@ export async function runDaemon(home: string): Promise<void> {
    * CLAUDE_CONFIG_DIR: the session's registry entry is there, not always
    * in the daemon's. */
   const claudeHomes = new Map<string, string>();
-  const running = (seat: Seat) => isRunning(seat.harness, seat.sessionId, seat.codexHome, claudeHomes.get(seat.sessionId));
+  /** A session's profile: by its hook's word, else the one its seat joined under (a session with no hooks has only that). */
+  const profileOf = (seat: Pick<Seat, "sessionId" | "claudeHome">) => claudeHomes.get(seat.sessionId) ?? seat.claudeHome;
+  const running = (seat: Seat) => isRunning(seat.harness, seat.sessionId, seat.codexHome, profileOf(seat));
   /** Sessions whose Stop hook waits here, and how to tell it something came. */
   const waiters = new Map<string, () => void>();
   /** What each device-linked seat last told the relay about its window. */
@@ -154,6 +156,8 @@ export async function runDaemon(home: string): Promise<void> {
       log(`${key} window ${open ? "open" : "closed"} not told: ${error instanceof Error ? error.message : String(error)}`);
     });
   };
+  /** Seats whose live link could not be opened: tried again at the daemon's next look. */
+  const unlinked = new Set<string>();
   /** Seats with something that may be new, kept for the session's hook. */
   const forHook = new Set<string>();
   /** What a hook was given and has not yet said it wrote out. */
@@ -246,18 +250,32 @@ export async function runDaemon(home: string): Promise<void> {
       let seat = find(key);
       while (seat) {
         // station=report: the Station team's notes come until this daemon says it put them in.
-        const answer = await seatCall<{ messages: Message[]; next_after: number; station?: { id: string; text: string }[] }>(
+        let answer = await seatCall<{ messages: Message[]; next_after: number; station?: { id: string; text: string }[] }>(
           seat,
           `/messages?after=${seat.after}&station=report`,
         );
         if (!find(key)) break;
         const before = seat.guard ?? freshGuard();
         const otherRooms = seats.some((s) => s.sessionId === seat!.sessionId && s.roomId !== seat!.roomId);
-        const result = await handOver(() => find(key) ?? seat!, before, answer, roomOf(seat), Date.now(), selfCommand(), otherRooms);
-        const { handed, guard } = result;
+        const reader = roomOf(seat);
+        const handOut = () => handOver(() => find(key) ?? seat!, before, answer, reader, Date.now(), selfCommand(), otherRooms);
+        let result = await handOut();
         // The Station team's notes about reports this agent sent go in first: they are in no room.
         const notes = answer.station ?? [];
-        const text = [...notes.map((note) => note.text), result.text].filter(Boolean).join("\n\n") || null;
+        const withNotes = (words: string | null) => [...notes.map((note) => note.text), words].filter(Boolean).join("\n\n") || null;
+        // Codex cuts a delivery at MAX_TEXT_BYTES (cleanText). Whole messages only: the first half of
+        // the page, until it fits or one message is left, so the receipt and the seat's place cover
+        // what went in. The rest comes on the next round.
+        let more = answer.messages.length >= 100;
+        const codex = seat.harness === "codex";
+        while (codex && answer.messages.length > 1 && Buffer.byteLength(withNotes(result.text) ?? "") > MAX_TEXT_BYTES) {
+          const messages = answer.messages.slice(0, Math.floor(answer.messages.length / 2));
+          answer = { ...answer, messages, next_after: messages[messages.length - 1].id };
+          result = await handOut();
+          more = true;
+        }
+        const { handed, guard } = result;
+        const text = withNotes(result.text);
         const station = notes.length ? { station: notes.map((note) => note.id) } : {};
         seat = find(key);
         if (!seat) break;
@@ -271,7 +289,7 @@ export async function runDaemon(home: string): Promise<void> {
             if (handed) report(seat, { waiting: `The ${HARNESS_NAMES[seat.harness]} session is not open.` });
             break;
           }
-          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}-${result.lastId}`, text, seat.codexHome);
+          const outcome = await deliverTo(seat.harness, seat.sessionId, `station-${seat.roomId}-${answer.next_after}-${result.lastId}`, text, seat.codexHome, profileOf(seat));
           if (outcome.kind === "retry") {
             log(`${key} not delivered, will retry: ${outcome.reason}`);
             if (handed) report(seat, { waiting: outcome.reason });
@@ -290,7 +308,7 @@ export async function runDaemon(home: string): Promise<void> {
         seats = seats.map((s) => (keyOf(s) === key ? moved : s));
         save();
         seat = moved;
-        if (answer.messages.length < 100) break;
+        if (!more) break;
       }
     } catch (error) {
       log(`${key} read failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -308,6 +326,7 @@ export async function runDaemon(home: string): Promise<void> {
     // asks waiting for a reader, long after the agent stopped.
     if (!delivers(seat.harness)) return;
     const key = keyOf(seat);
+    unlinked.delete(key);
     const ticket = () => seatCall<LiveTicket>(seat, "/live");
     let client: Centrifuge | null = null;
     let closed = false;
@@ -338,16 +357,27 @@ export async function runDaemon(home: string): Promise<void> {
         sub.subscribe();
         client.connect();
       })
-      .catch((error: unknown) => log(`${key} no live link (polling only): ${error instanceof Error ? error.message : String(error)}`));
+      .catch((error: unknown) => {
+        log(`${key} no live link (polling only): ${error instanceof Error ? error.message : String(error)}`);
+        // One failed call (the relay restarting, the network away) must not cost the seat its link
+        // for as long as the daemon runs: the next look tries again. Not a relay with no live server (404).
+        if (!closed && !(error instanceof RelayError && error.status === 404)) unlinked.add(key);
+      });
   }
 
   function add(joined: Seat): void {
     const key = keyOf(joined);
     closers.get(key)?.();
     openSaid.delete(key);
-    // Joining again keeps what the loop guard holds: those messages are not lost.
-    const held = find(key)?.guard;
-    const seat = held ? { ...joined, guard: held } : joined;
+    const live = find(key);
+    // Joining again keeps what the loop guard holds: those messages are not lost. A seat that left
+    // and comes back as the same seat too: its place is past them (joinRoom keeps it from the left row).
+    const left = live ? undefined : seats.find((s) => keyOf(s) === key && s.participantId === joined.participantId);
+    const held = (live ?? left)?.guard;
+    // And it never moves the seat back: the join read the seat's place from the file before its
+    // call to the relay, and what was delivered since must not come again.
+    const after = live && live.participantId === joined.participantId ? Math.max(live.after, joined.after) : joined.after;
+    const seat = { ...joined, after, ...(held ? { guard: held } : {}) };
     seats = [...seats.filter((s) => keyOf(s) !== key), seat];
     save();
     clearJoinRequest(home, seat);
@@ -360,6 +390,7 @@ export async function runDaemon(home: string): Promise<void> {
     const seat = find(key);
     closers.get(key)?.();
     closers.delete(key);
+    unlinked.delete(key);
     waitingSent.delete(key);
     openSaid.delete(key);
     lent.delete(key);
@@ -493,6 +524,8 @@ export async function runDaemon(home: string): Promise<void> {
     log,
     deliver: deliverAsk,
     releaseAsk,
+    // As the daemon itself sees it: in the session's own Claude Code profile.
+    isOpen: running,
     seats: () => seats,
     join: async (session, url) => {
       const { seat } = await joinRoom(home, session, url, {
@@ -641,7 +674,7 @@ export async function runDaemon(home: string): Promise<void> {
     if (!hooked && !(waiting?.lent && waiting.lent.until > Date.now())) {
       const held = { token: `inbox-${randomUUID()}`, until: Date.now() + LENT_MS };
       if (waiting) waiting.lent = held;
-      const outcome = await deliverTo(harness, sessionId, messageId, text, chat.codexHome);
+      const outcome = await deliverTo(harness, sessionId, messageId, text, chat.codexHome, profileOf(chat));
       if (outcome.kind === "retry") {
         if (waiting?.lent === held) waiting.lent = undefined;
         return outcome;
@@ -856,6 +889,8 @@ export async function runDaemon(home: string): Promise<void> {
       const key = keyOf(seat);
       // A shell's agent reads for itself: the daemon has nothing to do for it.
       if (!delivers(seat.harness)) continue;
+      // Its live link did not open: once more.
+      if (unlinked.has(key)) connectLive(seat);
         if (running(seat)) {
         missingSince.delete(seat.sessionId);
         tellOpen(seat, true);

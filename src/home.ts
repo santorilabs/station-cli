@@ -2,7 +2,7 @@
 // user. Credentials and seats are JSON; the daemon's socket and log sit
 // beside them.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -78,6 +78,42 @@ export function writeJson(path: string, value: unknown): void {
 
 export function remove(path: string): void {
   rmSync(path, { force: true });
+}
+
+/** A lock this old was left by a command that was killed inside its turn: a turn is a few file calls. */
+const LOCK_STALE_MS = 10_000;
+
+/** Runs `change` while this command alone holds `<path>.lock`, so two commands
+ * that each read a file and then write it take turns, and neither undoes the
+ * other's write. `change` only reads and writes files and never waits, so a
+ * turn lasts a moment and the other command's wait is short. */
+export function withLock<T>(path: string, change: () => T): T {
+  const lock = `${path}.lock`;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { mode: 0o600, flag: "wx" });
+      break;
+    } catch (error) {
+      // No lock can be made here (no such home yet, or one that cannot be written): go on as
+      // before locks, and `change` fails by itself if it has something to write.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return change();
+    }
+    let age: number;
+    try {
+      age = Date.now() - statSync(lock).mtimeMs;
+    } catch {
+      // Let go since the try above: take it now.
+      continue;
+    }
+    if (age > LOCK_STALE_MS) remove(lock);
+    else Atomics.wait(pause, 0, 0, 10);
+  }
+  try {
+    return change();
+  } finally {
+    remove(lock);
+  }
 }
 
 /** Where the relay and the website are. Set by `station login` for a

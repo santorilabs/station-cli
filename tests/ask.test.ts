@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ASKED_TO_JOIN, joinOrAsk, joinRoom } from "../src/join.js";
-import { shellSession } from "../src/sessions.js";
+import { shellSession, type AgentSession } from "../src/sessions.js";
 
 // Joining a private room the session cannot open: it asks, then calls again
 // with the key it was given until someone on the room's team lets it in.
@@ -158,6 +158,25 @@ describe("joining a private room as a session that is not signed in", () => {
       expect(said[0]).toMatch(/already/i);
       expect(auth).toEqual([undefined, "Bearer sts_asking-key-0123456789", "Bearer sts_asking-key-0123456789"]);
     } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a Claude Code seat", () => {
+  it("keeps the profile its session runs under, as a Codex seat does: the daemon may run under another", async () => {
+    const { url } = await relay(0);
+    const home = mkdtempSync(join(tmpdir(), "st-profile-"));
+    const profile = join(home, "claude-work");
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = profile;
+    try {
+      const session = { harness: "claude-code", id: "claude-session-1", cwd: home, name: null, claude: { pid: process.pid, socketPath: "/nowhere.sock" } } as unknown as AgentSession;
+      const { seat } = await joinRoom(home, session, `${url}/${ROOM}`);
+      expect(seat.claudeHome).toBe(profile);
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
       rmSync(home, { recursive: true, force: true });
     }
   });

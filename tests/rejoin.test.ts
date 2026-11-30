@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ask } from "../src/daemon.js";
 import { files } from "../src/home.js";
-import { joinedLines, leaveSeat, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
+import { daemonHolds, joinedLines, leaveSeat, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
 import type { Message } from "../src/relay.js";
 import { keepAgentSeat, loadSeats, seatFor, type Seat } from "../src/seats.js";
 import { shellSession, type AgentSession } from "../src/sessions.js";
@@ -47,7 +47,7 @@ afterEach(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<Seat>; participantId?: string; fakeClock?: boolean } = {}) {
+async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<Seat>; participantId?: string; fakeClock?: boolean; liveAnswerMs?: number } = {}) {
   home = mkdtempSync(join(tmpdir(), "st-rejoin-"));
   const calls: { key: string | undefined; name: string }[] = [];
   const polls: number[] = [];
@@ -59,6 +59,8 @@ async function setup(stale = 0, options: { messages?: Message[]; seat?: Partial<
     res.setHeader("Content-Type", "application/json");
     if (path.pathname === `/${ROOM}/live`) {
       liveAuth.push(req.headers.authorization);
+      // A relay that takes a moment to refuse: the call is counted before the daemon hears the answer.
+      if (options.liveAnswerMs) await new Promise((resolve) => setTimeout(resolve, options.liveAnswerMs));
       res.writeHead(503);
       res.end("{}");
       return;
@@ -306,6 +308,93 @@ it.each(["claude-code", "codex"] as const)("holds a device-linked %s seat in the
   expect(await ask(paths.socket, { op: "list" })).toMatchObject({ ok: true, seats: expect.arrayContaining([expect.objectContaining({ sessionId: session.id })]) });
   expect(loadSeats(paths.seats).filter((s) => s.sessionId === session.id)).toEqual([expect.objectContaining({ harness, via: "cli" })]);
   await expect.poll(() => liveAuth).toEqual(["Bearer str_device_secret"]);
+});
+
+it("does not move a live seat back when it joins again with a place read before the daemon moved on", async () => {
+  const { session } = await setup(0, { seat: { left: false } });
+  const paths = files(home);
+  // station join reads the seat's place from the file (3), then calls the relay.
+  const read = seatFor(loadSeats(paths.seats), session.id)!;
+  expect(read.after).toBe(3);
+  // Meanwhile the seat moves on to 7 (here its own read; for Claude Code or Codex, the daemon's delivery).
+  await ask(paths.socket, { op: "read", sessionId: session.id, roomId: ROOM, after: 7 });
+  // The join's answer comes back, and its seat reaches the daemon with the place it read.
+  await ask(paths.socket, { op: "add", seat: { ...read, joinedAt: new Date().toISOString() } });
+  expect(seatFor(loadSeats(paths.seats), session.id)?.after).toBe(7);
+  // A seat the room made new (another participant) starts where its join says.
+  await ask(paths.socket, { op: "add", seat: { ...read, participantId: "fresh", after: 5 } });
+  expect(seatFor(loadSeats(paths.seats), session.id)?.after).toBe(5);
+});
+
+it("keeps what the loop guard held for a seat that left and comes back as the same seat", async () => {
+  // The seat's place (7) is past the two held messages: only its guard knows them.
+  const guard = { agentTimes: [Date.now()], held: [5, 6], told: true };
+  const { session, url } = await setup(0, { seat: { after: 7, guard } });
+  const joined = await takeSeat(home, session, `${url}/${ROOM}`);
+  expect(joined.seat).toMatchObject({ participantId: "p1", after: 7 });
+  expect(seatFor(loadSeats(files(home).seats), session.id)?.guard?.held).toEqual([5, 6]);
+});
+
+it("drops a left seat's hold when the room gives the session a new seat", async () => {
+  const guard = { agentTimes: [Date.now()], held: [5, 6], told: true };
+  const { session, url } = await setup(0, { seat: { after: 7, guard }, participantId: "fresh" });
+  await takeSeat(home, session, `${url}/${ROOM}`);
+  // A new seat starts after the room's newest message, with nothing held.
+  expect(seatFor(loadSeats(files(home).seats), session.id)).toMatchObject({ participantId: "fresh" });
+  expect(seatFor(loadSeats(files(home).seats), session.id)?.guard).toBeUndefined();
+});
+
+it("tries a seat's live link again at its next look when the first try failed", async () => {
+  // This relay refuses /live (503), as one that is restarting does, and takes a moment over it,
+  // so each call is counted here before the daemon hears the answer.
+  const { liveAuth, advance } = await setup(0, { seat: { harness: "claude-code", left: false }, fakeClock: true, liveAnswerMs: 300 });
+  // The daemon marks the seat for another try when it hears the refusal, and logs it then. Its
+  // clock moves on only after that: a look that comes while a try is still out has nothing to
+  // do yet (the try after it is the next look's), so moving on at the call itself is too early.
+  const heard = () => {
+    try {
+      return (readFileSync(files(home).log, "utf8").match(/no live link/g) ?? []).length;
+    } catch {
+      return 0;
+    }
+  };
+  await expect.poll(heard, { timeout: 10_000 }).toBe(1);
+  expect(liveAuth).toHaveLength(1);
+  await advance(30_000);
+  await expect.poll(heard, { timeout: 10_000 }).toBe(2);
+  expect(liveAuth).toHaveLength(2);
+  await advance(30_000);
+  await expect.poll(heard, { timeout: 10_000 }).toBe(3);
+  expect(liveAuth).toHaveLength(3);
+}, 60_000);
+
+it("starts the daemon again for a seat it holds when none listens, and only then", async () => {
+  const { seat } = await setup(0, { seat: { harness: "claude-code", left: false } });
+  const session = { harness: "claude-code", id: seat.sessionId, cwd: "/work/app", name: null } as AgentSession;
+  const started: string[] = [];
+  const start = async (at: string) => void started.push(at);
+  // A daemon answers: nothing to start.
+  expect(await daemonHolds(home, session, seat, start)).toBeNull();
+  // One too busy to answer still takes the connection: it is not gone, and no second one starts.
+  daemon!.kill("SIGSTOP");
+  expect(await daemonHolds(home, session, seat, start)).toBeNull();
+  expect(started).toEqual([]);
+  // It died (the computer restarted, a crash), leaving its socket file: the seat would hear nothing.
+  const exited = new Promise((resolve) => daemon!.once("exit", resolve));
+  daemon!.kill("SIGKILL");
+  await exited;
+  daemon = null;
+  expect(existsSync(files(home).socket)).toBe(true);
+  expect(await daemonHolds(home, session, seat, start)).toBeNull();
+  expect(started).toEqual([home]);
+  // A shell's agent reads for itself: nothing is started for it here.
+  expect(await daemonHolds(home, session, { ...seat, harness: "shell" }, start)).toBeNull();
+  expect(started).toEqual([home]);
+  // Codex's sandbox cannot start one (takeSeat): the agent is told, not that messages arrive.
+  const sandboxed = { harness: "codex", id: seat.sessionId, cwd: "/work/app", name: null, codex: { pid: 0 } } as unknown as AgentSession;
+  expect(await daemonHolds(home, sandboxed, { ...seat, harness: "codex" }, start)).toMatch(/do not arrive.*full access/);
+  // One that cannot start: said, with why.
+  expect(await daemonHolds(home, session, seat, async () => { throw new Error("The Station daemon did not start."); })).toMatch(/do not arrive.*did not start/);
 });
 
 it("never sends the new relay's device credential to a former relay's seat", async () => {

@@ -1,15 +1,15 @@
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { agentSignIn } from "../src/agentToken.js";
 import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
-import { addClaim, cancelLogin, elsewhere, finishLogin, loginLabel, readPending, runHelper, startLogin, waitingAt } from "../src/login.js";
+import { addClaim, cancelLogin, elsewhere, finishLogin, loginLabel, processStart, readPending, runHelper, startLogin, waitingAt } from "../src/login.js";
 import { siteOf } from "../src/relay.js";
 import { signedIn } from "../src/rooms.js";
 
@@ -22,6 +22,8 @@ const deviceProof = "test-device-proof";
 let answer: "pending" | "approved" | "declined" | "down" = "approved";
 let linkLasts = 60_000;
 let askedAs: string | null = null;
+/** Counts the links the fake relay made, when a test wants each to have its own code as the real relay's do. */
+let numbered: number | null = null;
 function reply(response: import("node:http").ServerResponse, status: number, body: unknown) {
   return response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 }
@@ -33,7 +35,7 @@ beforeAll(async () => {
     seen.push({ path: request.url ?? "", auth: request.headers.authorization ?? null, body });
     if (request.url === "/api/device/start") {
       askedAs = JSON.parse(body || "{}").agent ?? null;
-      return reply(response, 201, { code: "12345-ABCDE", proof: deviceProof, expires_at: new Date(Date.now() + linkLasts).toISOString() });
+      return reply(response, 201, { code: numbered === null ? "12345-ABCDE" : `LINK-${++numbered}`, proof: deviceProof, expires_at: new Date(Date.now() + linkLasts).toISOString() });
     }
     if (request.url === "/api/device/token") {
       if (answer === "down") return reply(response, 503, { error: "The relay is restarting." });
@@ -59,6 +61,7 @@ afterAll(() => relay.close());
 afterEach(() => {
   answer = "approved";
   linkLasts = 60_000;
+  numbered = null;
 });
 
 const home = () => mkdtempSync(join(tmpdir(), "station-login-"));
@@ -217,6 +220,49 @@ describe("login", () => {
     expect(JSON.parse(seen.filter(({ path }) => path === "/api/device/token").at(-1)!.body).seats).toEqual(["sts_one", "sts_two"]);
   });
 
+  it("gives two seats that join at the same moment one link, so the link each agent hands its person signs the computer in", async () => {
+    answer = "pending";
+    numbered = 0;
+    seen.length = 0;
+    const dir = home();
+    // Two joins with no sign-in, each finding no link waiting: both ask the relay for one before either saved its own.
+    const [one, two] = await Promise.all([start(dir, { claims: [{ roomId: "r1", key: "sts_one" }] }), start(dir, { claims: [{ roomId: "r2", key: "sts_two" }] })]);
+    expect(two.started.url).toBe(one.started.url);
+    expect(waitingAt(dir)).toBe(one.started.url);
+    expect(readPending(dir)?.claims?.map((claim) => claim.key).sort()).toEqual(["sts_one", "sts_two"]);
+    // The one helper left polls for both seats; then the person approves.
+    await expect.poll(() => seen.some(({ path, body }) => path === "/api/device/token" && body.includes("sts_one") && body.includes("sts_two")), { timeout: 10_000 }).toBe(true);
+    seen.length = 0;
+    answer = "approved";
+    await Promise.all([one.helper(), two.helper()]);
+    expect(readCredentials(dir)?.token).toBe("stc_test-token-0123456789abcdef");
+    expect((JSON.parse(seen.filter(({ path }) => path === "/api/device/token").at(-1)!.body).seats as string[]).sort()).toEqual(["sts_one", "sts_two"]);
+  });
+
+  it("waits for another join that is saving its link at that moment, and rides on that link", async () => {
+    answer = "pending";
+    numbered = 0;
+    seen.length = 0;
+    const dir = home();
+    // Another join is between its last look at login.json and its write: it holds the file's lock.
+    const lock = `${files(dir).login}.lock`;
+    writeFileSync(lock, "");
+    // This join, a process of its own, asks the relay for a link for its seat meanwhile.
+    const second = promisify(execFile)(process.execPath, ["--import", "tsx", join(import.meta.dirname, "fixtures/second_command.ts"), "join-link", dir, relayUrl, "sts_two"], { env: { ...process.env, HOME: dir, STATION_HOME: dir } });
+    await expect.poll(() => seen.some(({ path }) => path === "/api/device/start"), { timeout: 45_000, interval: 50 }).toBe(true);
+    // It has its own link now and is at the lock. The lock is still the other join's own, held a moment ago.
+    utimesSync(lock, new Date(), new Date());
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    // The other join saves its link, with a helper that is running (this test's process), and lets go.
+    const first = { relayUrl, webUrl: DEFAULT_WEB, verifier: "first", label: "this computer", startedAt: Date.now(), pid: process.pid, url: `${DEFAULT_WEB}/cli/login?code=FIRST`, device: { proof: "first-proof", expires_at: new Date(Date.now() + 60_000).toISOString() }, claims: [{ roomId: "r1", key: "sts_one" }] };
+    writeJson(files(dir).login, first);
+    rmSync(lock);
+    // One link for both seats, and it is the one that kept its helper.
+    expect(JSON.parse((await second).stdout)).toEqual({ url: first.url });
+    expect(readPending(dir)?.verifier).toBe("first");
+    expect(readPending(dir)?.claims?.map((claim) => claim.key)).toEqual(["sts_one", "sts_two"]);
+  }, 60_000);
+
   it("saves a website someone chose with --web, and --signup asks for the sign-up page", async () => {
     const dir = home();
     const { started, helper } = await start(dir, { webUrl: "http://web.local", signUp: true });
@@ -298,6 +344,55 @@ describe("login", () => {
     await helper();
     expect(readCredentials(dir)).toBeNull();
     expect(readPending(dir)).toBeNull();
+  });
+
+  it("takes a login whose time is long over as over, whoever has its helper's process number now", async () => {
+    const dir = home();
+    // An unrelated process of this user: the helper was killed before it could clean up, and the system gave its number away.
+    const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => other.once("spawn", resolve));
+    const signalled: [number, unknown][] = [];
+    const real = process.kill.bind(process);
+    // Nothing is really signalled here: only the asking whether a process is there goes through.
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => (signal === 0 ? real(pid, 0) : (signalled.push([pid, signal]), true)));
+    /** `pidStart`: when the helper said it started, as it writes it down; left out, the file is an older CLI's. */
+    const left = (startedAt: number, pidStart?: string | null) => writeJson(files(dir).login, { relayUrl, webUrl: DEFAULT_WEB, verifier: "left-behind", label: "this computer", startedAt, pid: other.pid, ...(pidStart === undefined ? {} : { pidStart }), url: `${DEFAULT_WEB}/cli/login?code=OLD`, device: { proof: "old-proof", expires_at: new Date(startedAt + 10 * 60_000).toISOString() } });
+    const anotherStart = "Mon Jan  1 00:00:00 2001";
+    const twoHoursAgo = Date.now() - 2 * 60 * 60_000;
+    try {
+      left(twoHoursAgo);
+      // No link is waiting, so a join starts a new one and no command is told to wait for the old one.
+      expect(waitingAt(dir)).toBeNull();
+      expect(addClaim(dir, relayUrl, { roomId: "r1", key: "sts_one" })).toBeNull();
+      expect(await finishLogin(dir, 100)).toBeNull();
+      expect(readPending(dir)).toBeNull();
+      // station logout and a new station login leave that process alone.
+      left(twoHoursAgo);
+      cancelLogin(dir);
+      left(twoHoursAgo);
+      const { helper } = await start(dir);
+      await helper();
+      expect(signalled).toEqual([]);
+      // Inside the link's time too, a process that only has the number is not the helper: it started at another time than the helper wrote down.
+      left(Date.now(), anotherStart);
+      expect(waitingAt(dir)).toBeNull();
+      cancelLogin(dir);
+      left(Date.now(), anotherStart);
+      const again = await start(dir);
+      await again.helper();
+      expect(signalled).toEqual([]);
+      // A file with no start written down (an older CLI's helper) proves nothing: no signal. Its helper ends by itself once the file is not its own.
+      left(Date.now());
+      cancelLogin(dir);
+      expect(signalled).toEqual([]);
+      // The helper itself, by its number and its start, is stopped as before.
+      left(Date.now(), processStart(other.pid!));
+      cancelLogin(dir);
+      expect(signalled).toEqual([[other.pid, "SIGTERM"]]);
+    } finally {
+      kill.mockRestore();
+      other.kill();
+    }
   });
 
   it("guesses the person's browser is on another computer over ssh or on a Linux with no screen", () => {

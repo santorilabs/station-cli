@@ -207,11 +207,11 @@ export function isRunning(harness: Harness, id: string, home: string = codexHome
   return harness === "codex" ? liveThread(home, id) !== null : sessionById(claude, id) !== null;
 }
 
-/** Puts `text` into the session as a new user message. */
-export async function deliverTo(harness: Harness, id: string, messageId: string, text: string, home: string = codexHome()): Promise<Outcome> {
+/** Puts `text` into the session as a new user message. `claude`: the Claude Code profile it runs under. */
+export async function deliverTo(harness: Harness, id: string, messageId: string, text: string, home: string = codexHome(), claude: string = claudeHome()): Promise<Outcome> {
   if (harness === "shell") return { kind: "retry", reason: "Station cannot put messages into this agent; it reads them with station wait." };
   if (harness === "codex") return deliverCodex(home, id, messageId, text);
-  const session = sessionById(claudeHome(), id);
+  const session = sessionById(claude, id);
   if (!session) return { kind: "retry", reason: "That Claude Code session is not running." };
-  return deliverClaude(claudeHome(), session, messageId, text);
+  return deliverClaude(claude, session, messageId, text);
 }

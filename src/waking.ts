@@ -32,7 +32,7 @@ import { call, RelayError } from "./relay.js";
 import type { Seat } from "./seats.js";
 import { mcpCommand } from "./self.js";
 import { delivers, deliverTo, isLocalKind, isRunning, type AgentSession, type Harness, type LocalKind } from "./sessions.js";
-import { folderOf, loadStarts, planFor, startPrompt, saveStart, startAgent, startedSessionId, type RunEnd, type Started, type Wake } from "./starts.js";
+import { chatsOf, folderOf, forgetChat, loadStarts, planFor, saveChat, startPrompt, saveStart, startAgent, startedSessionId, type RunEnd, type Started, type Wake } from "./starts.js";
 
 export type WakeOutcome = "started" | "open" | "queued" | "failed" | "out";
 
@@ -96,9 +96,16 @@ export async function installSignIn(home: string, credentials: Credentials, inst
 }
 
 /** The agent's last chat on this computer: the newest Claude Code or Codex
- * window session it had, in any room, open now or not. */
-export function lastChat(seats: Seat[], agent: string): Seat | null {
-  return seats.filter((seat) => seat.agentId === agent && (seat.harness === "claude-code" || seat.harness === "codex")).sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0] ?? null;
+ * window session it had, in any room, open now or not. `continued`: the
+ * chats Station continued in the background (chatsOf). Such a chat's row in
+ * the room of that ask is a shell's since the run joined as one; it is
+ * still that chat, and is read here as the kind it is. */
+export function lastChat(seats: Seat[], agent: string, continued: Record<string, LocalKind> = {}): Seat | null {
+  return seats
+    .filter((seat) => seat.agentId === agent)
+    .map((seat) => (seat.harness === "shell" && continued[seat.sessionId] ? { ...seat, harness: continued[seat.sessionId] } : seat))
+    .filter((seat) => seat.harness === "claude-code" || seat.harness === "codex")
+    .sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0] ?? null;
 }
 
 export function wakeCredentials(home: string): Credentials | null {
@@ -111,8 +118,8 @@ export function createWaking(deps: WakingDeps) {
   const { home, log } = deps;
   const start = deps.start ?? startAgent;
   const limitOf = deps.limitOf ?? ((harness: Harness, id: string) => agentLimit(harness, id));
-  const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome));
-  const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome));
+  const deliver = deps.deliver ?? ((chat: Seat, messageId: string, text: string) => deliverTo(chat.harness, chat.sessionId, messageId, text, chat.codexHome, chat.claudeHome));
+  const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome, seat.claudeHome));
   const openJoined = (seat: Seat) => !seat.left && isOpen(seat);
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : lastClaudeFolder(claudeHome())));
@@ -209,6 +216,8 @@ export function createWaking(deps: WakingDeps) {
       const there = deps.seats().find((seat) => seat.agentId === wake.agent.id && seat.roomId === wake.room && !isOpen(seat) && seat.sessionId !== fresh.session);
       plan = there ? { ...fresh, session: there.sessionId } : fresh;
     }
+    // The join below takes the chat's seat in this room as a shell's: kept, so the next ask still finds the chat.
+    if (continues) saveChat(home, continues.sessionId, kind);
     let seat: Seat;
     try {
       seat = await deps.join({ harness: "shell", id: plan.session, cwd: plan.cwd, name: null, why: null, host: kind }, `${credentials.relayUrl}/${wake.room}`);
@@ -253,7 +262,11 @@ export function createWaking(deps: WakingDeps) {
       return;
     }
     // A thread Codex cannot resume any more: the next start is a new one.
-    if (plan.resume && /no (?:rollout|session|thread|conversation)|not found/i.test(end.why)) saveStart(home, wake.agent.id, wake.room, { ...plan, resume: null });
+    if (plan.resume && /no (?:rollout|session|thread|conversation)|not found/i.test(end.why)) {
+      saveStart(home, wake.agent.id, wake.room, { ...plan, resume: null });
+      // A chat that is gone is no chat to go back to: the next ask must not pick it again by the record above.
+      if (continues) forgetChat(home, continues.sessionId);
+    }
     if (end.limit?.state === "out") await answer(credentials, wake, "out", describeLimit(kind, end.limit).replace(/\.$/, ""));
     else await answer(credentials, wake, "failed", end.why || `${wake.agent.name} stopped before it answered`);
     if (!told) log(`wake ${wake.message}: ${end.why}`);
@@ -265,7 +278,7 @@ export function createWaking(deps: WakingDeps) {
     // else the agent's last chat here: its newest Claude Code or Codex window, in any room.
     const seats = credentials.agent ? deps.seats().filter(openJoined) : deps.seats();
     const asked = wake.seat ? seats.find((seat) => seat.participantId === wake.seat && seat.agentId === wake.agent.id) : undefined;
-    const last = wake.seat_only ? asked ?? null : (asked && isOpen(asked) ? asked : lastChat(seats, wake.agent.id));
+    const last = wake.seat_only ? asked ?? null : (asked && isOpen(asked) ? asked : lastChat(seats, wake.agent.id, chatsOf(home)));
     const key = `${wake.agent.id}:${last ? last.sessionId : wake.room}`;
     // One run per ask, however often it is handed out.
     const ask = `${wake.agent.id}:${wake.room}:${wake.message}`;
@@ -273,7 +286,9 @@ export function createWaking(deps: WakingDeps) {
     asks.add(ask);
     try {
       // Its window is open: the ask goes into that chat, once it can take a turn.
-      if (last && isOpen(last) && (await intoWindow(credentials, wake, last))) return;
+      // Not while a background run of that chat is under way: the run's own process holds
+      // the session then, and takes nothing more. The ask waits for the run to end (below).
+      if (last && !runs.has(key) && isOpen(last) && (await intoWindow(credentials, wake, last))) return;
       if (wake.seat_only) {
         await answer(credentials, wake, "failed", "the addressed window is not open on this computer");
         return;

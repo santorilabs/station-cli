@@ -41,6 +41,8 @@ export interface Seat {
   cwd?: string;
   /** A Codex seat's CODEX_HOME at its join: the daemon may run with another. */
   codexHome?: string;
+  /** A Claude Code seat's profile (CLAUDE_CONFIG_DIR) at its join: the daemon may run with another. */
+  claudeHome?: string;
   /** Taken with an agent's own sign-in: no daemon holds it (agentSeatsFile). */
   own?: boolean;
 }
@@ -58,6 +60,14 @@ export const agentSeatsFile = (seatsPath: string) => seatsPath.replace(/seats\.j
 
 export function seatDelivers(seat: Seat): boolean {
   return !seat.own && delivers(seat.harness);
+}
+
+/** Moves a seat's place in the daemon's own file. The one write there that
+ * is not the daemon's, and only while no daemon runs and none can be started
+ * (`station mcp` in Codex's sandbox): the next daemon starts from that place. */
+export function keepPlace(seatsPath: string, seat: Pick<Seat, "sessionId" | "roomId">, after: number): void {
+  const seats = readJson<Seat[]>(seatsPath, []);
+  writeJson(seatsPath, seats.map((one) => (one.sessionId === seat.sessionId && one.roomId === seat.roomId && !one.left ? { ...one, after: Math.max(one.after, after) } : one)));
 }
 
 export function forgetAgentSeat(seatsPath: string, seat: Seat): void {

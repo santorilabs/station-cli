@@ -42,11 +42,11 @@ import { fetchAsCaller, setCaller } from "./caller.js";
 import { ask } from "./daemon.js";
 import { guestFor, readGuest } from "./guest.js";
 import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Credentials } from "./home.js";
-import { ensureDaemon, inSession, takeSeat } from "./join.js";
+import { daemonGone, daemonHolds, ensureDaemon, inSession, takeSeat } from "./join.js";
 import { codexHooksJoinLine } from "./hooks.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
-import { authFor, keepAgentSeat, loadSeats, seatDelivers, seatFor, type Seat } from "./seats.js";
+import { authFor, keepAgentSeat, keepPlace, loadSeats, seatDelivers, seatFor, type Seat } from "./seats.js";
 import { workerName, type AgentSession } from "./sessions.js";
 import { VERSION, selfCommand } from "./self.js";
 
@@ -119,7 +119,12 @@ export interface Computer {
   /** `name`: what the room calls the seat, when the call gave one. `note`:
    * what the agent should know about this join (hooks not written). */
   takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat & { note?: string }>;
-  read(home: string, seat: Seat, after: number): Promise<void>;
+  /** `start` false: the daemon could not be started for this seat (`holds`
+   * said why), so saving its place must not start it either. */
+  read(home: string, seat: Seat, after: number, start?: boolean): Promise<void>;
+  /** For a seat the daemon holds: starts the daemon again when none runs.
+   * Null once one does; else why new messages do not arrive (join.ts). */
+  holds?(home: string, session: AgentSession | null, seat: Seat): Promise<string | null>;
   /** Lets go of a seat that left its room, as `station leave` does. */
   drop(home: string, seat: Seat): Promise<void>;
   /** The token of this computer's own identity on a relay, for a computer
@@ -134,12 +139,16 @@ export const thisComputer: Computer = {
     if (hooks && "failed" in hooks) return { ...seat, note: hooks.failed };
     return hooks && seat.harness === "codex" ? { ...seat, note: codexHooksJoinLine(hooks) } : seat;
   },
-  read: async (home, seat, after) => {
+  read: async (home, seat, after, start = true) => {
     // A seat of an agent's own sign-in keeps its own place.
     if (seat.own) return keepAgentSeat(files(home).seats, { ...seat, after: Math.max(seat.after, after) });
-    await ensureDaemon(home);
+    // No daemon, and none may be started from here (Codex's sandbox): the place goes into the
+    // seats file for the next daemon, so what this call handed over is not delivered again.
+    if (!start && (await daemonGone(files(home).socket))) return keepPlace(files(home).seats, seat, after);
+    if (start) await ensureDaemon(home);
     await ask(files(home).socket, { op: "read", sessionId: seat.sessionId, roomId: seat.roomId, after });
   },
+  holds: (home, session, seat) => daemonHolds(home, session, seat),
   drop: async (home, seat) => {
     await ensureDaemon(home);
     const dropped = await ask(files(home).socket, { op: "drop", sessionId: seat.sessionId, roomId: seat.roomId });
@@ -241,6 +250,8 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       let joined = false;
       /** What the agent should know about the seat just taken, before Station's answer. */
       let note: string | null = null;
+      /** The daemon is gone and could not be started for the seat: nothing below may start it. */
+      let daemonDown = false;
       // A tool that acts as the session's seat takes one first; so does an action of mutate that does (ask.take).
       const meta = known.get(name)?._meta;
       const seatActions = meta?.["station/seat-for"];
@@ -273,7 +284,13 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         headers.Authorization = `Bearer ${auth.token}`;
         if (auth.participant) headers["X-Participant"] = auth.participant;
         headers["X-Station-After"] = String(seat.after);
-        if (!seat.left && seatDelivers(seat)) headers["X-Station-Delivered"] = "1";
+        if (!seat.left && seatDelivers(seat)) {
+          // Delivered only while the daemon runs: one that is gone is started again, or the agent is told.
+          const down = (await computer.holds?.(home, caller, seat)) ?? null;
+          daemonDown = down !== null;
+          if (down) note = note ? `${note}\n${down}` : down;
+          else headers["X-Station-Delivered"] = "1";
+        }
         if (joined) headers["X-Station-Joined"] = "1";
       } else Object.assign(headers, asPerson(credentials, relayUrl));
       // Not signed in: a call that is not a seat's goes as this computer's
@@ -296,7 +313,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       if (watching && typeof after === "number") saveWatchAfter(home, kind ?? "agent", after);
       if (seat && !seat.left && typeof after === "number" && after > seat.after) {
         // The seat's place moves, so the next read starts after these.
-        await computer.read(home, seat, after).catch(() => undefined);
+        await computer.read(home, seat, after, !daemonDown).catch(() => undefined);
       }
       // The seat left the room: nothing here holds it any longer.
       if (seat && result._meta?.["station/seat"] === "drop") await computer.drop(home, seat).catch(() => undefined);

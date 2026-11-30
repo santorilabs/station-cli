@@ -7,7 +7,7 @@
 // them into the person's account (carryGuest) and the file goes.
 import { hostname } from "node:os";
 
-import { files, readJson, remove, writeJson } from "./home.js";
+import { files, readJson, remove, withLock, writeJson } from "./home.js";
 import { call } from "./relay.js";
 
 export interface Guest {
@@ -31,9 +31,16 @@ export async function guestFor(home: string, relayUrl: string, env: NodeJS.Proce
   const label = hostname().replace(/\.local$/, "").slice(0, 80);
   const body = env.STATION_TEST === "1" ? { label, test: true } : { label };
   const answer = await call<{ token: string; user_id: string }>(relayUrl, "/cli/guest", null, { body });
-  const guest: Guest = { relayUrl, token: answer.token, userId: answer.user_id };
-  writeJson(files(home).guest, guest);
-  return guest;
+  // Another command asked at the same moment and saved its answer first: theirs stands, as with
+  // installId. Else the room that command opens would belong to an identity this computer drops.
+  // The look and the save are one turn under the file's lock, so two commands cannot both save.
+  return withLock(files(home).guest, () => {
+    const saved = readGuest(home, relayUrl);
+    if (saved) return saved;
+    const guest: Guest = { relayUrl, token: answer.token, userId: answer.user_id };
+    writeJson(files(home).guest, guest);
+    return guest;
+  });
 }
 
 /** After a sign-in: the rooms this computer opened with no sign-in become

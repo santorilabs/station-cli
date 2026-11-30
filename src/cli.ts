@@ -20,7 +20,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { codexHooksJoinLine, hooksJoinLine, removeCodexHooks, removeHooks } from "./hooks.js";
-import { taskHint, admittedLine, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
+import { taskHint, admittedLine, daemonHolds, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, roomFor, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
@@ -301,8 +301,11 @@ async function main(argv: string[]): Promise<number> {
       else if (credentials) await call(credentials.relayUrl, "/me/cli-token", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
       remove(files(home).credentials);
       cancelLogin(home);
-      const profiles = new Set([resolve(codexHome()), ...loadSeats(files(home).seats).flatMap((seat) => seat.codexHome ? [seat.codexHome] : [])]);
-      const hooks = [removeHooks(), ...Array.from(profiles, (profile) => removeCodexHooks(home, profile))];
+      // Every profile a seat joined under, not only the one this command runs in: each has its own hooks.
+      const seats = loadSeats(files(home).seats);
+      const profiles = new Set([resolve(codexHome()), ...seats.flatMap((seat) => seat.codexHome ? [seat.codexHome] : [])]);
+      const claudeProfiles = new Set([resolve(claudeHome()), ...seats.flatMap((seat) => seat.claudeHome ? [seat.claudeHome] : [])]);
+      const hooks = [...Array.from(claudeProfiles, (profile) => removeHooks({ CLAUDE_CONFIG_DIR: profile })), ...Array.from(profiles, (profile) => removeCodexHooks(home, profile))];
       out("Signed out. Seats joined as you stop working; seats joined with a room token keep going.");
       for (const change of hooks) if (change.changed) out(`Took Station's hooks out of ${change.path}.`);
       return 0;
@@ -481,9 +484,11 @@ async function main(argv: string[]): Promise<number> {
       // console.log can cut a long batch short on a pipe.
       const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
       if (seatDelivers(seat)) {
+        // They arrive only while the daemon runs: one that is gone is started again, or the agent is told.
+        const down = await daemonHolds(home, session, seat);
         // The only thing to read here is what the loop guard holds.
-        const held = seat.guard?.held.length ? await readHeldIn(home, seat, write) : null;
-        if (!held) out(`New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
+        const held = !down && seat.guard?.held.length ? await readHeldIn(home, seat, write) : null;
+        if (!held) out(down ?? `New messages arrive in this session on their own; there is nothing to wait for. ${ANOTHER_AGENT}`);
         return 0;
       }
       const given = flag("seconds");
@@ -533,9 +538,13 @@ async function main(argv: string[]): Promise<number> {
       // same `to` over MCP or curl. The help teaches the mention in the text.
       const to = all("to").length ? all("to") : undefined;
       // A reply goes to the room of the message it answers.
-      const seat = reply ? await seatForReply(home, inSession(), reply, flag("room")) : mySeat(home, inSession(), flag("room"));
+      const session = inSession();
+      const seat = reply ? await seatForReply(home, session, reply, flag("room")) : mySeat(home, session, flag("room"));
       const said = await sayIn(home, seat, text, { reply, to });
       for (const line of saidLines(seat, said)) out(line);
+      // The answer comes through the daemon: one that is gone is started again, or the agent is told.
+      const down = await daemonHolds(home, session, seat);
+      if (down) out(down);
       return 0;
     }
 
