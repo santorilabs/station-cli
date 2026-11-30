@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { agentSignIn } from "../src/agentToken.js";
-import { DEFAULT_WEB, files, readCredentials, writeJson } from "../src/home.js";
+import { DEFAULT_WEB, files, installId, readCredentials, writeJson } from "../src/home.js";
 import { addClaim, cancelLogin, elsewhere, finishLogin, loginLabel, processStart, readPending, runHelper, startLogin, waitingAt } from "../src/login.js";
 import { siteOf } from "../src/relay.js";
 import { signedIn } from "../src/rooms.js";
@@ -190,6 +190,7 @@ describe("login", () => {
     // Station's own site is not saved, so a domain move reaches every sign-in.
     expect(credentials).not.toHaveProperty("webUrl");
     expect(credentials.name).toBe("Albert");
+    expect(JSON.parse(seen.filter(({ path }) => path === "/api/device/token").at(-1)!.body).install_id).toBe(installId(dir));
     // The proof is gone once it is used.
     expect(readPending(dir)).toBeNull();
   });

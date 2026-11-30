@@ -28,6 +28,7 @@ import { claudeHome, lastFolder as lastClaudeFolder, type Outcome } from "./clau
 import { codexHome, lastFolder } from "./codex.js";
 import { readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { agentLimit, describeLimit, type Limit } from "./limits.js";
+import { readPending } from "./login.js";
 import { call, RelayError } from "./relay.js";
 import type { Seat } from "./seats.js";
 import { mcpCommand } from "./self.js";
@@ -168,8 +169,32 @@ export function createWaking(deps: WakingDeps) {
     }
   }
 
+  async function withWakeCredentials<T>(original: Credentials, send: (credentials: Credentials) => Promise<T>): Promise<T> {
+    const replacement = () => {
+      const current = wakeCredentials(home);
+      return current && !current.agent && current.userId === original.userId && current.relayUrl === original.relayUrl && current.token !== original.token ? current : null;
+    };
+    try {
+      // A legacy sign-in can still be valid for the install that read this wake.
+      return await send(original);
+    } catch (error) {
+      if (!(error instanceof RelayError && error.status === 401) || original.agent || !original.userId) throw error;
+      // The relay rotates the bearer before the login helper saves it here.
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const current = replacement();
+        if (current) return send(current);
+        const pending = readPending(home);
+        if (pending?.relayUrl !== original.relayUrl || pending.asAgent || pending.error) break;
+        await sleep(250);
+      }
+      const current = replacement();
+      if (current) return send(current);
+      throw error;
+    }
+  }
+
   async function answer(credentials: Credentials, wake: Wake, outcome: WakeOutcome, why?: string): Promise<void> {
-    const send = () => call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { body: { room: wake.room, message: wake.message, agent: wake.agent.id, outcome, ...(why ? { why } : {}) } });
+    const send = () => withWakeCredentials(credentials, (current) => call(current.relayUrl, "/cli/wakes", { token: current.token }, { body: { room: wake.room, message: wake.message, agent: wake.agent.id, outcome, ...(why ? { why } : {}) } }));
     try {
       await send().catch((error: unknown) => {
         if (outcome === "started" && error instanceof RelayError && error.status === 0) return send();
@@ -228,7 +253,7 @@ export function createWaking(deps: WakingDeps) {
     // The started agent signs in as itself, with an hour's sign-in its install's secret bought (decision A).
     let signIn: { token: string };
     try {
-      signIn = await (deps.signIn ?? installSignIn)(home, credentials, wake.install);
+      signIn = await withWakeCredentials(credentials, (current) => (deps.signIn ?? installSignIn)(home, current, wake.install));
     } catch (error) {
       deps.leave(seat);
       await answer(credentials, wake, "failed", `${wake.agent.name} could not sign in to Station: ${error instanceof Error ? error.message : String(error)}`);

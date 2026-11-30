@@ -26,7 +26,7 @@ import { hostname } from "node:os";
 
 import { agentsHere, foundHere } from "./agents.js";
 import { systemPs } from "./claude.js";
-import { DEFAULT_WEB, files, readCredentials, readJson, remove, withLock, writeJson, type Credentials } from "./home.js";
+import { DEFAULT_WEB, files, installId, readCredentials, readJson, remove, withLock, writeJson, type Credentials } from "./home.js";
 import { carryGuest } from "./guest.js";
 import { call, RelayError, siteOf } from "./relay.js";
 import { loadSeats } from "./seats.js";
@@ -188,7 +188,7 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
     while (mine() && Date.now() < deadline) {
       // The seats this computer joined with no sign-in go with it: once the person approves, the relay makes them theirs.
       const seats = claimsFor(home, pending.relayUrl, readPending(home)?.claims).map((claim) => claim.key);
-      const answer = await poll<DeviceToken>("/api/device/token", { seats });
+      const answer = await poll<DeviceToken>("/api/device/token", { seats, ...(pending.asAgent ? {} : { install_id: installId(home) }) });
       if (!mine()) return;
       if (!answer || answer.status === "pending") {
         await pause(1500);

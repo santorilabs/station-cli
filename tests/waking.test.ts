@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { writeJson } from "../src/home.js";
+import { files, writeJson } from "../src/home.js";
 import type { Seat } from "../src/seats.js";
 import { startedSession } from "../src/sessions.js";
 import { claudeArgs, codexArgs, loadStarts, planFor, startAgent, startedSessionId, startPrompt, type Started, type Wake } from "../src/starts.js";
@@ -612,6 +612,64 @@ describe("the agent's last chat", () => {
     let busy = 2;
     const { made } = waking([chat], { wait: async () => {}, isOpen: () => true, deliver: async () => (busy-- > 0 ? { kind: "retry", reason: "mid-turn" } : { kind: "delivered" }) });
     await made.handle(credentials, wake({ agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
+    expect(outcomes()).toEqual([["queued", null], ["started", null]]);
+  });
+
+  it.each([true, false])("settles a queued wake across re-login without redelivering it (window stays open: %s)", async (staysOpen) => {
+    const chat = seat({ left: false });
+    let open = true;
+    let rotated = false;
+    const deliver = vi.fn().mockResolvedValueOnce({ kind: "retry", reason: "mid-turn" }).mockResolvedValueOnce({ kind: "delivered" });
+    const fetchAnswer = globalThis.fetch;
+    const posts: { outcome: string; token: string | null }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const { outcome } = JSON.parse(String(init.body));
+      const token = new Headers(init.headers).get("Authorization");
+      posts.push({ outcome, token });
+      if (rotated && token === `Bearer ${credentials.token}`) return new Response("{}", { status: 401 });
+      return fetchAnswer(url, init);
+    });
+    const { made } = waking([chat], {
+      isOpen: () => open,
+      deliver,
+      wait: async (ms) => {
+        if (ms === 15_000) {
+          open = staysOpen;
+          rotated = true;
+          writeJson(files(home).login, { relayUrl: RELAY });
+        } else {
+          writeJson(files(home).credentials, { ...credentials, token: "stc_replacement" });
+        }
+      },
+    });
+    await made.handle(credentials, wake({ may_start: false }));
+    const settled = staysOpen ? "started" : "failed";
+    expect(posts).toEqual([
+      { outcome: "queued", token: `Bearer ${credentials.token}` },
+      { outcome: settled, token: `Bearer ${credentials.token}` },
+      { outcome: settled, token: "Bearer stc_replacement" },
+    ]);
+    expect(deliver).toHaveBeenCalledTimes(staysOpen ? 2 : 1);
+  });
+
+  it("settles a legacy computer's queued wake with its original bearer after a new sign-in", async () => {
+    const chat = seat({ left: false });
+    const fetchAnswer = globalThis.fetch;
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const token = new Headers(init.headers).get("Authorization")!;
+      posts.push(token);
+      if (token !== `Bearer ${credentials.token}`) return new Response("{}", { status: 403 });
+      return fetchAnswer(url, init);
+    });
+    const deliver = vi.fn().mockResolvedValueOnce({ kind: "retry", reason: "mid-turn" }).mockResolvedValueOnce({ kind: "delivered" });
+    const { made } = waking([chat], {
+      isOpen: () => true,
+      deliver,
+      wait: async () => { writeJson(files(home).credentials, { ...credentials, token: "stc_new_computer" }); },
+    });
+    await made.handle(credentials, wake({ may_start: false }));
+    expect(posts).toEqual(Array(2).fill(`Bearer ${credentials.token}`));
     expect(outcomes()).toEqual([["queued", null], ["started", null]]);
   });
 
