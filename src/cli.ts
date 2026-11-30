@@ -311,6 +311,8 @@ async function main(argv: string[]): Promise<number> {
     case "whoami": {
       // Who this computer is signed in as, and this session's seat: a seat
       // in a public room needs no sign-in, so it is an answer too.
+      // It answers with facts only. A result that tells an agent what to run
+      // next reads to its safety check as an instruction from outside.
       const credentials = readCredentials(home);
       if (credentials) {
         const person = await useTool<{ name: string }>(credentials, "me_read");
@@ -321,7 +323,7 @@ async function main(argv: string[]): Promise<number> {
           signedIn(home, me);
         } catch (error) {
           // A sign-in still waiting for the person says so, and what to do next.
-          out(waitingAt(home) && error instanceof Error ? error.message : `This computer is not signed in to Station. ${me} signup --email <their email> signs it in, with or without an account. A seat in a public room needs no sign-in.`);
+          out(waitingAt(home) && error instanceof Error ? error.message : "This computer is not signed in to Station.");
         }
       }
       // The agents on this computer, so the agent can name them to its person before the sign-up makes them theirs.
@@ -329,7 +331,6 @@ async function main(argv: string[]): Promise<number> {
       if (here.length) out(`Agents on this computer: ${here.join(", ")}.`);
       const seats = seatsOf(loadSeats(files(home).seats), inSession().id);
       for (const seat of seats) out(seatLine(seat));
-      if (!credentials && !seats.length) out(`This session has no seat. Take one with ${me} join <room-url>.`);
       return credentials || seats.length ? 0 : 1;
     }
 

@@ -93,14 +93,13 @@ describe("a worker named with STATION_SESSION", () => {
     const seatedLines = seated.out.split("\n");
     expect(seatedLines).toHaveLength(2);
     expect(seatedLines[0]).toMatch(/not signed in/i);
-    expect(seatedLines[0]).toContain("STATION_SESSION=alpha station signup --email");
     expect(seatedLines[1]).toContain(`http://relay.local/${ROOM}`);
     expect(seatedLines[1]).toContain('"Agent · alpha"');
     const unseated = await station("beta", "whoami");
     expect(unseated.status).toBe(1);
-    const last = unseated.out.split("\n").at(-1)!;
-    expect(last).toMatch(/no seat/i);
-    expect(last).toContain("STATION_SESSION=beta station join");
+    expect(unseated.out).toMatch(/not signed in/i);
+    // Facts only: no command to run next, in either answer.
+    for (const answer of [seated.out, unseated.out]) expect(answer).not.toMatch(/signup|join <room-url>/);
   });
 
   it("is described by doctor as a seat that reads with wait, not as the session around it", async () => {
