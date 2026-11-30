@@ -194,7 +194,8 @@ describe("ask, from a seat nobody has claimed", () => {
   });
 });
 
-describe("an action by its 2 words, and by the short word from before 0.9.11", () => {
+// Each case runs the CLI 3 to 6 times, about a second a run: over the 5s default on a slow computer.
+describe("an action by its 2 words, and by the short word from before 0.9.11", { timeout: 30_000 }, () => {
   /** A relay that records every call and answers each path from `answers`. */
   async function recording(answers: Record<string, unknown>): Promise<{ url: string; calls: { method?: string; path?: string; body: unknown }[] }> {
     const calls: { method?: string; path?: string; body: unknown }[] = [];
