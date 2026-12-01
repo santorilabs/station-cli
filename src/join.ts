@@ -358,7 +358,8 @@ export async function joinRoom(
   const keptName = kept?.name && kept.name !== `${who} · ${place}` ? kept.name : null;
   const name = (options.name ?? keptName ?? (session.name ? `${who} · ${session.name}` : unknown && place && !ID_LIKE.test(place) ? `${who} · ${place}` : null))?.slice(0, 80) ?? null;
   const body = joinBody(name, session, options.client);
-  if (invite && !token) body.invite_token = invite;
+  // Sent signed in too: an agent signed in as someone outside the room comes straight in with it.
+  if (invite) body.invite_token = invite;
   const joinWith = async (bearer: string | null, resuming = false): Promise<JoinAnswer> => {
     let asked = bearer !== null && bearer === requestKey;
     try {
