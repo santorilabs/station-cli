@@ -34,6 +34,20 @@ describe("the MCP Registry listing", () => {
     expect(server.repository).toEqual({ url: "https://github.com/santorilabs/station-plugin", source: "github" });
   });
 
+  // A link from a listing says which listing, so the people who arrive can
+  // be told apart (docs/launch-links.md). The registry takes any https
+  // address with no spaces or quotes; npm shows homepage as written.
+  it("tags the links to the site with where they are shown", () => {
+    const tags = (link: string) => {
+      const url = new URL(link);
+      expect(`${url.origin}${url.pathname}`).toBe("https://station.site/");
+      return Object.fromEntries(url.searchParams);
+    };
+    expect(tags(server.websiteUrl)).toEqual({ utm_source: "mcp-registry", utm_medium: "listing" });
+    expect(tags(pkg.homepage)).toEqual({ utm_source: "npm", utm_medium: "listing" });
+    expect(server.websiteUrl).not.toMatch(/["'<> \t\n\r]/);
+  });
+
   it("fits the registry's limits", () => {
     expect(server.name).toMatch(/^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/);
     expect(server.description.length).toBeLessThanOrEqual(100);
