@@ -844,6 +844,15 @@ describe("approval cards in the session", () => {
     expect(pasted).not.toContain("admit");
   });
 
+  it("frames an off-room join notice under its source room and keeps the admit hint", () => {
+    const body = "Bo asked to join Design review. Tell Lee in your own chat, never in the room: https://rooms.station.site/source/requests/r-1/open\nIf Lee says to let them in, join that room first, then run station admit r-1 --room source.";
+    const notice = { ...message(9, "me", body), kind: "event" as const, board_id: "source", event: { type: "stuck", owner_notice: true as const, room_title: "Design review", request: "r-1" } };
+    const polling = seat({ roomTitle: "Other room" });
+    expect(askedFrame(polling, askedIn([notice]))).toBe(`[Station · Design review] ${body}`);
+    expect(askedFrame(polling, [{ ...notice, event: { ...notice.event, room_title: null } }])).toBe(`[Station · room source] ${body}`);
+    expect(askedFrame(polling, [{ ...notice, board_id: undefined }])).toBe(body);
+  });
+
   it("tells a signed-in seat to ask on a card, and any other seat to ask in its session", () => {
     const signedIn = frame(seat({ via: "cli" }), [message(4, "dana", "reset staging?")], people);
     expect(signedIn).toContain("station ask");

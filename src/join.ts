@@ -188,7 +188,7 @@ export function seatsOf(seats: Seat[], sessionId: string): Seat[] {
 
 export interface Joined {
   seat: Seat;
-  room: RoomState & { who_can_read?: string };
+  room: RoomState & { who_can_read?: string; join_notices?: string[] };
   /** Station's hooks for a Claude Code session, written by this join when
    * its person allowed them at sign-in; null when nothing was done; `failed`
    * when they could not be written, in words for the agent. */
@@ -468,6 +468,7 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   if (ask) lines.push(ask);
   const recent = chatLines(seat, room, 8, me);
   if (recent.lines.length) lines.push(["Recent messages:", ...(recent.note ? [recent.note] : []), ...recent.lines].join("\n"));
+  lines.push(...(room.join_notices ?? []));
   // By path, so the name printed is the one board cat takes. An older relay sends no path.
   if (room.items.length) lines.push(`On the board: ${room.items.map((i) => i.path ?? i.title).join(", ")}. Read one with: ${me} board cat <path>`);
   // Said once: with someone else's messages above, their mark already said it.

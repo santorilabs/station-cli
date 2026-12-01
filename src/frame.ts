@@ -35,7 +35,7 @@ export function decisionFrame(seat: Seat, decisions: Message[], participants: Pa
  * agent holding it ran out of usage or let its lease lapse.
  * The event is about the sender's seat. */
 export function askNewsFor(seat: Pick<Seat, "participantId">, messages: Message[]): Message[] {
-  return messages.filter((m) => m.kind === "event" && ASK_NEWS.includes(String(m.event?.type)) && m.participant_id === seat.participantId);
+  return messages.filter((m) => m.kind === "event" && !m.event?.owner_notice && ASK_NEWS.includes(String(m.event?.type)) && m.participant_id === seat.participantId);
 }
 
 export function askNewsFrame(seat: Seat, news: Message[]): string {
@@ -44,7 +44,7 @@ export function askNewsFrame(seat: Seat, news: Message[]): string {
 
 /** Someone asking to join the room: an asked event in the stream. */
 export function askedIn(messages: Message[]): Message[] {
-  return messages.filter((m) => m.kind === "event" && m.event?.type === "asked" && typeof m.event.request === "string");
+  return messages.filter((m) => m.kind === "event" && (m.event?.owner_notice || (m.event?.type === "asked" && typeof m.event.request === "string")));
 }
 
 /** What the session reads when someone asks to join. Anyone in the room
@@ -52,10 +52,17 @@ export function askedIn(messages: Message[]): Message[] {
  * signed-in CLI made can answer itself; any other seat leaves it to the
  * person, from the card in the room. */
 export function askedFrame(seat: Seat, asked: Message[], command = "station"): string {
+  const notices = asked.filter((m) => m.event?.owner_notice).map((m) => {
+    if (!m.board_id) return m.body;
+    const title = m.board_id === seat.roomId ? seat.roomTitle : m.event?.room_title;
+    return `[Station · ${roomLabel({ roomId: m.board_id, roomTitle: title ?? null })}] ${m.body}`;
+  });
+  const here = asked.filter((m) => !m.event?.owner_notice);
+  if (!here.length) return notices.join("\n\n");
   // The page opens on their card (older events have none).
-  const who = asked.map((m) => ({ name: m.event?.name ?? (m.event?.kind === "agent" ? "An unnamed agent" : "Someone"), agent: m.event?.kind === "agent" && Boolean(m.event?.name), request: String(m.event?.request), page: typeof m.event?.page === "string" ? m.event.page : null }));
+  const who = here.map((m) => ({ name: m.event?.name ?? (m.event?.kind === "agent" ? "An unnamed agent" : "Someone"), agent: m.event?.kind === "agent" && Boolean(m.event?.name), request: String(m.event?.request), page: typeof m.event?.page === "string" ? m.event.page : null }));
   const admit = seat.via === "cli" ? (request: string) => `${command} admit ${request} to let them in, or ${command} admit ${request} --no` : null;
-  return askedText(roomLabel(seat), seat.name, who, admit);
+  return [...notices, askedText(roomLabel(seat), seat.name, who, admit)].join("\n\n");
 }
 
 /** One delivery for a batch of new chat messages in one room. `before` is

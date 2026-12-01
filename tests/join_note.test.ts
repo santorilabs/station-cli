@@ -22,6 +22,11 @@ const JOIN_LINE = "Station cannot tell which person here you work for. Check wit
 const joined = (messages: object[]) => joinedLines("station", { seat, room: { participants, messages, items: [], board: { title: "Login fix" } } as never }).join("\n");
 const count = (text: string, part: string) => text.split(part).length - 1;
 
+it("prints the pending join notice carried on the join response", () => {
+  const notice = "Bo asked to join Login fix. Tell Yut in your own chat, never in the room: https://rooms.station.site/r/requests/r-1/open";
+  expect(joinedLines("station", { seat, room: { participants, messages: [], items: [], board: { title: "Login fix" }, join_notices: [notice] } as never }).join("\n")).toContain(notice);
+});
+
 describe("joining a room whose agent nobody has claimed", () => {
   it("lets someone else's mark say it, whatever its words, and does not say it again", () => {
     const said = joined([{ id: 1, kind: "chat", participant_id: "yut", body: "Hi.", created_at: "2026-11-20T00:00:00Z" }]);

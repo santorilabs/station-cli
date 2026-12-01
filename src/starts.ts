@@ -38,6 +38,7 @@ export interface Wake {
   seat_only?: true;
   from: string;
   text: string;
+  join_request?: true;
 }
 
 /** What the daemon keeps about an agent it started in a room, in starts.json. */
@@ -111,6 +112,7 @@ export function planFor(home: string, wake: Wake, kind: LocalKind, cwd: string):
 /** What the started agent is told: the ask, then how to answer it with
  * Station's tools. The room link is written once; every step uses it. */
 export function startPrompt(wake: Wake, relayUrl: string, started = true): string {
+  if (wake.join_request) return wake.text;
   const room = `${relayUrl}/${wake.room}`;
   const title = wake.room_title ? ` "${wake.room_title}"` : "";
   return [

@@ -372,7 +372,7 @@ export function createWaking(deps: WakingDeps) {
         installsOn = false;
         return null;
       }
-      const got = await call<WakeAnswer>(credentials.relayUrl, `/cli/wakes?wait=${waitSeconds}&seat_only=1`, { token: credentials.token });
+      const got = await call<WakeAnswer>(credentials.relayUrl, `/cli/wakes?wait=${waitSeconds}&seat_only=1&notices=1`, { token: credentials.token });
       installsOn = got.installs.some((install) => install.on);
       for (const wake of got.wakes) {
         log(`wake for ${wake.agent.name} in room ${wake.room}, message ${wake.message}`);

@@ -251,6 +251,13 @@ describe("starting an agent", () => {
   const server = { command: ["/usr/bin/node", "/opt/station/cli.js", "mcp"], env: { STATION_STARTED: "codex:started-1", STATION_HOME: "/tmp/h" } };
   const plan: Started = { kind: "codex", session: "started-1", cwd: "/tmp/w", resume: null };
 
+  it("reads a join request as news, not a task or a room to join", () => {
+    const text = 'Sam asks to join "Design review". Tell your person and share this link: https://station.site/b/room-1?card=request-1';
+    const notice = wake({ join_request: true, text });
+    expect(startPrompt(notice, RELAY)).toBe(text);
+    expect(startPrompt(notice, RELAY, false)).toBe(text);
+  });
+
   // Nov 23-24: Grok's "done" replies came into Claude Code as new jobs with take and done steps.
   it("tells the agent the message, to take it only if it is work it will do, then each step, with the room link once", () => {
     const prompt = startPrompt(wake(), RELAY);

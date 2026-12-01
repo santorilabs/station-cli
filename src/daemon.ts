@@ -252,7 +252,7 @@ export async function runDaemon(home: string): Promise<void> {
         // station=report: the Station team's notes come until this daemon says it put them in.
         let answer = await seatCall<{ messages: Message[]; next_after: number; station?: { id: string; text: string }[] }>(
           seat,
-          `/messages?after=${seat.after}&station=report`,
+          `/messages?after=${seat.after}&station=report&receipt=1`,
         );
         if (!find(key)) break;
         const before = seat.guard ?? freshGuard();
@@ -444,7 +444,7 @@ export async function runDaemon(home: string): Promise<void> {
     if (!seat || (lent.get(key) ?? 0) > Date.now()) return null;
     pumping.add(key);
     try {
-      let answer = await seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${seat.after}`, { signal });
+      let answer = await seatCall<{ messages: Message[]; next_after: number }>(seat, `/messages?after=${seat.after}&receipt=1`, { signal });
       const before = seat.guard ?? freshGuard();
       const otherRooms = seats.some((s) => s.sessionId === seat.sessionId && s.roomId !== seat.roomId);
       const handOut = () => handOver(() => find(key) ?? seat, before, answer, roomOf(seat, signal), Date.now(), selfCommand(), otherRooms, true);
