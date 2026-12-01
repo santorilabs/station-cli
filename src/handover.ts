@@ -131,7 +131,7 @@ export async function handOver(
   return {
     text: parts.length ? parts.join("\n\n") : null,
     handed: news.length + admitted.length + decisions.length + asked.length,
-    messages: [...admitted, ...asked.filter((message) => message.event?.owner_notice)].map((message) => message.id),
+    messages: [...admitted, ...asked].map((message) => message.id),
     lastId: admitted.at(-1)?.id ?? 0,
     guard: sifted.guard,
     through: throughOf(sifted.guard, batch.next_after),

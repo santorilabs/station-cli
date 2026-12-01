@@ -52,11 +52,15 @@ it("names a join notice in the receipt only when it was kept in the handed batch
   const room = makeRoom();
   const chat = room.post("albert", "Check the build.");
   const notice: Message = { id: 2, kind: "event", participant_id: "a", body: "Bo asked to join.", created_at: "t", event: { type: "stuck", owner_notice: true } };
+  const native: Message = { id: 3, kind: "event", participant_id: null, body: "Jo asked to join.", created_at: "t", event: { type: "asked", request: "native", name: "Jo" } };
   const hand = (messages: Message[]) => handOver(() => seatOf("a"), freshGuard(), { messages, next_after: messages.at(-1)!.id }, room.reader, 1000, "station", false, true);
   expect((await hand([chat])).messages).toEqual([chat.id]);
   const full = await hand([chat, notice]);
   expect(full.text).toContain(notice.body);
   expect(full.messages).toEqual([chat.id, notice.id]);
+  const both = await hand([chat, notice, native]);
+  expect(both.text).toContain("Jo");
+  expect(both.messages).toEqual([chat.id, notice.id, native.id]);
 });
 
 /** One seat as the daemon keeps it: position, guard, and what reached its session. */
