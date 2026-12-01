@@ -211,13 +211,16 @@ const ID_LIKE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 export const ASKED_TO_JOIN =
   "This room is private, so this session asked to join. Someone in the room has to let it in; waiting here until they do.";
 const STILL_ASKING = "Nobody has let this session in yet. Ask someone in the room to let it in, then join again.";
+/** The link the relay gave for the person to open and let this session in
+ * (`let_in` on a waiting answer), said where the agent will pass it on. */
+const withLink = (line: string, link: string | undefined) => (link ? `${line} Give your person this link, in your own chat, to let it in: ${link}` : line);
 const CHECKING_REQUEST = "Checking the join request this session already made.";
 /** Ten minutes. */
 const ASK_FOR_MS = 600_000;
 /** How long a read waits before it tells the room a second time what it showed. */
 const RECEIPT_RETRY_MS = 1_000;
 
-type JoinAnswer = Joined["room"] & { participant: Participant; key?: string | null; status?: string; message?: string };
+type JoinAnswer = Joined["room"] & { participant: Participant; key?: string | null; status?: string; message?: string; let_in?: string };
 
 function joinRequestPath(home: string, { relayUrl, roomId, sessionId }: Pick<Seat, "relayUrl" | "roomId" | "sessionId">): string {
   const id = createHash("sha256").update(JSON.stringify([relayUrl, roomId, sessionId])).digest("hex");
@@ -247,10 +250,11 @@ export async function joinOrAsk(
   // A signed-in agent knocks with its own sign-in and gets no key: it asks again with that.
   const key = joined.key ?? token;
   if (!key) return joined;
-  options.onAsked?.(ASKED_TO_JOIN);
+  const link = joined.let_in;
+  options.onAsked?.(withLink(ASKED_TO_JOIN, link));
   const until = Date.now() + (options.askForMs ?? ASK_FOR_MS);
   while (joined.status === "waiting") {
-    if (Date.now() >= until) throw new Error(STILL_ASKING);
+    if (Date.now() >= until) throw new Error(withLink(STILL_ASKING, joined.let_in ?? link));
     joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: key }, { body });
   }
   return joined;
