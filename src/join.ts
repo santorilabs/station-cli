@@ -213,7 +213,7 @@ export const ASKED_TO_JOIN =
 const STILL_ASKING = "Nobody has let this session in yet. Ask someone in the room to let it in, then join again.";
 /** The link the relay gave for the person to open and let this session in
  * (`let_in` on a waiting answer), said where the agent will pass it on. */
-const withLink = (line: string, link: string | undefined) => (link ? `${line} Give your person this link, in your own chat, to let it in: ${link}` : line);
+const withLink = (line: string, link: string | undefined) => (link ? `${line} The people in the room have been told. Give your person this link, in your own chat; if they are in the room they open it and let it in: ${link}` : line);
 const CHECKING_REQUEST = "Checking the join request this session already made.";
 /** Ten minutes. */
 const ASK_FOR_MS = 600_000;
