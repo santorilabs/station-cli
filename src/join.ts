@@ -463,7 +463,7 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   const here = room.participants.filter((p) => !p.left_at);
   // Each other seat with its mention to copy. Whose each is counts the reader's own seat too.
   const others = here.filter((p) => p.id !== seat.participantId);
-  const labels = seatLabels(others, severalOwners(here));
+  const labels = seatLabels(others, severalOwners(here), here.find((p) => p.id === seat.participantId)?.agent_id);
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${here.map((p) => (others.includes(p) ? labels[others.indexOf(p)] : p.name)).join(", ")}`];
   if (ask) lines.push(ask);
   const recent = chatLines(seat, room, 8, me);

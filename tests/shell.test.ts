@@ -316,6 +316,21 @@ describe("a session Station cannot put messages into", () => {
     expect(empty[1]).toBe("People here: ");
   });
 
+  it("lists the agent mention and a separate mention for its window", () => {
+    const peer = { id: "window", agent_id: "agent", kind: "agent", name: "Codex", for: { you: true } };
+    const room = { participants: [...participants, peer], messages: [], items: [], board: { title: "Login fix" } };
+    const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
+    expect(lines[1]).toContain("(window <@window>) <@agent>");
+  });
+
+  it("offers only the seat token for another window of the reader's agent", () => {
+    const peer = { id: "window", agent_id: "agent", kind: "agent", name: "Codex · sibling", for: { you: true } };
+    const room = { participants: [{ ...participants[0], agent_id: peer.agent_id, for: peer.for }, participants[1], peer], messages: [], items: [], board: { title: "Login fix" } };
+    const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
+    expect(lines[1]).toContain("Codex · sibling <@window>");
+    expect(lines[1]).not.toContain("<@agent>");
+  });
+
   it("says once that Station cannot tell whose agent it is", () => {
     const fromYut = [{ id: 1, kind: "chat", participant_id: participants[1].id, body: "Hi." }];
     const said = (messages: object[]) => joinedLines("station", { seat: seat(), room: { participants, messages, items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n").split("Station cannot tell").length - 1;

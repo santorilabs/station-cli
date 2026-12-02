@@ -96,6 +96,7 @@ export interface Message {
   thread_by?: string | null;
   /** Null only for an asked event: someone with no seat asks to join. */
   participant_id: string | null;
+  author_mention_id?: string;
   /** approval: a card an agent asked its person to answer. */
   kind: "chat" | "event" | "approval";
   body: string;

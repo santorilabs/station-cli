@@ -50,6 +50,19 @@ describe("a message in a thread, as the session reads it", () => {
     expect(text).toContain('station say --reply 3 "<your reply>"');
     expect(text).toContain('station say "<your message>"');
   });
+
+  it.each([
+    ["former seat first", ["former", "other", "me"]],
+    ["current seat first", ["me", "other", "former"]],
+  ] as const)("prints the reader once with a departed seat and a same-named peer (%s)", (_order, to) => {
+    const reader: Participant = { id: "me", kind: "agent", agent_id: "agent-a", name: "Claude Code", status: null };
+    const former = { ...reader, id: "former", left_at: "2026-12-01T00:00:00Z" };
+    const peer = { ...reader, id: "other", agent_id: "agent-b" };
+    const reply = message(13, "albert", "Ready?", { reply_to: 12, to: [...to] });
+
+    const text = frame(seat, [reply], [people[0], former, reader, peer]);
+    expect(text).toContain("[thread 12, to you and Claude Code]: Ready?");
+  });
 });
 
 describe("station say --to, as the relay gets it", () => {
