@@ -735,17 +735,54 @@ async function main(argv: string[]): Promise<number> {
       return new Promise<number>(() => {}); // runs until the harness closes the pipe
 
     case "doctor": {
+      const credentials = readCredentials(home);
+      const saved = loadSeats(files(home).seats);
+      const checkReach = async (): Promise<boolean> => {
+        type Diagnosis = { agent?: { id: string; name: string }; reach?: { reachable: boolean; paths: string[]; fix?: string; webhook_on?: string } };
+        const checked = new Set<string>();
+        let ok = true;
+        const check = async (relay: string, name: string, auth: () => Parameters<typeof call>[2]) => {
+          try {
+            const { agent, reach } = await call<Diagnosis>(relay, "/me", auth());
+            if (!agent || !reach) {
+              out(`${name}: this relay did not report how Station can wake this agent.`);
+              ok = false;
+              return;
+            }
+            const key = `${relay}/${agent.id}`;
+            if (checked.has(key)) return;
+            checked.add(key);
+            if (reach.reachable) {
+              out(`${agent.name}: Station can wake you by ${reach.paths.join(", ")}.`);
+            } else {
+              ok = false;
+              out(`${agent.name}: Station has no way to wake you.`);
+              if (reach.webhook_on) out(`Your webhook is on ${reach.webhook_on}.`);
+              if (reach.fix) out(reach.fix);
+            }
+          } catch (error) {
+            out(`${name}: could not check how Station can wake you. ${error instanceof Error ? error.message : String(error)}`);
+            ok = false;
+          }
+        };
+        if (credentials?.agent) await check(credentials.relayUrl, credentials.name || "Signed-in agent", () => ({ token: credentials.token }));
+        for (const seat of saved) {
+          if (!seat.left) {
+            await check(seat.relayUrl, seat.name, () => authFor(seat, credentials));
+          }
+        }
+        return ok;
+      };
       // A named worker reads its messages with station wait, wherever it runs.
       const worker = workerName(process.env.STATION_SESSION);
       if (worker) {
         out(`STATION_SESSION=${worker}: a seat of its own. Station does not put its messages into a session; read them with ${me} wait.`);
-        const seats = seatsOf(loadSeats(files(home).seats), inSession().id);
+        const seats = seatsOf(saved, inSession().id);
         for (const seat of seats) out(seatLine(seat));
         if (!seats.length) out(`No seat under this name yet. Take one with ${me} join <room-url>.`);
-        const credentials = readCredentials(home);
         out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
         out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
-        return 0;
+        return (await checkReach()) ? 0 : 1;
       }
       const session = callingAgent();
       if (!session) {
@@ -754,7 +791,8 @@ async function main(argv: string[]): Promise<number> {
         if (codex) out(codex);
         const claude = whyNoInbox(claudeHome());
         if (claude) out(claude);
-        return codex || claude ? 1 : 0;
+        const agentsReachable = await checkReach();
+        return codex || claude || !agentsReachable ? 1 : 0;
       }
       let reachable: boolean;
       if (session.harness === "claude-code") {
@@ -770,10 +808,10 @@ async function main(argv: string[]): Promise<number> {
         if (codex.host === "app") out(await appAnswers(codexHome()));
         reachable = codex.host !== "exec";
       } else reachable = false;
-      const credentials = readCredentials(home);
       out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
       out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
-      return reachable ? 0 : 1;
+      const agentsReachable = await checkReach();
+      return reachable && agentsReachable ? 0 : 1;
     }
 
     case "poke": {

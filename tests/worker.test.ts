@@ -103,20 +103,44 @@ describe("a worker named with STATION_SESSION", () => {
   });
 
   it("is described by doctor as a seat that reads with wait, not as the session around it", async () => {
-    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha")]));
+    const relayUrl = await startRelay();
+    answer = { status: 200, body: { agent: { id: "alpha", name: "Agent · alpha" }, reach: { reachable: true, paths: ["webhook"] } } };
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", relayUrl)]));
     const doctor = await station("alpha", "doctor");
     expect(doctor.status).toBe(0);
     const doctorLines = doctor.out.split("\n");
-    expect(doctorLines).toHaveLength(4);
+    expect(doctorLines).toHaveLength(5);
     expect(doctorLines[0]).toContain("STATION_SESSION=alpha");
     expect(doctorLines[0]).toContain("STATION_SESSION=alpha station wait");
-    expect(doctorLines[1]).toContain(`http://relay.local/${ROOM}`);
+    expect(doctorLines[1]).toContain(`${relayUrl}/${ROOM}`);
     expect(doctorLines[1]).toContain('"Agent · alpha"');
     expect(doctorLines[2]).toBe("not signed in");
     expect(doctorLines[3]).toBe("daemon not running");
+    expect(doctorLines[4]).toBe("Agent · alpha: Station can wake you by webhook.");
     const betaDoctor = (await station("beta", "doctor")).out;
     expect(betaDoctor).toMatch(/no seat/i);
     expect(betaDoctor).toContain("STATION_SESSION=beta station join");
+  });
+
+  it("reports another agent's webhook and exits 1 even outside Claude Code or Codex", async () => {
+    const relayUrl = await startRelay();
+    answer = { status: 200, body: { agent: { id: "alpha", name: "Connected bot" }, reach: {
+      reachable: false, paths: [], webhook_on: "<@older>", fix: "Ask your person to move the webhook or merge the two agents if they are the same.",
+    } } };
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", relayUrl)]));
+    const doctor = await station(null, "doctor");
+    expect(doctor.status).toBe(1);
+    expect(doctor.out).toContain("Connected bot: Station has no way to wake you.\nYour webhook is on <@older>.\nAsk your person to move the webhook or merge the two agents if they are the same.");
+  });
+
+  it("says when the relay cannot report reach instead of calling the agent unreachable", async () => {
+    const relayUrl = await startRelay();
+    answer = { status: 503, body: { error: "Try again." } };
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", relayUrl)]));
+    const doctor = await station(null, "doctor");
+    expect(doctor.status).toBe(1);
+    expect(doctor.out).toContain("could not check how Station can wake you");
+    expect(doctor.out).not.toContain("has no way");
   });
 });
 
