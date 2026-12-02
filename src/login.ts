@@ -204,7 +204,6 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
         name: answer.agent?.name ?? answer.name ?? "",
         ...(answer.secret ? { agent: true, secret: answer.secret, allowHooks: answer.allow_hooks === true } : {}),
       };
-      const waited = readPending(home)?.claims ?? [];
       writeJson(file.credentials, credentials);
       remove(file.login);
       if (answer.token) await carryGuest(home, pending.relayUrl, answer.token);
@@ -213,8 +212,6 @@ async function runDeviceHelper(home: string, pending: PendingLogin, startStation
       if (answer.token && foundHere().length) {
         await startStation(home).catch((error: unknown) => console.error(`station login: Station did not start on this computer, so it cannot start your agents yet: ${error instanceof Error ? error.message : String(error)}`));
       }
-      // Tells the page this computer finished signing in, so it can say Connected. Older pages waited here for a typed reply; there is none to wait for.
-      if (!waited.length) await poll("/api/device/hello");
       return;
     }
     if (!mine()) return;

@@ -44,7 +44,6 @@ beforeAll(async () => {
         ? reply(response, 201, { secret: "str_grok-secret-0123456789abcdef", agent: { name: askedAs }, user_id: "u1", allow_hooks: true })
         : reply(response, 201, { token: "stc_test-token-0123456789abcdef", user_id: "u1", name: "Albert" });
     }
-    if (request.url === "/api/device/hello") return reply(response, 200, { reply: "I can reach you" });
     if (request.url === "/me/carry") return reply(response, 200, { carried: { opened: 1 } });
     if (request.url === "/.well-known/mcp.json") return reply(response, 200, { site: "http://web.sandbox" });
     const room = /^\/(r\d)\/claim$/.exec(request.url ?? "")?.[1];
@@ -113,8 +112,8 @@ describe("login", () => {
     expect(readCredentials(dir)).toMatchObject({ name: "Grok Bot", agent: true, allowHooks: true, token: "" });
     expect(JSON.parse(seen.find((call) => call.path === "/api/device/token")!.body)).toEqual({ proof: deviceProof, seats: [] });
     expect(seen).toContainEqual({ path: "/me/carry", auth: "Bearer str_grok-secret-0123456789abcdef", body: JSON.stringify({ from: guest.token }) });
-    // 1 hello, so the page says Connected; no waiting for a reply typed on the page.
-    expect(seen.slice(before).filter((call) => call.path === "/api/device/hello")).toHaveLength(1);
+    // No hello: taking the credential is what tells the page it connected (the relay's take).
+    expect(seen.slice(before).filter((call) => call.path === "/api/device/hello")).toHaveLength(0);
     expect(existsSync(join(dir, "login-reply.json"))).toBe(false);
   });
   it("sends the local agents installed here with the person's own sign-in, and none with an agent's", async () => {
@@ -159,8 +158,8 @@ describe("login", () => {
     // The keys of its unsigned seats go with the sign-in; the relay claims them once the person approves. No claim link is answered.
     expect(JSON.parse(seen.filter((call) => call.path === "/api/device/token").at(-1)!.body)).toEqual({ proof: deviceProof, seats: ["sts_unsigned-one", "sts_unsigned-two"] });
     expect(seen.filter(({ path }) => /claim/.test(path))).toEqual([]);
-    // The page hears this computer connected.
-    expect(seen.filter((call) => call.path === "/api/device/hello")).toHaveLength(1);
+    // The page hears this computer connected from the token it took, so a sign-in a join waited on says no hello either.
+    expect(seen.filter((call) => call.path === "/api/device/hello")).toHaveLength(0);
   });
 
   it("signs in as one agent with --agent: its secret is saved, never the person's token, and every command trades it", async () => {

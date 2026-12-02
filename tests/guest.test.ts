@@ -30,7 +30,6 @@ beforeAll(async () => {
     if (request.url === "/") return json(201, { board: { id: "room1", is_public: true, room_url: `${relayUrl}/room1` }, paste: "Join this room." });
     if (request.url === "/api/device/start") return json(201, { code: "12345-ABCDE", proof: "test-proof", expires_at: new Date(Date.now() + 60_000).toISOString() });
     if (request.url === "/api/device/token") return json(201, { token: "stc_account", user_id: "u1", name: "Albert" });
-    if (request.url === "/api/device/hello") return json(200, { reply: "Hello back" });
     if (request.url === "/me/carry") return carryStatus === 200 ? json(200, { carried: { opened: 2, joined: 0, shared: 0 } }) : json(carryStatus, { error: "Sign in to carry this browser's rooms into your account." });
     if (request.url === "/me/cli-token") return response.writeHead(204).end();
     json(404, { error: "No such room." });
