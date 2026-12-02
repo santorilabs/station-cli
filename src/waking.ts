@@ -24,8 +24,8 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { claudeHome, lastFolder as lastClaudeFolder, type Outcome } from "./claude.js";
-import { codexHome, lastFolder } from "./codex.js";
+import { claudeHome, lastFolder as lastClaudeFolder, transcriptPath, type Outcome } from "./claude.js";
+import { codexHome, lastFolder, rolloutPath } from "./codex.js";
 import { readCredentials, readJson, writeJson, type Credentials } from "./home.js";
 import { agentLimit, describeLimit, type Limit } from "./limits.js";
 import { readPending } from "./login.js";
@@ -61,6 +61,8 @@ export interface WakingDeps {
   isOpen?: (seat: Seat) => boolean;
   /** The folder the agent worked in last by its own records; tests pass their own. */
   ownFolder?: (kind: LocalKind) => string | null;
+  /** Whether a chat's conversation is still on this computer to resume; tests pass their own. */
+  hasChat?: (chat: Seat) => boolean;
 }
 
 export interface WakeAnswer {
@@ -123,6 +125,7 @@ export function createWaking(deps: WakingDeps) {
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome, seat.claudeHome));
   const openJoined = (seat: Seat) => !seat.left && isOpen(seat);
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const hasChat = deps.hasChat ?? ((chat: Seat) => (chat.harness === "codex" ? rolloutPath(chat.codexHome ?? codexHome(), chat.sessionId) : transcriptPath(chat.claudeHome ?? claudeHome(), chat.sessionId)) !== null);
   const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : lastClaudeFolder(claudeHome())));
   /** Where a run of its own starts: the folder the agent last worked in
    * here (its seat in this room, else its newest), the one `station add`
@@ -230,8 +233,11 @@ export function createWaking(deps: WakingDeps) {
     // background, so it is there when the person opens it. Else a run of its own.
     const folder = last?.cwd ?? folderOf(home, wake.agent.id);
     let plan: Started;
-    // A chat whose folder is gone (a removed worktree) cannot go on there: a run of its own instead.
-    const continues = last && folder && existsSync(folder) ? last : null;
+    // A chat whose folder is gone (a removed worktree), or whose conversation is
+    // (deleted, or kept under another home), cannot go on: a run of its own instead.
+    // Its seat may sit in another room than the ask's, where a failed run would
+    // never mark it, so it is checked before every run, not after one fails.
+    const continues = last && folder && existsSync(folder) && hasChat(last) ? last : null;
     if (continues && folder) plan = { kind, session: continues.sessionId, cwd: folder, resume: continues.sessionId };
     else {
       const fresh = planFor(home, wake, kind, startFolder(kind, wake));

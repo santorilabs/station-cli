@@ -60,6 +60,8 @@ function waking(seats: Seat[], over: Partial<Parameters<typeof createWaking>[0]>
     signIn: async () => ({ token: "sta_agent-sign-in" }),
     // Never this computer's own Codex threads.
     ownFolder: () => null,
+    // Every chat a test names is still there to resume, unless the test says otherwise.
+    hasChat: () => true,
     ...over,
   });
   return { made, joined, left };
@@ -580,6 +582,25 @@ describe("the agent's last chat", () => {
     await again.handle(credentials, wake({ room: "room-2", message: 20 }));
     await again.handle(credentials, wake({ room: "room-2", message: 21 }));
     expect(runs.map((plan) => plan.resume)).toEqual(["thread-desktop", "thread-desktop"]);
+  });
+
+  it("never goes back to a chat whose conversation is gone, even when its seat sits in another room than the asks", async () => {
+    // A Claude Code chat joined from a home of its own (CLAUDE_CONFIG_DIR, or HOME, set for a recording):
+    // its conversation is not where this computer's Claude Code looks, and its seat is in another room.
+    const seats = [seat({ harness: "claude-code", sessionId: "chat-elsewhere", roomId: "room-other", participantId: "seat-other", cwd: work, agentId: "agent-claude" })];
+    const runs: Started[] = [];
+    const { made } = waking(seats, {
+      ...daemonSeats(seats),
+      isOpen: () => false,
+      hasChat: (chat) => chat.sessionId !== "chat-elsewhere",
+      start: async (plan, _w, _r, _s, o) => (runs.push(plan), o?.onStart?.(), { code: 0, why: "", limit: null, resume: "chat-new" }),
+    });
+    const ask = (message: number) => wake({ message, agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } });
+    await made.handle(credentials, ask(12));
+    await made.handle(credentials, ask(13));
+    // A run of its own both times, never a resume of the missing chat; the second resumes the first.
+    expect(runs.map((plan) => plan.resume)).toEqual([null, "chat-new"]);
+    expect(outcomes().map(([outcome]) => outcome)).toEqual(["started", "started"]);
   });
 
   it("holds an ask that comes while the chat's background run is under way until the run ends, and never puts it into the run", async () => {
