@@ -44,3 +44,12 @@ export async function useTool<T>(credentials: Credentials, name: string, args: R
     await client.close().catch(() => undefined);
   }
 }
+
+/** For `station doctor`: each of the person's agents Station could not
+ * reach with an ask in the last day, as the relay says it (agents_list).
+ * Only the person's sign-in lists their agents. */
+export async function missedAsks(credentials: Credentials | null, connect: Connect = connectTo): Promise<string[]> {
+  if (!credentials || credentials.agent) return [];
+  const agents = await useTool<{ missed?: { fix: string } }[]>(credentials, "agents_list", {}, connect).catch(() => []);
+  return agents.flatMap((agent) => (agent.missed ? [agent.missed.fix] : []));
+}

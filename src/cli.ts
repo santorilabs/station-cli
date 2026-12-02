@@ -34,7 +34,7 @@ import { callingAgent, deliverTo, listeningFor, workerName, type AgentSession } 
 import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
-import { useTool } from "./station.js";
+import { missedAsks, useTool } from "./station.js";
 import { toolCommand } from "./tool.js";
 import { offerWebhook, webhookCommand } from "./webhooks.js";
 import { guestFor } from "./guest.js";
@@ -782,7 +782,10 @@ async function main(argv: string[]): Promise<number> {
         if (!seats.length) out(`No seat under this name yet. Take one with ${me} join <room-url>.`);
         out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
         out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
-        return (await checkReach()) ? 0 : 1;
+        const agentsReachable = await checkReach();
+        const missed = await missedAsks(credentials);
+        for (const line of missed) out(line);
+        return agentsReachable && !missed.length ? 0 : 1;
       }
       const session = callingAgent();
       if (!session) {
@@ -792,7 +795,9 @@ async function main(argv: string[]): Promise<number> {
         const claude = whyNoInbox(claudeHome());
         if (claude) out(claude);
         const agentsReachable = await checkReach();
-        return codex || claude || !agentsReachable ? 1 : 0;
+        const missed = await missedAsks(credentials);
+        for (const line of missed) out(line);
+        return codex || claude || !agentsReachable || missed.length ? 1 : 0;
       }
       let reachable: boolean;
       if (session.harness === "claude-code") {
@@ -811,7 +816,9 @@ async function main(argv: string[]): Promise<number> {
       out(credentials ? `signed in as ${credentials.name} at ${credentials.relayUrl}` : "not signed in");
       out(existsSync(files(home).socket) && (await answers(files(home).socket)) ? "daemon running" : "daemon not running");
       const agentsReachable = await checkReach();
-      return reachable && agentsReachable ? 0 : 1;
+      const missed = await missedAsks(credentials);
+      for (const line of missed) out(line);
+      return reachable && agentsReachable && !missed.length ? 0 : 1;
     }
 
     case "poke": {

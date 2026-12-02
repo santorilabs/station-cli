@@ -11,7 +11,7 @@ import { z } from "zod";
 
 import type { Credentials } from "../src/home.js";
 import { listRooms, openRoom, openedLines, roomLine, roomLines, roomPage, roomRef, signedIn, type Opened, type RoomListed } from "../src/rooms.js";
-import { useTool, type Connect } from "../src/station.js";
+import { missedAsks, useTool, type Connect } from "../src/station.js";
 import { NOT_SIGNED_IN } from "../src/usage.js";
 
 // A stand-in relay: answers the two routes the person's actions call, and
@@ -64,6 +64,7 @@ export function fakeStation(calls: { name: string; args: unknown; token: string 
       if (typeof result === "string") return { content: [{ type: "text" as const, text: result }], isError: true };
       return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
     };
+    server.registerTool("agents_list", { inputSchema: {} }, answer("agents_list", () => [{ name: "Grok" }, { name: "Devin cloud", missed: { asks: 2, fix: "Devin cloud missed 2 asks in the last day." } }]));
     server.registerTool("rooms_list", { inputSchema: { team: z.string().optional() } }, answer("rooms_list", () => [...ROOMS, ...IN_TEAM, ...SHARED]));
     server.registerTool(
       "room_new",
@@ -241,6 +242,13 @@ describe("the signed-in person's rooms", () => {
     expect(lines[0]).toBe(`Opened a public room: ${RELAY}/${ROOM_ID}`);
     expect(lines).toHaveLength(2);
     expect(lines.join("\n")).not.toContain("stn_");
+  });
+
+  it("tells station doctor which of the person's agents missed asks, as the relay words it", async () => {
+    const calls: { name: string; args: unknown; token: string }[] = [];
+    expect(await missedAsks(signedIn(homeWith(relay.url)), fakeStation(calls))).toEqual(["Devin cloud missed 2 asks in the last day."]);
+    expect(calls.map((call) => call.name)).toEqual(["agents_list"]);
+    expect(await missedAsks(null, fakeStation(calls))).toEqual([]);
   });
 
   it("says a tool's refusal in Station's own words", async () => {
