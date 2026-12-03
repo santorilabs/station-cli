@@ -45,6 +45,8 @@ export interface Seat {
   claudeHome?: string;
   /** Taken with an agent's own sign-in: no daemon holds it (agentSeatsFile). */
   own?: boolean;
+  /** Identity for a direct command that does not follow the room. Never persisted. */
+  sessionHeaders?: Record<string, string>;
 }
 
 export function loadSeats(path: string): Seat[] {
@@ -86,7 +88,7 @@ export function keepAgentSeat(seatsPath: string, seat: Seat): void {
 export function authFor(seat: Seat, credentials: Credentials | null): Auth {
   const token = seat.via === "room" ? seat.roomToken : credentials?.relayUrl === seat.relayUrl ? credentials.token : null;
   if (!token) throw new RelayError(401, "This computer is not signed in to this room's relay. Run station signup --email <their email>, then station join again.");
-  return { token, participant: seat.participantId };
+  return seat.sessionHeaders ? { token, session: seat.sessionHeaders } : { token, participant: seat.participantId };
 }
 
 /** The calling session's seat: the one in `room` when given (a room URL,

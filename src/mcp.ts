@@ -42,7 +42,7 @@ import { fetchAsCaller, setCaller } from "./caller.js";
 import { ask } from "./daemon.js";
 import { guestFor, readGuest } from "./guest.js";
 import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Credentials } from "./home.js";
-import { daemonGone, daemonHolds, ensureDaemon, inSession, takeSeat } from "./join.js";
+import { daemonGone, daemonHolds, ensureDaemon, inSession, sessionHeaders, takeSeat } from "./join.js";
 import { codexHooksJoinLine } from "./hooks.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
@@ -75,7 +75,7 @@ export const postToAgent: AgentPost = async (relayUrl, headers, method, params) 
 /** What every request to Station says about this CLI: how to run it on
  * this computer, and that it gives a worker named with `as` its own seat
  * (the relay offers `as` only then; 0.7.0 and before ignored it). */
-const ours = (folded = false): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1", ...(folded ? { "X-Station-Tools": "2" } : {}) });
+const ours = (folded = false): Record<string, string> => ({ "X-Station-Command": selfCommand(), "X-Station-Workers": "1", "X-Station-Session-Headers": "1", ...(folded ? { "X-Station-Tools": "2" } : {}) });
 
 /** How far each of the person's agents on this computer read what it follows (a wait with no room). */
 const watchFile = (home: string) => join(home, "watch.json");
@@ -272,6 +272,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       // Which of the person's agents this session is: what a wait with no room follows.
       const kind = caller ? (caller.harness === "shell" ? caller.host : caller.harness) : undefined;
       if (kind) headers["X-Station-Agent"] = kind;
+      if (!seat && caller && roomId && credentials?.relayUrl === relayUrl) Object.assign(headers, sessionHeaders(caller));
       // A wait with no room follows every room of the person: how far this agent read.
       const watching = (name === "wait" || name === "room_watch") && roomId === null && !seat;
       const watchedTo = watching ? watchAfter(home, kind ?? "agent") : null;

@@ -205,6 +205,31 @@ describe("station mcp", () => {
     await client.close();
   });
 
+  it("keeps the seat taken by the shell task command for the next task command", async () => {
+    const home = homeWith(RELAY);
+    const station = fakeStation([tool("task_take", { "station/seat": "take" }), tool("task_done"), tool("task_release")]);
+    const { computer, taken } = fakeComputer(home);
+    const args = { room: ROOM_ID, message: 7 };
+    await stationTools(home, station.post, computer).call("task_take", args);
+    await stationTools(home, station.post, computer).call("task_done", args);
+    await stationTools(home, station.post, computer).call("task_release", args);
+    expect(taken).toEqual([`${RELAY}/${ROOM_ID}`]);
+    expect(station.sent.filter((entry) => entry.method === "tools/call").map((entry) => entry.headers["X-Participant"])).toEqual(Array(3).fill(`p-${SESSION.id}`));
+  });
+
+  it("uses Codex session headers for all task calls before following the room", async () => {
+    const home = homeWith(RELAY);
+    const station = fakeStation([tool("task_take"), tool("task_done"), tool("task_release")]);
+    const session = { harness: "codex", id: "sandbox-thread", cwd: "/work/login", name: null, codex: { pid: 0 } } as AgentSession;
+    const { computer, taken } = fakeComputer(home, session);
+    for (const name of ["task_take", "task_done", "task_release"]) {
+      await stationTools(home, station.post, computer).call(name, { room: ROOM_ID, message: 7 });
+      expect(station.sent.at(-1)?.headers).toMatchObject({ Authorization: CLI_TOKEN, "X-Station-Session": session.id, "X-Station-Agent": "codex" });
+      expect(station.sent.at(-1)?.headers).not.toHaveProperty("X-Participant");
+    }
+    expect(taken).toEqual([]);
+  });
+
   it("lists Station's tools as Station gives them, asking each time, so a new tool needs no new CLI", async () => {
     const home = homeWith(RELAY);
     const station = fakeStation([...TOOLS]);
@@ -279,6 +304,7 @@ describe("station mcp", () => {
       "X-Station-Command": expect.any(String),
       // This CLI gives a worker named with `as` its own seat, so Station offers `as`.
       "X-Station-Workers": "1",
+      "X-Station-Session-Headers": "1",
       // And asks for the five folded tools an agent's app gets.
       "X-Station-Tools": "2",
       Authorization: "Bearer sk_seat-key",

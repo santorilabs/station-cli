@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { frame } from "../src/frame.js";
 import { askLine, askable } from "../src/agents.js";
-import { joinedLines, saidLines, sayIn } from "../src/join.js";
+import { files, writeJson } from "../src/home.js";
+import { joinedLines, readIn, readRunsIn, saidLines, sayIn } from "../src/join.js";
 import type { Message, Participant } from "../src/relay.js";
 import type { Seat } from "../src/seats.js";
 
@@ -33,6 +34,53 @@ const people: Participant[] = [
   { id: "codex", kind: "agent", name: "Codex", status: null },
 ];
 const message = (id: number, from: string, body: string, more: Partial<Message> = {}): Message => ({ id, participant_id: from, kind: "chat", body, created_at: "t", ...more });
+
+describe("receipts from an unfollowed session", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it.each([false, true])("reports exactly what it showed (numbered read: %s)", async (numbered) => {
+    const home = mkdtempSync(join(tmpdir(), "station-read-"));
+    writeJson(files(home).credentials, { relayUrl: seat.relayUrl, token: "cli-token" });
+    const direct = { ...seat, participantId: "", left: true, sessionHeaders: { "X-Station-Session": seat.sessionId } };
+    const posted: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/messages")) return Response.json({ messages: [message(12, "albert", "Read this", { to: ["me"] }), message(13, "albert", "And this")], next_after: 13 });
+      if (path.endsWith("/delivery")) {
+        expect(new Headers(init.headers).get("x-station-session")).toBe("s1");
+        expect(new Headers(init.headers).get("x-participant")).toBeNull();
+        posted.push(JSON.parse(String(init.body)));
+        return Response.json({});
+      }
+      return Response.json({ you: "me", owner: "albert", board: { title: seat.roomTitle }, participants: people });
+    });
+    if (numbered) await readRunsIn(home, direct, [{ from: 12, to: 12 }], "station");
+    else await readIn(home, direct, 0, "station");
+    expect(posted).toEqual([{ through: 0, state: "delivered", messages: numbered ? [12] : [12, 13] }]);
+  });
+
+  it.each([false, true])("uses the room's title and authors with no saved seat (numbered read: %s)", async (numbered) => {
+    const home = mkdtempSync(join(tmpdir(), "station-read-"));
+    writeJson(files(home).credentials, { relayUrl: seat.relayUrl, token: "cli-token" });
+    const direct = { ...seat, participantId: "", ownerSeat: null, roomTitle: null, left: true, sessionHeaders: { "X-Station-Session": seat.sessionId } };
+    const participants = people.map((person) => person.id === "codex" ? { ...person, for: { participant_id: "albert", you: true, name: "Albert" } } : person);
+    const messages = [message(12, "albert", "From my person"), message(13, "me", "From this session"), message(14, "codex", "From the other agent")];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/messages")) return Response.json({ messages, next_after: 14 });
+      if (path.endsWith("/delivery")) return Response.json({});
+      return Response.json({ you: "me", owner: "albert", board: { title: seat.roomTitle }, participants });
+    });
+    const output = numbered
+      ? await readRunsIn(home, direct, [{ from: 12, to: 14 }], "station")
+      : await readIn(home, direct, 0, "station");
+    expect(output).toContain("[Station · Login fix]");
+    expect(output).toContain("Albert (the person you work for)");
+    expect(output).toContain("Claude Code · login (you)");
+    expect(output).toContain("Codex (an agent of the person you work for)");
+    expect(output).not.toMatch(/^\| /m);
+    if (numbered) expect(output).toContain(`station say --room ${seat.roomId} --reply 14`);
+  });
+});
 
 describe("a message in a thread, as the session reads it", () => {
   it("names the thread and whom it is to, and says how to reply in it", () => {

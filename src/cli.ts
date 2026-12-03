@@ -20,7 +20,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { codexHooksJoinLine, hooksJoinLine, removeCodexHooks, removeHooks } from "./hooks.js";
-import { taskHint, admittedLine, daemonHolds, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
+import { taskHint, admittedLine, daemonHolds, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, roomForCommand, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, roomFor, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
@@ -479,9 +479,13 @@ async function main(argv: string[]): Promise<number> {
       const room = flag("room");
       const seats = loadSeats(files(home).seats);
       const left = seats.filter((s) => s.left && s.sessionId === session.id && (!room || room.includes(s.roomId) || s.roomId.startsWith(room))).sort((a, b) => b.joinedAt.localeCompare(a.joinedAt))[0];
-      const seat = !seatFor(seats, session.id, room) && left
-        ? (await takeSeat(home, session, `${left.relayUrl}/${left.roomId}`)).seat
-        : mySeat(home, session, room);
+      let seat = seatFor(seats, session.id, room);
+      if (!seat && left) seat = (await takeSeat(home, session, `${left.relayUrl}/${left.roomId}`)).seat;
+      if (!seat && room) {
+        const direct = roomForCommand(home, session, room);
+        seat = (await takeSeat(home, session, `${direct.relayUrl}/${direct.roomId}`)).seat;
+      }
+      seat ??= mySeat(home, session, room);
       // Written out in full before the position moves: an exit right after
       // console.log can cut a long batch short on a pipe.
       const write = (text: string) => new Promise<void>((resolve, reject) => process.stdout.write(`${text}\n`, (error) => (error ? reject(error) : resolve())));
@@ -516,10 +520,10 @@ async function main(argv: string[]): Promise<number> {
       if (spec !== undefined) {
         const runs = parseRuns(spec);
         if (!runs) throw new Usage(usage);
-        out(await readRunsIn(home, mySeat(home, inSession(), flag("room")), runs, me));
+        out(await readRunsIn(home, roomForCommand(home, inSession(), flag("room"), me), runs, me));
         return 0;
       }
-      const seat = mySeat(home, inSession(), flag("room"));
+      const seat = roomForCommand(home, inSession(), flag("room"), me);
       const after = Number(flag("after") ?? 0);
       if (!Number.isInteger(after) || after < 0) throw new Usage(usage);
       out(await readIn(home, seat, after, me));
@@ -541,11 +545,11 @@ async function main(argv: string[]): Promise<number> {
       const to = all("to").length ? all("to") : undefined;
       // A reply goes to the room of the message it answers.
       const session = inSession();
-      const seat = reply ? await seatForReply(home, session, reply, flag("room")) : mySeat(home, session, flag("room"));
+      const seat = reply ? await seatForReply(home, session, reply, flag("room")) : roomForCommand(home, session, flag("room"), me);
       const said = await sayIn(home, seat, text, { reply, to });
       for (const line of saidLines(seat, said)) out(line);
       // The answer comes through the daemon: one that is gone is started again, or the agent is told.
-      const down = await daemonHolds(home, session, seat);
+      const down = seat.left ? null : await daemonHolds(home, session, seat);
       if (down) out(down);
       return 0;
     }
@@ -580,7 +584,7 @@ async function main(argv: string[]): Promise<number> {
       // A name for text, with no file behind it: the agent meant to write the text (one piped it in: station file notes.md <<EOF).
       const write = /\.(md|markdown|txt)$/i.test(missing ?? "") ? ` For text that is in no file: ${me} board write ${basename(missing!)} --text "<the text>".` : "";
       if (missing) throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} board cp again.${write}`);
-      const seat = mySeat(home, inSession(), flag("room"));
+      const seat = roomForCommand(home, inSession(), flag("room"), me);
       const ifRev = flag("if-rev");
       // One upload link per file (the relay's board.cp), then each file's bytes to its link.
       const { links } = await call<{ links: { path: string; url: string }[] }>(seat.relayUrl, `/${seat.roomId}/fs`, authFor(seat, readCredentials(home)), {

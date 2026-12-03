@@ -162,6 +162,35 @@ export function mySeat(home: string, session: AgentSession, room?: string, me: s
   throw new Usage(`This session has no seat in a room. Run ${me} join <room-url> first.${lostThread(session)}`);
 }
 
+export function sessionHeaders(session: AgentSession): Record<string, string> {
+  const identity = agentOf(session);
+  return {
+    "X-Station-Session": session.id,
+    ...("agent_kind" in identity && identity.agent_kind ? { "X-Station-Agent": identity.agent_kind } : {}),
+    ...("agent_program" in identity && identity.agent_program ? { "X-Station-Program": identity.agent_program } : {}),
+  };
+}
+
+export function roomForCommand(home: string, session: AgentSession, room?: string, me: string = agentCommand()): Seat {
+  const seats = loadSeats(files(home).seats);
+  const followed = callingSeat(seats, session, room);
+  if (followed) return followed;
+  const credentials = readCredentials(home);
+  const old = seats.filter((seat) => seat.left && seat.sessionId === session.id && seat.via === "cli");
+  const left = seatFor(old.map((seat) => ({ ...seat, left: false })), session.id, room);
+  if (credentials && left?.relayUrl === credentials.relayUrl) return { ...left, left: true };
+  if (credentials && room) {
+    const url = /^[0-9a-f-]{36}$/i.test(room) ? `${credentials.relayUrl}/${room}` : room;
+    if (url.includes("://")) {
+      const { relayUrl, roomId } = parseRoomUrl(url, credentials);
+      if (relayUrl === credentials.relayUrl) {
+        return { roomId, relayUrl, sessionId: session.id, harness: session.harness, participantId: "", roomTitle: null, name: "Agent", via: "cli", roomToken: null, ownerSeat: null, after: 0, joinedAt: "", left: true, sessionHeaders: sessionHeaders(session) };
+      }
+    }
+  }
+  return mySeat(home, session, room, me);
+}
+
 /** For a Codex thread Station could not find, which gets a seat of its
  * own folder instead: the likely cause of its having no seat, and the fix. */
 export function lostThread(session: AgentSession, env: NodeJS.ProcessEnv = process.env): string {
@@ -629,6 +658,12 @@ export async function waitIn(
   return text;
 }
 
+function readSeat(seat: Seat, room: RoomState): Seat {
+  return seat.sessionHeaders
+    ? { ...seat, participantId: room.you ?? "", ownerSeat: room.owner, roomTitle: room.board.title }
+    : seat;
+}
+
 /** The room's chat after message `after`, up to 100, each whole and with
  * who said it, as `station read` prints it. It does not move the seat's
  * place: `station wait` and the session still get what is new. */
@@ -638,14 +673,15 @@ export async function readIn(home: string, seat: Seat, after: number, me: string
     call<{ messages: Message[]; next_after: number }>(seat.relayUrl, `/${seat.roomId}/messages?after=${after}&all=1&receipt=1`, auth),
     call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
   ]);
-  const hearer = hearerFor(seat, room.participants, me);
+  const reader = readSeat(seat, room);
+  const hearer = hearerFor(reader, room.participants, me);
   const byId = new Map(room.participants.map((p) => [p.id, p]));
   const chat = answer.messages.filter((m) => m.kind === "chat");
   const authors = chat.map((m) => byId.get(m.participant_id ?? ""));
   const note = noteFor(hearer, authors);
   const first = firstOfEach(authors);
-  const lines = [`[Station · ${roomLabel(seat)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants) + taskHint(m), first[i])) : ["(none)"]), ""];
-  await readReceipt(home, seat, chat.map((m) => m.id));
+  const lines = [`[Station · ${roomLabel(reader)}] Messages after ${after}:`, "", ...(note ? [note, ""] : []), ...(chat.length ? chat.map((m, i) => lineOf(hearer, authors[i], m.body, whereOf(hearer, m, room.participants) + taskHint(m), first[i])) : ["(none)"]), ""];
+  await readReceipt(seat, auth, room.you, chat.map((m) => m.id));
   lines.push(answer.messages.length === 100 ? `There are more. Read on with: ${me} read --after ${answer.next_after}` : "That is everything up to now.");
   // Who holds what now, whatever page of messages this is.
   if (room.open_tasks?.length) lines.push("", "Open tasks:", ...room.open_tasks.map((task) => heldLine(hearer, room.participants, task)));
@@ -742,16 +778,16 @@ export async function readRunsIn(home: string, seat: Seat, runs: Run[], me: stri
     call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth),
   ]);
   const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId);
-  const text = numberedText(seat, runs, read, room.participants, me, otherRooms);
-  await readReceipt(home, seat, read.messages.map((m) => m.id));
+  const text = numberedText(readSeat(seat, room), runs, read, room.participants, me, otherRooms || Boolean(seat.sessionHeaders));
+  await readReceipt(seat, auth, room.you, read.messages.map((m) => m.id));
   return text;
 }
 
 /** The messages a read showed reached the agent: only those, not the rest
  * of the page, and the seat's place does not move (through 0). */
-async function readReceipt(home: string, seat: Seat, messages: number[]): Promise<void> {
-  if (!messages.length) return;
-  await sendReceipt(seat, authFor(seat, readCredentials(home)), { through: 0, state: "delivered", messages });
+async function readReceipt(seat: Seat, auth: Auth, author: string | null, messages: number[]): Promise<void> {
+  if (!(seat.participantId || (auth.session && author)) || !messages.length) return;
+  await sendReceipt(seat, auth, { through: 0, state: "delivered", messages });
 }
 
 /** Tells the room what reached the agent. A lost receipt leaves the
@@ -775,12 +811,11 @@ async function sendReceipt(seat: Seat, auth: Auth, body: { through: number; mess
 /** The session's seat for a reply: in the room of the message it answers,
  * never the room it joined last, taking a seat there when it has none. */
 export async function seatForReply(home: string, session: AgentSession, reply: number, room?: string): Promise<Seat> {
-  if (room) return mySeat(home, session, room);
+  if (room) return roomForCommand(home, session, room);
   const credentials = readCredentials(home);
   if (!credentials) return mySeat(home, session);
   const found = await call<{ room: { id: string; url: string } }>(credentials.relayUrl, `/me/messages/${reply}`, { token: credentials.token });
-  const seats = loadSeats(files(home).seats);
-  return callingSeat(seats, session, found.room.id) ?? (await takeSeat(home, session, found.room.url)).seat;
+  return roomForCommand(home, session, found.room.url);
 }
 
 export interface Said {

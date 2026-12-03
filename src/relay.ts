@@ -27,6 +27,7 @@ export function seatOver(error: unknown): boolean {
 export interface Auth {
   token: string;
   participant?: string;
+  session?: Record<string, string>;
 }
 
 export async function call<T>(
@@ -35,7 +36,7 @@ export async function call<T>(
   auth: Auth | null,
   init: { method?: string; body?: unknown; raw?: Uint8Array; headers?: Record<string, string>; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  const headers: Record<string, string> = { ...auth?.session, ...init.headers };
   if (auth) headers.Authorization = `Bearer ${auth.token}`;
   if (auth?.participant) headers["X-Participant"] = auth.participant;
   let body: BodyInit | undefined;
