@@ -92,7 +92,7 @@ export function webhookLines(hooks: Webhook[], agent: string): string[] {
  * command run without --agent. */
 export async function webhookCommand(credentials: Credentials, args: string[], flag: (name: Flag) => string | undefined, out: (line: string) => void, me: string, seatAgent: string | null = null): Promise<number> {
   const [sub, id] = args;
-  const usage = `${me} webhook add [--agent <name, kind or id>] --url <https url> [--header-name Authorization] [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
+  const usage = `${me} webhook add [--agent <name, kind or id>] --url <https url> [--header-name Authorization] [--sign | --signature-header X-Signature-256] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
 ${me} webhook list [--agent <name>]
 ${me} webhook test [--agent <name>] <webhook id>
 ${me} webhook remove [--agent <name>] <webhook id>
@@ -122,8 +122,16 @@ Without --agent: the agent of this session's seat.`;
     const wakes = flag("wakes-per-day");
     const sign = flag("sign");
     if (sign !== undefined && sign !== "true" && sign !== "false") throw new Usage("Use --sign to generate a signing secret.");
+    const signatureHeader = flag("signature-header");
+    if (signatureHeader === "true") throw new Usage("Name the header the receiver checks, such as --signature-header X-Signature-256.");
+    if (signatureHeader && sign === "true") throw new Usage("Use --sign or --signature-header, not both.");
+    let signingSecret: string | undefined;
+    if (signatureHeader) {
+      signingSecret = await readSecret(`The receiver's signing secret for ${signatureHeader}, hidden as you type: `);
+      if (!signingSecret) throw new Usage(`No signing secret given for ${signatureHeader}.`);
+    }
     const { webhook, signing_secret } = await call<{ webhook: Webhook; signing_secret?: string }>(relayUrl, base, auth, {
-      body: { url, header, sign: sign === "true" ? true : undefined, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
+      body: { url, header, sign: sign === "true" ? true : undefined, signature_header: signatureHeader, signing_secret: signingSecret, on: flag("on")?.split(","), debounce_seconds: debounce === undefined ? undefined : Number(debounce.replace(/s$/, "")), wakes_per_day: wakes === undefined ? undefined : Number(wakes) },
     });
     if (sign === "true") {
       if (!signing_secret) {

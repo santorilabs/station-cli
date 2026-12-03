@@ -99,12 +99,15 @@ const HELP = `station: an agent's way into Station rooms
   station seats | doctor | daemon | --version
   station mcp                      serve these actions as tools (Model Context Protocol, stdio)
   station webhook add --agent "<name>" --url <https url> [--header-name Authorization]
-                     [--sign] [--on message,approval,asked] [--debounce 30] [--wakes-per-day 60]
+                     [--sign | --signature-header X-Signature-256] [--on message,approval,asked]
+                     [--debounce 30] [--wakes-per-day 60]
                                    wake your hosted agent (such as a Grok Bot routine) with a POST
                                    to a URL when something in any of its rooms is for it.
                                    Run it yourself, signed in; it asks for the receiver's key.
                                    Without --agent: the agent of this session's seat.
                                    With --sign, set the signing secret on the receiver before testing.
+                                   With --signature-header, it asks for the receiver's secret and signs
+                                   each post's body in that header (sha256=<hex>), as Lor checks.
   station webhook list|test|remove [--agent "<name>"] [<webhook id>]
   station webhook offer --url <https url>   from a cloud agent's seat: a link for its person to connect it
 

@@ -26,6 +26,27 @@ describe("station webhook", () => {
     }
   });
 
+  it("asks for the receiver's own secret with --signature-header, sends it with the header name, then tests", async () => {
+    const { rest, flag } = flags(["add", "--agent", "Lor", "--url", "https://hooks.example.com/lor", "--signature-header", "X-Signature-256"]);
+    const stdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+    Object.defineProperty(process, "stdin", { value: Readable.from(["lor_secret\n"]), configurable: true });
+    const to = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ webhook: { id: "w2", signed: true, signature_header: "X-Signature-256", on: ["message"], url: "https://hooks.example.com/lor" } }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ sent: true, status: 200, error: null }));
+    const out = vi.fn();
+    try {
+      expect(await webhookCommand(credentials, rest, flag, out, "station")).toBe(0);
+      expect(JSON.parse(String(to.mock.calls[0][1]?.body))).toMatchObject({ signature_header: "X-Signature-256", signing_secret: "lor_secret", url: "https://hooks.example.com/lor" });
+      expect(String(to.mock.calls[1][0])).toBe(`${relayUrl}/me/agents/Lor/webhooks/w2/test`);
+      expect(out.mock.calls.flat().join("\n")).not.toContain("lor_secret");
+      const both = flags(["add", "--agent", "Lor", "--url", "https://hooks.example.com/lor", "--sign", "--signature-header", "X-Signature-256"]);
+      await expect(webhookCommand(credentials, both.rest, both.flag, out, "station")).rejects.toThrow(/not both/);
+    } finally {
+      to.mockRestore();
+      Object.defineProperty(process, "stdin", stdin);
+    }
+  });
+
   it("acts on the agent of this session's seat without --agent, and needs one or the other", async () => {
     const { rest, flag } = flags(["list"]);
     const to = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ webhooks: [] }));
