@@ -603,6 +603,39 @@ describe("the agent's last chat", () => {
     expect(outcomes().map(([outcome]) => outcome)).toEqual(["started", "started"]);
   });
 
+  it("looks for the chat's conversation where the run will, not in the home the chat joined from", async () => {
+    // The chat joined from another Claude Code home (CLAUDE_CONFIG_DIR) and its conversation is only there;
+    // the daemon's own home, which the run uses, has none of it.
+    const other = mkdtempSync(join(tmpdir(), "station-claude-other-"));
+    const own = mkdtempSync(join(tmpdir(), "station-claude-own-"));
+    mkdirSync(join(other, "projects", "-work"), { recursive: true });
+    writeFileSync(join(other, "projects", "-work", "chat-other-home.jsonl"), "{}\n");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", own);
+    try {
+      const seats = [seat({ harness: "claude-code", sessionId: "chat-other-home", roomId: "room-other", participantId: "seat-other", cwd: work, agentId: "agent-claude", claudeHome: other })];
+      const runs: Started[] = [];
+      const { made } = waking(seats, {
+        ...daemonSeats(seats),
+        isOpen: () => false,
+        // The real check, not the tests' stand-in.
+        hasChat: undefined,
+        start: async (plan, _w, _r, _s, o) => (runs.push(plan), o?.onStart?.(), { code: 0, why: "", limit: null, resume: "chat-new" }),
+      });
+      await made.handle(credentials, wake({ message: 12, agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
+      expect(runs.map((plan) => plan.resume)).toEqual([null]);
+
+      // Once the run's own home has it, the chat goes on.
+      mkdirSync(join(own, "projects", "-work"), { recursive: true });
+      writeFileSync(join(own, "projects", "-work", "chat-other-home.jsonl"), "{}\n");
+      await made.handle(credentials, wake({ room: "room-2", message: 13, agent: { id: "agent-claude", kind: "claude-code", name: "Claude Code" } }));
+      expect(runs.map((plan) => plan.resume)).toEqual([null, "chat-other-home"]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(other, { recursive: true, force: true });
+      rmSync(own, { recursive: true, force: true });
+    }
+  });
+
   it("holds an ask that comes while the chat's background run is under way until the run ends, and never puts it into the run", async () => {
     const seats = [seat({ harness: "codex", sessionId: "thread-desktop", cwd: work })];
     let release: () => void = () => {};

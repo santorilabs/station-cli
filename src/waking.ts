@@ -125,7 +125,10 @@ export function createWaking(deps: WakingDeps) {
   const isOpen = deps.isOpen ?? ((seat: Seat) => delivers(seat.harness) && isRunning(seat.harness, seat.sessionId, seat.codexHome, seat.claudeHome));
   const openJoined = (seat: Seat) => !seat.left && isOpen(seat);
   const sleep = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const hasChat = deps.hasChat ?? ((chat: Seat) => (chat.harness === "codex" ? rolloutPath(chat.codexHome ?? codexHome(), chat.sessionId) : transcriptPath(chat.claudeHome ?? claudeHome(), chat.sessionId)) !== null);
+  // Where the run will look: the daemon's own Claude Code or Codex home, since it
+  // starts the agent with the daemon's environment. Not the home the chat joined
+  // from: a conversation kept only there is one the run cannot resume.
+  const hasChat = deps.hasChat ?? ((chat: Seat) => (chat.harness === "codex" ? rolloutPath(codexHome(), chat.sessionId) : transcriptPath(claudeHome(), chat.sessionId)) !== null);
   const ownFolder = deps.ownFolder ?? ((kind: LocalKind) => (kind === "codex" ? lastFolder(codexHome()) : lastClaudeFolder(claudeHome())));
   /** Where a run of its own starts: the folder the agent last worked in
    * here (its seat in this room, else its newest), the one `station add`
