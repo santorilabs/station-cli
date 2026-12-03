@@ -35,7 +35,7 @@ import { useEnvProxy } from "./proxy.js";
 import { PACKAGE, VERSION, agentCommand } from "./self.js";
 import { signUp } from "./signup.js";
 import { missedAsks, useTool } from "./station.js";
-import { toolCommand } from "./tool.js";
+import { toolCommand, uploadBoardFiles } from "./tool.js";
 import { offerWebhook, webhookCommand } from "./webhooks.js";
 import { guestFor } from "./guest.js";
 import { Usage } from "./usage.js";
@@ -583,20 +583,8 @@ async function main(argv: string[]): Promise<number> {
       const from = one ? args.slice(0, 1) : args.slice(0, -1);
       const to = command === "file" ? (flag("name") ?? "/") : one ? "/" : args[args.length - 1];
       if (!from.length) throw new Usage(BOARD_CP(me));
-      const missing = from.find((path) => !existsSync(path));
-      // A name for text, with no file behind it: the agent meant to write the text (one piped it in: station file notes.md <<EOF).
-      const write = /\.(md|markdown|txt)$/i.test(missing ?? "") ? ` For text that is in no file: ${me} board write ${basename(missing!)} --text "<the text>".` : "";
-      if (missing) throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} board cp again.${write}`);
-      const seat = roomForCommand(home, inSession(), flag("room"), me);
       const ifRev = flag("if-rev");
-      // One upload link per file (the relay's board.cp), then each file's bytes to its link.
-      const { links } = await call<{ links: { path: string; url: string }[] }>(seat.relayUrl, `/${seat.roomId}/fs`, authFor(seat, readCredentials(home)), {
-        body: { op: "cp", from, to, ...(ifRev === undefined ? {} : { if_rev: Number(ifRev) }) },
-      });
-      for (const [n, link] of links.entries()) {
-        await call("", link.url, null, { method: "PUT", raw: readFileSync(from[n]) });
-        out(`Put ${from[n]} on the board at ${link.path} in ${roomLabel(seat)}.`);
-      }
+      await uploadBoardFiles({ home, from, to, ifRev: ifRev === undefined ? undefined : Number(ifRev), room: flag("room"), out, me });
       return 0;
     }
 

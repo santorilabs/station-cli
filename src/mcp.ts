@@ -42,7 +42,7 @@ import { fetchAsCaller, setCaller } from "./caller.js";
 import { ask } from "./daemon.js";
 import { guestFor, readGuest } from "./guest.js";
 import { DEFAULT_RELAY, files, readCredentials, readJson, writeJson, type Credentials } from "./home.js";
-import { daemonGone, daemonHolds, ensureDaemon, inSession, sessionHeaders, takeSeat } from "./join.js";
+import { AdmissionPending, daemonGone, daemonHolds, ensureDaemon, inSession, sessionHeaders, takeSeat } from "./join.js";
 import { codexHooksJoinLine } from "./hooks.js";
 import { finishLogin, readPending } from "./login.js";
 import { roomRef } from "./rooms.js";
@@ -135,7 +135,7 @@ export interface Computer {
 export const thisComputer: Computer = {
   session: (worker, thread) => inSession(worker, thread ? { ...process.env, CODEX_THREAD_ID: thread } : process.env),
   takeSeat: async (home, session, url, name) => {
-    const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined });
+    const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined, returnPending: true });
     if (hooks && "failed" in hooks) return { ...seat, note: hooks.failed };
     return hooks && seat.harness === "codex" ? { ...seat, note: codexHooksJoinLine(hooks) } : seat;
   },
@@ -321,6 +321,9 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
       if (note) return { ...result, content: [{ type: "text", text: note }, ...(result.content ?? [])] };
       return result;
     } catch (error) {
+      if (error instanceof AdmissionPending) {
+        return { content: [{ type: "text", text: error.message }], structuredContent: { status: "waiting", ...(error.link ? { let_in: error.link } : {}) } };
+      }
       return failed(error);
     }
   };

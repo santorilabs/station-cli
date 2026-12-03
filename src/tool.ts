@@ -1,9 +1,9 @@
 // `station tool`: run one of Station's tools from a shell.
 //
 // The tools are Station's own, listed by the relay (mcp.ts). This command
-// knows none of them: it reads a tool's inputs from Station's listing and
+// reads a tool's inputs from Station's listing and
 // takes each as a flag, so a new tool, or a new input on one, works here
-// with a relay deploy and no new CLI.
+// with a relay deploy and no new CLI. board_cp sends files from this computer.
 //
 //   station tool                         the tools Station offers
 //   station tool room_status --help      one tool's flags
@@ -13,11 +13,15 @@
 // the room, else as the signed-in person. A tool that takes a room gets
 // this session's room when --room is left out.
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { existsSync, readFileSync } from "node:fs";
+import { basename } from "node:path";
 
-import { files } from "./home.js";
-import { inSession } from "./join.js";
+import { files, readCredentials } from "./home.js";
+import { inSession, roomForCommand } from "./join.js";
 import { stationTools, type StationTools } from "./mcp.js";
-import { loadSeats, seatFor, type Seat } from "./seats.js";
+import { call as relayCall } from "./relay.js";
+import { authFor, loadSeats, roomLabel, seatFor, type Seat } from "./seats.js";
+import { workerName } from "./sessions.js";
 import { Usage } from "./usage.js";
 
 interface Input {
@@ -102,6 +106,31 @@ export interface ToolRun {
   signedIn?: boolean;
 }
 
+export async function uploadBoardFiles({ home, from, to, ifRev, room, worker, out, me }: Pick<ToolRun, "home" | "out" | "me"> & {
+  from: string[]; to?: string; ifRev?: number; room?: string; worker?: string;
+}): Promise<void> {
+  const missing = from.find((path) => !existsSync(path));
+  if (missing !== undefined) {
+    const write = /\.(md|markdown|txt)$/i.test(missing) ? ` For text that is in no file: ${me} board write ${basename(missing)} --text "<the text>".` : "";
+    throw new Usage(`The file does not exist: ${missing}. Check the path, then run ${me} board cp again.${write}`);
+  }
+  const seat = roomForCommand(home, inSession(workerName(worker) ?? workerName(process.env.STATION_SESSION)), room, me);
+  const { links } = await relayCall<{ links: { from: string; path: string; url: string }[] }>(seat.relayUrl, `/${seat.roomId}/fs`, authFor(seat, readCredentials(home)), {
+    body: { op: "cp", from, to: to ?? "/", ...(ifRev === undefined ? {} : { if_rev: ifRev }) },
+  });
+  for (const [n, link] of links.entries()) {
+    const path = from[n];
+    let raw: Buffer<ArrayBuffer>;
+    try {
+      raw = readFileSync(path);
+    } catch {
+      throw new Usage(`Could not read the file: ${path}. Check that it is a readable file, then run ${me} board cp again.`);
+    }
+    await relayCall("", link.url, null, { method: "PUT", raw });
+    out(`Put ${path} on the board at ${link.path} in ${roomLabel(seat)}.`);
+  }
+}
+
 function sessionSeat(home: string): Seat | null {
   try {
     return seatFor(loadSeats(files(home).seats), inSession().id) ?? null;
@@ -144,7 +173,9 @@ export async function toolCommand({ home, args, out, me, tools = stationTools(ho
     throw new Usage(`Station has no tool called ${name}.${why} It has: ${listed.map((one) => one.name).join(", ")}.`);
   }
   if (given.has("help")) {
-    for (const line of toolHelp(me, tool)) out(line);
+    const lines = toolHelp(me, tool);
+    if (tool.name === "board_cp") lines[2] = "Uploads files from this computer to the board. A file already at that path is replaced.";
+    for (const line of lines) out(line);
     return 0;
   }
   if (extra.length) throw new Usage(`${me} tool takes each input as a flag, such as --text "hello". Not understood: ${extra.join(" ")}\n\n${toolHelp(me, tool).join("\n")}`);
@@ -161,6 +192,13 @@ export async function toolCommand({ home, args, out, me, tools = stationTools(ho
   if ("room" in inputs && call.room === undefined && mine) call.room = `${mine.relayUrl}/${mine.roomId}`;
   const missing = requiredOf(tool).filter((input) => call[input] === undefined);
   if (missing.length) throw new Usage(`${tool.name} needs ${missing.map(flagOf).join(", ")}.\n\n${toolHelp(me, tool).join("\n")}`);
+
+  if (tool.name === "board_cp") {
+    const from = typeof call.from === "string" ? [call.from] : call.from;
+    if (!Array.isArray(from) || !from.length || from.some((path) => typeof path !== "string" || !path)) throw new Usage("--from needs a list of file paths.");
+    await uploadBoardFiles({ home, from, to: call.to as string | undefined, ifRev: call.if_rev as number | undefined, room: call.room as string | undefined, worker: call.as as string | undefined, out, me });
+    return 0;
+  }
 
   const result = await tools.call(tool.name, call);
   const text = textOf(result);

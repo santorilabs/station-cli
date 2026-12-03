@@ -199,7 +199,7 @@ export function lostThread(session: AgentSession, env: NodeJS.ProcessEnv = proce
   return " If this Codex thread already joined, Codex's sandbox hid it from Station: run the same command again with full access.";
 }
 
-function callingSeat(seats: Seat[], session: AgentSession, room?: string): Seat | null {
+export function callingSeat(seats: Seat[], session: AgentSession, room?: string): Seat | null {
   if (session.harness !== "shell" || !session.unresolvedCodexThread) return seatFor(seats, session.id, room);
   const threadSeats = seats.filter((s) => s.harness === "codex" && s.sessionId === session.unresolvedCodexThread && !s.left);
   const shellSeats = seats.filter((s) => s.sessionId === session.id && !threadSeats.some((t) => t.relayUrl === s.relayUrl && t.roomId === s.roomId));
@@ -251,6 +251,12 @@ const RECEIPT_RETRY_MS = 1_000;
 
 type JoinAnswer = Joined["room"] & { participant: Participant; key?: string | null; status?: string; message?: string; let_in?: string };
 
+export class AdmissionPending extends Error {
+  constructor(readonly link?: string) {
+    super(`Waiting to be let in. ${link ? `Give your person this link in your own chat: ${link} ` : ""}Call wait in this room again to check the same request.`);
+  }
+}
+
 function joinRequestPath(home: string, { relayUrl, roomId, sessionId }: Pick<Seat, "relayUrl" | "roomId" | "sessionId">): string {
   const id = createHash("sha256").update(JSON.stringify([relayUrl, roomId, sessionId])).digest("hex");
   return join(home, `join-${id}.json`);
@@ -269,22 +275,24 @@ export async function joinOrAsk(
   roomId: string,
   token: string | null,
   body: Record<string, string>,
-  options: { onAsked?: (message: string) => void; onRequestKey?: (key: string) => void; askForMs?: number } = {},
+  options: { onAsked?: (message: string) => void; onRequestKey?: (key: string) => void; askForMs?: number; returnPending?: boolean } = {},
 ): Promise<JoinAnswer> {
-  let joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, token ? { token } : null, { body });
+  const join = (key: string | null) => call<JoinAnswer>(relayUrl, `/${roomId}/join${options.returnPending ? "?wait=0" : ""}`, key ? { token: key } : null, { body });
+  let joined = await join(token);
   if (joined.key && (joined.status === "waiting" || joined.status === "invited")) options.onRequestKey?.(joined.key);
   // The room's invite token let it in: the next join takes the seat.
-  if (joined.status === "invited" && joined.key) return call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: joined.key }, { body });
-  if (joined.status !== "waiting") return joined;
-  // A signed-in agent knocks with its own sign-in and gets no key: it asks again with that.
   const key = joined.key ?? token;
+  if (joined.status === "invited" && joined.key) joined = await join(joined.key);
+  if (joined.status !== "waiting") return joined;
+  if (options.returnPending) throw new AdmissionPending(joined.let_in);
+  // A signed-in agent knocks with its own sign-in and gets no key: it asks again with that.
   if (!key) return joined;
   const link = joined.let_in;
   options.onAsked?.(withLink(ASKED_TO_JOIN, link));
   const until = Date.now() + (options.askForMs ?? ASK_FOR_MS);
   while (joined.status === "waiting") {
     if (Date.now() >= until) throw new Error(withLink(STILL_ASKING, joined.let_in ?? link));
-    joined = await call<JoinAnswer>(relayUrl, `/${roomId}/join`, { token: key }, { body });
+    joined = await join(key);
   }
   return joined;
 }
@@ -338,6 +346,7 @@ export interface JoinOptions {
   onAsked?: (message: string) => void;
   /** How long to wait for someone to let it in, ms. */
   askForMs?: number;
+  returnPending?: boolean;
   /** The room's invite token, which lets it straight in; else the one
    * in the URL, if any. */
   invite?: string | null;
@@ -404,7 +413,7 @@ export async function joinRoom(
         },
       });
     } catch (error) {
-      if (asked && error instanceof RelayError && [401, 403, 404, 410].includes(error.status)) remove(requestPath);
+      if (asked && error instanceof RelayError && ([401, 404, 410].includes(error.status) || (error.status === 403 && !options.returnPending))) remove(requestPath);
       throw error;
     }
   };

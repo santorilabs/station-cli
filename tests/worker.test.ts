@@ -342,4 +342,74 @@ describe("station board cp, as a worker", () => {
     expect((await station("alpha", "cp", join(home, "a.png"), "shots/")).status).toBe(0);
     expect(JSON.parse(calls[0].body)).toEqual({ op: "cp", from: [join(home, "a.png")], to: "shots/" });
   });
+
+  it("uploads from station tool board_cp and refuses a local path that cannot be read", async () => {
+    const uploads: string[] = [];
+    relay = createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      let raw = "";
+      for await (const part of req) raw += part;
+      if (req.url === "/mcp/agent") {
+        if (JSON.parse(raw).method !== "tools/list") {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "Expected tools/list" }));
+          return;
+        }
+        res.end(JSON.stringify({ result: { tools: [{ name: "board_cp", inputSchema: { type: "object", properties: { from: { type: "array" }, to: { type: "string" }, room: { type: "string" } }, required: ["from", "room"] } }] } }));
+      } else if (req.url === `/${ROOM}/fs`) {
+        const base = `http://127.0.0.1:${(relay!.address() as { port: number }).port}`;
+        res.end(JSON.stringify({ links: [{ path: "shots/a.png", url: `${base}/uploads` }] }));
+      } else {
+        uploads.push(raw);
+        res.end("{}");
+      }
+    });
+    await new Promise<void>((resolve) => relay!.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
+    writeFileSync(files(home).seats, JSON.stringify([seatFor("alpha", url)]));
+    const source = join(home, "a.png");
+    writeFileSync(source, "AAA");
+    const cp = (path: string) => station("alpha", "tool", "board_cp", "--from", JSON.stringify([path]), "--to", "shots/");
+    const run = await cp(source);
+    expect(run.status).toBe(0);
+    expect(run.out).toContain("on the board at shots/a.png");
+    const absent = await cp(join(home, "absent.png"));
+    expect(absent.status).toBe(2);
+    expect(absent.err).toContain("does not exist");
+    const unreadable = await cp(home);
+    expect(unreadable.status).toBe(2);
+    expect(unreadable.err).toContain("Could not read the file");
+    expect(uploads).toEqual(["AAA"]);
+  });
+
+  it("uploads in a named room with the agent's own sign-in and no local seat", async () => {
+    const received: [string | undefined, string | undefined, string | undefined, string][] = [];
+    relay = createServer(async (req, res) => {
+      let raw = "";
+      for await (const part of req) raw += part;
+      received.push([req.url, req.headers.authorization, req.headers["x-participant"] as string | undefined, raw]);
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/mcp/agent") {
+        res.end(JSON.stringify({ result: { tools: [{ name: "board_cp", inputSchema: { type: "object", properties: { from: { type: "array" }, room: { type: "string" } }, required: ["from", "room"] } }] } }));
+      } else if (req.url === `/${ROOM}/fs`) {
+        const base = `http://127.0.0.1:${(relay!.address() as { port: number }).port}`;
+        res.end(JSON.stringify({ links: [{ path: "a.png", url: `${base}/uploads` }] }));
+      } else {
+        res.end("{}");
+      }
+    });
+    await new Promise<void>((resolve) => relay!.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(relay.address() as { port: number }).port}`;
+    writeFileSync(files(home).credentials, JSON.stringify({ agent: true, token: "agent-test-token", relayUrl: url, userId: "", name: "Cloud worker" }));
+    const source = join(home, "a.png");
+    writeFileSync(source, "AAA");
+    const tool = await station("alpha", "tool", "board_cp", "--from", JSON.stringify([source]), "--room", ROOM);
+    const command = await station("alpha", "board", "cp", source, "--room", `${url}/${ROOM}`);
+    expect(tool.status).toBe(0);
+    expect(command.status).toBe(0);
+    expect(tool.out).toContain("on the board at a.png");
+    const put = ["/uploads", undefined, undefined, "AAA"];
+    const prepare = [`/${ROOM}/fs`, "Bearer agent-test-token", undefined, JSON.stringify({ op: "cp", from: [source], to: "/" })];
+    expect(received.filter(([path]) => path !== "/mcp/agent")).toEqual([prepare, put, prepare, put]);
+  });
 });
