@@ -48,6 +48,11 @@ import { codexHome, MAX_TEXT_BYTES, rolloutPath, STOP_OUTPUT_BYTES, stopDelivery
 import { clearJoinRequest, daemonEnv, daemonGone, joinRoom } from "./join.js";
 import { createWaking, wakeCredentials } from "./waking.js";
 
+function trimmedCursor(seat: Seat, messages: Message[], through: number): number {
+  const lastRoomMessage = messages.filter((message) => !message.board_id || message.board_id === seat.roomId).at(-1);
+  return Math.min(through, lastRoomMessage?.id ?? seat.after);
+}
+
 const SAFETY_MS = 30_000;
 const RETRY_MS = 15_000;
 /** A session gone this long has ended; its seats leave their rooms. */
@@ -279,7 +284,7 @@ export async function runDaemon(home: string): Promise<void> {
         const codex = seat.harness === "codex";
         while (codex && answer.messages.length > 1 && Buffer.byteLength(withNotes(result.text) ?? "") > MAX_TEXT_BYTES) {
           const messages = answer.messages.slice(0, Math.floor(answer.messages.length / 2));
-          answer = { ...answer, messages, next_after: messages[messages.length - 1].id };
+          answer = { ...answer, messages, next_after: trimmedCursor(seat, messages, answer.next_after) };
           result = await handOut();
           more = true;
         }
@@ -464,7 +469,7 @@ export async function runDaemon(home: string): Promise<void> {
       const overBudget = (text: string) => maxBytes !== undefined && Buffer.byteLength(text) > maxBytes;
       while (result.text && (result.text.length > HOOK_TEXT_CHARS || overBudget(result.text)) && answer.messages.length > 1) {
         const messages = answer.messages.slice(0, Math.floor(answer.messages.length / 2));
-        answer = { ...answer, messages, next_after: messages[messages.length - 1].id };
+        answer = { ...answer, messages, next_after: trimmedCursor(seat, messages, answer.next_after) };
         result = await handOut();
         forHook.add(key);
       }
