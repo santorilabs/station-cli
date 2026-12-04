@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ask } from "../src/daemon.js";
 import { files } from "../src/home.js";
-import { daemonHolds, joinedLines, leaveSeat, mySeat, seatOrJoin, takeSeat, waitIn } from "../src/join.js";
+import { daemonHolds, joinedLines, leaveSeat, mySeat, takeSeat, waitIn } from "../src/join.js";
 import type { Message } from "../src/relay.js";
 import { keepAgentSeat, loadSeats, seatFor, type Seat } from "../src/seats.js";
 import { shellSession, type AgentSession } from "../src/sessions.js";
@@ -236,9 +236,9 @@ describe("a session coming back after leaving", () => {
     expect(seatFor([{ ...seat, left: undefined }], session.id)?.participantId).toBe("p1");
   });
 
-  it("wait rejoins with the kept key and name, and drop retains that seat", async () => {
+  it("a rejoin reuses the kept key and name, and drop retains that seat", async () => {
     const { session, calls, url } = await setup();
-    const joined = await seatOrJoin(home, session, url, ROOM);
+    const joined = await takeSeat(home, session, `${url}/${ROOM}`);
     expect(calls).toEqual([{ key: "Bearer sts_kept", name: "Chosen name" }]);
     expect(joined.seat.participantId).toBe("p1");
     await ask(files(home).socket, { op: "drop", sessionId: session.id, roomId: ROOM });

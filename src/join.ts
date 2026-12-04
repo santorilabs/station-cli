@@ -572,20 +572,6 @@ export function afterThisSession(me: string, agent: string, wait: string | null)
   ].join("\n");
 }
 
-/** The session's seat in the room, taken now when it has none. */
-export async function seatOrJoin(
-  home: string,
-  session: AgentSession,
-  relayUrl: string,
-  roomId: string,
-  client?: Client,
-): Promise<{ seat: Seat; joined: Joined | null }> {
-  const seat = seatFor(loadSeats(files(home).seats), session.id, roomId);
-  if (seat) return { seat, joined: null };
-  const joined = await takeSeat(home, session, `${relayUrl}/${roomId}`, { client });
-  return { seat: joined.seat, joined };
-}
-
 /** The longest the relay holds one read, in seconds. `station wait`
  * chains reads, so it can wait far longer than this. */
 export const WAIT_SECONDS = 25;
