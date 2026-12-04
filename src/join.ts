@@ -105,7 +105,11 @@ export async function ensureDaemon(home: string): Promise<void> {
   if (running?.ok) {
     if (!newer(VERSION, running.version)) return;
     await ask(paths.socket, { op: "stop" }).catch(() => null);
-    for (let i = 0; i < 50 && (await answers(paths.socket)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+    for (let i = 0; i < 50 && !(await daemonGone(paths.socket)); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  } else if (!(await daemonGone(paths.socket))) {
+    // Too busy to answer, but running: a second one beside it would deliver
+    // every message twice.
+    return;
   }
   const log = openSync(paths.log, "a", 0o600);
   // With this process's own node flags (--import tsx, a preload), like the login helper.

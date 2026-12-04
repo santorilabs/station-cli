@@ -2,7 +2,7 @@
 // user. Credentials and seats are JSON; the daemon's socket and log sit
 // beside them.
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -34,7 +34,94 @@ export const files = (home: string) => ({
   guest: join(home, "guest.json"),
   /** This install's own id (installId). */
   install: join(home, "install-id"),
+  /** The pid of the one daemon this home has (claimDaemon). */
+  daemonPid: join(home, "daemon.pid"),
 });
+
+/** How long a daemon that holds the pid file may take to start listening. */
+const DAEMON_START_MS = 10_000;
+
+/** Whether `pid` is a running process (one of another user counts too). */
+function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The pid in the home's pid file, or null when there is none to read. */
+export function daemonPid(home: string): number | null {
+  try {
+    return Number.parseInt(readFileSync(files(home).daemonPid, "utf8"), 10) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Puts a file holding this process's pid at `path`, only if none is there.
+ * It appears whole: written beside it first, then linked into place, so no
+ * one ever reads it empty. */
+function publishPid(path: string): boolean {
+  const draft = `${path}.${process.pid}.${randomUUID()}`;
+  writeFileSync(draft, `${process.pid}\n`, { mode: 0o600 });
+  try {
+    linkSync(draft, path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  } finally {
+    remove(draft);
+  }
+}
+
+/** How old a file may be, in ms, or null when it is not there. */
+function ageOf(path: string): number | null {
+  try {
+    return Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/** Makes this process the home's one daemon: true once its pid is in the
+ * pid file. False while another daemon holds it: one still starting, or one
+ * whose socket takes connections (`listening`), even when it is too busy to
+ * answer. A pid file left by a daemon that died, or by one that never got
+ * to listen, is taken over, by one starter at a time. */
+export async function claimDaemon(home: string, listening: () => Promise<boolean>): Promise<boolean> {
+  const path = files(home).daemonPid;
+  const takeover = `${path}.takeover`;
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (publishPid(path)) return true;
+    const holder = daemonPid(home);
+    if (holder === process.pid) return true;
+    const age = ageOf(path);
+    if (age === null) continue;
+    if (holder && alive(holder) && (age < DAEMON_START_MS || (await listening()))) return false;
+    // Its daemon is gone. Starters take turns replacing the file, and each
+    // removes it only if it still names the daemon found gone.
+    if (!publishPid(takeover)) {
+      if ((ageOf(takeover) ?? 0) > DAEMON_START_MS) remove(takeover);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      continue;
+    }
+    try {
+      if (daemonPid(home) === holder) remove(path);
+    } finally {
+      remove(takeover);
+    }
+  }
+  return false;
+}
+
+/** Whether this process still holds the home's pid file. */
+export function holdsDaemon(home: string): boolean {
+  return daemonPid(home) === process.pid;
+}
 
 /** A random id made once for this Station home and kept. It tells apart
  * agents on two computers that run in folders with the same path and are

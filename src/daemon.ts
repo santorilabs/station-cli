@@ -29,7 +29,7 @@
 // Commands talk to it over ~/.station/daemon.sock, one JSON line each way.
 // It is the only writer of seats.json.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync } from "node:fs";
+import { appendFileSync, chmodSync, statSync } from "node:fs";
 import { createServer, connect, type Server } from "node:net";
 import { homedir } from "node:os";
 
@@ -38,14 +38,14 @@ import { Centrifuge } from "centrifuge";
 import { VERSION, selfCommand } from "./self.js";
 import { freshGuard, throughOf } from "./guard.js";
 import { handOver, heldRead, heldWaiting, messagesById, readHeld, type RoomReader } from "./handover.js";
-import { ensureHome, files, readCredentials, remove, writeJson } from "./home.js";
+import { claimDaemon, daemonPid, ensureHome, files, holdsDaemon, readCredentials, remove, writeJson } from "./home.js";
 import { HOOK_PROTOCOL, hooksAllowed } from "./hooks.js";
 import { call, RelayError, seatOver, type LiveTicket, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, loadSeats, roomLabel, withOwner, type Seat } from "./seats.js";
 import { HARNESS_NAMES, delivers, deliverTo, isRunning } from "./sessions.js";
 import { claudeHome, type Outcome } from "./claude.js";
 import { codexHome, MAX_TEXT_BYTES, rolloutPath, STOP_OUTPUT_BYTES, stopDeliveryMarker, stopDeliveryStatus, threadIdle } from "./codex.js";
-import { clearJoinRequest, daemonEnv, joinRoom } from "./join.js";
+import { clearJoinRequest, daemonEnv, daemonGone, joinRoom } from "./join.js";
 import { createWaking, wakeCredentials } from "./waking.js";
 
 const SAFETY_MS = 30_000;
@@ -115,8 +115,17 @@ export async function runDaemon(home: string): Promise<void> {
     }
   };
 
-  if (existsSync(paths.socket) && (await answers(paths.socket))) {
-    log("another daemon is running; leaving it be");
+  // One daemon per home: two would each read every room and deliver each
+  // message twice. The pid file says which one it is. A daemon from before
+  // the pid file still holds the socket: one that takes the connection is
+  // running, even when too busy to answer a ping.
+  if (!(await claimDaemon(home, async () => !(await daemonGone(paths.socket))))) {
+    log(`another daemon (${daemonPid(home)}) is running; leaving it be`);
+    return;
+  }
+  if (!(await daemonGone(paths.socket))) {
+    if (holdsDaemon(home)) remove(paths.daemonPid);
+    log("another daemon is listening; leaving it be");
     return;
   }
   remove(paths.socket);
@@ -880,11 +889,23 @@ export async function runDaemon(home: string): Promise<void> {
   // Only this user may talk to the daemon: it holds tokens and writes into
   // their sessions.
   chmodSync(paths.socket, 0o600);
+  const socketId = statSync(paths.socket).ino;
+  /** Whether the socket file is still the one this daemon listens on. */
+  const ownSocket = () => {
+    try {
+      return statSync(paths.socket).ino === socketId;
+    } catch {
+      return false;
+    }
+  };
   log(`daemon ${process.pid} (Station ${VERSION}) listening; ${seats.length} seat(s)`);
   for (const seat of seats.filter((s) => !s.left)) connectLive(seat);
   void waking.loop();
 
   const tick = setInterval(() => {
+    // Another daemon took this home over (or its files were removed): nobody
+    // can reach this one, so it stops rather than deliver beside it.
+    if (!holdsDaemon(home) || !ownSocket()) return stop("this home has another daemon now");
     for (const seat of seats.filter((s) => !s.left)) {
       const key = keyOf(seat);
       // A shell's agent reads for itself: the daemon has nothing to do for it.
@@ -917,7 +938,8 @@ export async function runDaemon(home: string): Promise<void> {
     if (credentials?.token) void call(credentials.relayUrl, "/cli/wakes", { token: credentials.token }, { method: "DELETE" }).catch(() => {});
     for (const close of closers.values()) close();
     server.close();
-    remove(paths.socket);
+    if (ownSocket()) remove(paths.socket);
+    if (holdsDaemon(home)) remove(paths.daemonPid);
     // A moment for that word to go out.
     setTimeout(() => process.exit(0), 500);
   };
