@@ -40,6 +40,16 @@ const fastWakePreload = `data:text/javascript,${encodeURIComponent(`
   globalThis.setTimeout = (fn, ms, ...args) => timer(fn, ms === 25_000 || ms === 15_000 ? 300 : ms, ...args);
 `)}`;
 
+/** Both: the daemon's clock moves on a signal, and its hook wait (25 s) and wake retry (15 s) take 300 ms. */
+const clockDateAndFastWakePreload = `data:text/javascript,${encodeURIComponent(`
+  import { mock } from "node:test";
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  process.on("SIGUSR2", () => mock.timers.tick(30_000));
+  process.on("SIGUSR1", () => mock.timers.tick(11 * 60_000));
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, ms === 25_000 || ms === 15_000 ? 300 : ms, ...args);
+`)}`;
+
 let dir: string;
 let daemon: ChildProcess | null = null;
 let relay: Server | null = null;
@@ -383,7 +393,7 @@ it("puts an ask from another room into the open session when the room of its sav
 }, 30_000);
 
 it("puts an ask that waited for a hook into the inbox once the turn's hold on the hook ran out, and only there", async () => {
-  const { home, sessionId, state, got, answers, later } = await setup(true, ROOM, (seat) => [seat], true, clockAndDatePreload);
+  const { home, sessionId, state, got, answers, later } = await setup(true, ROOM, (seat) => [seat], true, clockDateAndFastWakePreload);
   // A turn starts, so the ask waits for the session's hook. The turn is then interrupted: no Stop hook.
   expect(await ask(files(home).socket, { op: "hook", v: HOOK_PROTOCOL, sessionId, event: "UserPromptSubmit" })).toEqual({ ok: true, text: null });
   state.wake = true;
@@ -399,13 +409,14 @@ it("puts an ask that waited for a hook into the inbox once the turn's hold on th
 }, 120_000);
 
 it("keeps an ask for the next hook when the hold ran out and the session has no inbox, and hands it over once", async () => {
-  const { home, sessionId, state, answers, later } = await setup(true, ROOM, (seat) => [seat], true, clockAndDatePreload, false);
+  const { home, sessionId, state, answers, later } = await setup(true, ROOM, (seat) => [seat], true, clockDateAndFastWakePreload, false);
   expect(await ask(files(home).socket, { op: "hook", v: HOOK_PROTOCOL, sessionId, event: "UserPromptSubmit" })).toEqual({ ok: true, text: null });
   state.wake = true;
   await expect.poll(() => answers.map((a) => a.outcome), { timeout: 40_000 }).toContain("queued");
   // The turn's hold runs out; the next try finds no inbox to put it in.
   later();
-  await new Promise((resolve) => setTimeout(resolve, 20_000));
+  // The daemon tries again every 300 ms here (the preload) and finds no inbox.
+  await new Promise((resolve) => setTimeout(resolve, 2_000));
   // The next turn's first hook gets it, once.
   const first = await ask(files(home).socket, { op: "hook", v: HOOK_PROTOCOL, sessionId, event: "UserPromptSubmit" });
   expect(first.ok && "text" in first ? (first.text ?? "").split("Fix the failing test.").length - 1 : 0).toBe(1);
