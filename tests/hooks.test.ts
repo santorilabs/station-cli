@@ -9,8 +9,11 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, codexHooksFile, hasStationHooks, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksReady, installHooks, isStationHook, removeCodexHooks, removeHooks, withStationHooks, withoutStationHooks } from "../src/hooks.js";
+import { HOOK_EVENTS, HOOK_PROTOCOL, HOOK_SOURCE, codexHooksFile, hookCommand, hookScript, hooksAllowed, hooksFile, hooksJoinLine, hooksReady, installHooks, isStationHook, removeCodexHooks, removeHooks, withStationHooks, withoutStationHooks, type HooksConfig } from "../src/hooks.js";
 import { stopDeliveryMarker, stopDeliveryStatus } from "../src/codex.js";
+
+const hasStationHooks = (config: HooksConfig): boolean =>
+  HOOK_EVENTS.every(({ event }) => (config.hooks?.[event] ?? []).some((group) => (group?.hooks ?? []).some((handler) => isStationHook(handler?.command))));
 
 const temp = () => mkdtempSync(join(tmpdir(), "stn-hooks-"));
 /** What login keeps once the person approved this computer, with or without hooks. */

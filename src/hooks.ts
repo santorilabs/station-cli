@@ -100,11 +100,6 @@ export function withStationHooks(config: HooksConfig, command: string, definitio
   return { ...clean, hooks: events };
 }
 
-/** Whether the file holds Station's entry for every event. */
-export function hasStationHooks(config: HooksConfig): boolean {
-  return HOOK_EVENTS.every(({ event }) => (config.hooks?.[event] ?? []).some((group) => (group?.hooks ?? []).some((handler) => isStationHook(handler?.command))));
-}
-
 function readConfig(path: string): HooksConfig {
   if (!existsSync(path)) return {};
   try {

@@ -6,7 +6,7 @@
 import { DEFAULT_RELAY, DEFAULT_WEB, readCredentials, type Credentials } from "./home.js";
 import { waitingAt } from "./login.js";
 import { agentCommand } from "./self.js";
-import { call, parseRoomUrl, type Auth, type RoomState } from "./relay.js";
+import { parseRoomUrl } from "./relay.js";
 import { connectTo, useTool, type Connect } from "./station.js";
 import { NOT_SIGNED_IN, Usage } from "./usage.js";
 
@@ -115,8 +115,4 @@ export function roomRef(credentials: Credentials | null, room: string): { relayU
   const id = trimmed.replace(/^[<("'`]+|[>)"'`.,;:!?]+$/g, "");
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Usage(`Not a room URL or id: ${room}. Use the room's URL or its id from ${agentCommand()} rooms --json.`);
   return { relayUrl: credentials?.relayUrl ?? DEFAULT_RELAY, roomId: id };
-}
-
-export async function readRoom(relayUrl: string, roomId: string, auth: Auth | null): Promise<RoomState> {
-  return call<RoomState>(relayUrl, `/${roomId}`, auth);
 }
