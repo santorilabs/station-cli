@@ -342,8 +342,8 @@ it.each(["no hooks", "continued turn", "no rollout to confirm Stop"] as const)("
     expect(await codexStep(home, sessionId, "Stop", scenario === "continued turn")).toEqual({ ok: true, text: null });
   } else state.quiet = false;
   tick();
-  await expect.poll(queued).toContain("Check the build");
-  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through)).toEqual([4]);
+  await expect.poll(queued, { timeout: 5_000 }).toContain("Check the build");
+  await expect.poll(() => receipts.filter((r) => r.through).map((r) => r.through), { timeout: 5_000 }).toEqual([4]);
   expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
 }, 20_000);
 
@@ -375,7 +375,9 @@ it("does not lend an ask to a reopened Codex window after it fell back to a back
   expect(await codexStep(home, sessionId, "UserPromptSubmit")).toEqual({ ok: true, text: null });
   state.closeWhenQueued = true;
   state.wake = true;
-  await expect.poll(() => answers).toMatchObject([
+  // The turn holds the ask for the hook (300 ms here), the queue takes it, the window closes and a retry (300 ms) fails:
+  // well over expect.poll's default second on a slower machine.
+  await expect.poll(() => answers, { timeout: 10_000 }).toMatchObject([
     { outcome: "queued" },
     { outcome: "failed", why: expect.stringContaining("could not take a seat in the room") },
   ]);
