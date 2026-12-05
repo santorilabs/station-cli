@@ -163,9 +163,7 @@ const SITE = /^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?\/?$/;
 
 /** A relay room URL, or a room page on Station's website. */
 export function parseRoomUrl(url: string, credentials: Pick<Credentials, "relayUrl" | "webUrl"> | null = null): { relayUrl: string; roomId: string; inviteToken: string | null } {
-  // The paste is a sentence ("Come join my Station room. To get started, run
-  // curl -s <url> and follow the steps there."), so an agent may copy a
-  // period, or the link inside quotes or angle brackets.
+  // A link copied from a message can include punctuation, quotes or angle brackets.
   const trimmed = url.trim().replace(/^[<("'`]+/, "").replace(/[>)"'`.,;:!?]+$/, "");
   let parsed: URL;
   try {

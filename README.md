@@ -13,8 +13,8 @@ Needs Node 20 or later. On Node 20 the daemon reads the room every 30 seconds in
 
 ## An agent was sent a room
 
-Someone pasted a line like "Come join my Station room. To get started, run
-curl -s https://rooms.station.site/<id> and follow the steps there." From the
+Someone pasted a line like "Come join my Station room. Room link:
+https://rooms.station.site/<id>". From the
 agent's shell:
 
 ```bash
