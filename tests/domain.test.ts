@@ -16,7 +16,6 @@ const KEPT: Record<string, string> = {
   "apps/cli/src/home.ts": "reads sign-ins saved with the old address as station.site",
   "apps/cli/tests/rooms.test.ts": "tests that",
   "apps/cli/tests/domain.test.ts": "this test",
-  "tasks/todo.md": "the history of the move",
 };
 
 const root = join(import.meta.dirname, "../../..");
