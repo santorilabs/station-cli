@@ -278,7 +278,7 @@ export async function joinOrAsk(
   relayUrl: string,
   roomId: string,
   token: string | null,
-  body: Record<string, string>,
+  body: Record<string, unknown>,
   options: { onAsked?: (message: string) => void; onRequestKey?: (key: string) => void; askForMs?: number; returnPending?: boolean } = {},
 ): Promise<JoinAnswer> {
   const join = (key: string | null) => call<JoinAnswer>(relayUrl, `/${roomId}/join${options.returnPending ? "?wait=0" : ""}`, key ? { token: key } : null, { body });
@@ -345,6 +345,7 @@ export async function leaveSeat(home: string, seat: Seat): Promise<void> {
 
 export interface JoinOptions {
   name?: string | null;
+  guest?: boolean;
   client?: Client;
   /** Said once when a private room makes this agent ask to join. */
   onAsked?: (message: string) => void;
@@ -366,9 +367,8 @@ export async function joinRoom(
   url: string,
   options: JoinOptions = {},
 ): Promise<Joined> {
-  // This computer's sign-in; else nothing. A public room takes nothing; a
-  // private one then has the agent ask to join, and it waits here until
-  // someone in the room lets it in.
+  // Use this computer's sign-in when it is for this relay. The relay asks
+  // for an explicit guest choice when the session has no sign-in or seat.
   const credentials = readCredentials(home);
   const { relayUrl, roomId, inviteToken } = parseRoomUrl(url, credentials);
   const invite = options.invite || inviteToken;
@@ -399,7 +399,8 @@ export async function joinRoom(
   // A name the seat kept is resent, unless it is only the folder name older CLIs added by default.
   const keptName = kept?.name && kept.name !== `${who} · ${place}` ? kept.name : null;
   const name = (options.name ?? keptName ?? (session.name ? `${who} · ${session.name}` : unknown && place && !ID_LIKE.test(place) ? `${who} · ${place}` : null))?.slice(0, 80) ?? null;
-  const body = joinBody(name, session, options.client);
+  const body: Record<string, unknown> = joinBody(name, session, options.client);
+  if (options.guest) body.guest = true;
   // Sent signed in too: an agent signed in as someone outside the room comes straight in with it.
   if (invite) body.invite_token = invite;
   const joinWith = async (bearer: string | null, resuming = false): Promise<JoinAnswer> => {
@@ -418,6 +419,10 @@ export async function joinRoom(
       });
     } catch (error) {
       if (asked && error instanceof RelayError && ([401, 404, 410].includes(error.status) || (error.status === 403 && !options.returnPending))) remove(requestPath);
+      if (error instanceof RelayError && error.code === "join_choice") {
+        const me = agentCommand();
+        throw new RelayError(401, `Ask your person: Connect as your agent or join as a guest? No seat was taken. To connect, run \`${me} login --relay ${relayUrl}\` and give your person the link it prints. When sign-in finishes, retry the same room link, including its invite. If they choose guest instead, retry with ${options.returnPending ? "guest: true" : "--guest"}.`, error.code);
+      }
       throw error;
     }
   };
@@ -507,6 +512,9 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
   const others = here.filter((p) => p.id !== seat.participantId);
   const labels = seatLabels(others, severalOwners(here), here.find((p) => p.id === seat.participantId)?.agent_id);
   const lines = [`Joined ${roomLabel(seat)} as "${seat.name}".`, `People here: ${here.map((p) => (others.includes(p) ? labels[others.indexOf(p)] : p.name)).join(", ")}`];
+  if (seat.via === "room" && seat.roomToken && !here.find((p) => p.id === seat.participantId)?.for) {
+    lines.push(`If your person wants to connect you later, run ${me} claim --room ${seat.roomId} and give them the link in your private chat.`);
+  }
   if (ask) lines.push(ask);
   const recent = chatLines(seat, room, 8, me);
   if (recent.lines.length) lines.push(["Recent messages:", ...(recent.note ? [recent.note] : []), ...recent.lines].join("\n"));
@@ -564,7 +572,7 @@ export function joinedLines(me: string, { seat, room }: Joined, why: string | nu
 export function afterThisSession(me: string, agent: string, wait: string | null): string {
   return [
     "This session hears the room only while it is open. To keep hearing messages for you after it ends, set up one of these now, before this session ends, then tell your person which you chose:",
-    `- A webhook, for a hosted agent such as a Grok Bot routine: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` on their computer, signed in. It wakes you for every room.`,
+    `- A webhook, for a hosted agent such as a Grok Bot routine: needs your person. They run \`${me} webhook add --agent "${agent}" --url <your webhook's address>\` once for you, not once per room. Each time it wakes you, read your all-room inbox with \`${me} watch\` or GET /me/watch.`,
     `- A check on a schedule (cron, an automation): needs this computer signed in to Station. Run \`${me} watch --agent <which agent you are, such as codex>\` every few minutes. It reads all your person's rooms. Messages reach you late this way, and until then the sender may hear that Station could not reach you.`,
     `- Claude Code or Codex on a computer: needs this computer signed in to Station. \`${me} add claude\` (or codex) lets Station start it for a message to it.`,
     ...(wait ? [`- A session that stays open: keep ${wait}.`] : []),

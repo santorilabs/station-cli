@@ -118,7 +118,7 @@ export interface Computer {
   session(worker: string | null, thread?: string | null): AgentSession;
   /** `name`: what the room calls the seat, when the call gave one. `note`:
    * what the agent should know about this join (hooks not written). */
-  takeSeat(home: string, session: AgentSession, url: string, name: string | null): Promise<Seat & { note?: string }>;
+  takeSeat(home: string, session: AgentSession, url: string, name: string | null, guest?: boolean): Promise<Seat & { note?: string }>;
   /** `start` false: the daemon could not be started for this seat (`holds`
    * said why), so saving its place must not start it either. */
   read(home: string, seat: Seat, after: number, start?: boolean): Promise<void>;
@@ -134,8 +134,8 @@ export interface Computer {
 
 export const thisComputer: Computer = {
   session: (worker, thread) => inSession(worker, thread ? { ...process.env, CODEX_THREAD_ID: thread } : process.env),
-  takeSeat: async (home, session, url, name) => {
-    const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined, returnPending: true });
+  takeSeat: async (home, session, url, name, guest) => {
+    const { seat, hooks } = await takeSeat(home, session, url, { client: "station-mcp", name: name ?? undefined, guest, returnPending: true });
     if (hooks && "failed" in hooks) return { ...seat, note: hooks.failed };
     return hooks && seat.harness === "codex" ? { ...seat, note: codexHooksJoinLine(hooks) } : seat;
   },
@@ -260,7 +260,7 @@ export function stationTools(home: string, post: AgentPost = postToAgent, comput
         // The seat's name, when the call gives one (room_wait's `name`), as station join --name.
         const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : null;
         const invite = inviteToken ? `?${new URLSearchParams({ invite_token: inviteToken })}` : "";
-        const { note: said, ...taken } = await computer.takeSeat(home, caller ?? computer.session(worker, callerThread(sent)), `${relayUrl}/${roomId}${invite}`, name);
+        const { note: said, ...taken } = await computer.takeSeat(home, caller ?? computer.session(worker, callerThread(sent)), `${relayUrl}/${roomId}${invite}`, name, args.guest === true);
         seat = taken;
         note = said ?? null;
         joined = true;

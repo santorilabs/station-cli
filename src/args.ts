@@ -45,7 +45,7 @@ export const COMMAND_FLAGS = {
   new: ["title", "public", "team", "relay"],
   add: ["no", "org", "key-env", "max-acu"],
   watch: ["agent", "seconds"],
-  join: ["name", "invite"],
+  join: ["name", "invite", "guest"],
   wait: ["room", "seconds"],
   read: ["room", "after"],
   say: ["reply", "to", "room"],

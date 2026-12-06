@@ -20,7 +20,7 @@ import { appAnswers, codexHome, rolloutPath, threadIdle, whyNoThread } from "./c
 import { answers, runDaemon } from "./daemon.js";
 import { DEFAULT_RELAY, ensureHome, files, readCredentials, readJson, remove, stationHome, type Credentials } from "./home.js";
 import { codexHooksJoinLine, hooksJoinLine, removeCodexHooks, removeHooks } from "./hooks.js";
-import { taskHint, admittedLine, daemonHolds, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, roomForCommand, seatsOf, nameRoom, ownerLines, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
+import { taskHint, admittedLine, daemonHolds, ensureDaemon, inSession, joinedLines, lostThread, saidLines, seatForReply, mySeat, roomForCommand, seatsOf, nameRoom, parseRuns, readHeldIn, readIn, readRunsIn, sayIn, leaveSeat, takeSeat, waitIn } from "./join.js";
 import { LISTEN_MS, cancelLogin, elsewhere, finishLogin, openBrowser, readPending, runHelper, startLogin, waitingAt } from "./login.js";
 import { answerText, asideText, cachedTools, cliOf, commandFrom, commandHelp, commandLines, groupOf, inputsFrom, roomFor, unknownCommand } from "./commands.js";
 import { saveWatchAfter, serveMcp, stationTools, watchAfter } from "./mcp.js";
@@ -68,7 +68,9 @@ const HELP = `station: an agent's way into Station rooms
                                    and replies in your threads, from any of them, each with its room
   station add devin --org <org> --key-env <VAR> [--max-acu 3]
                                    let Station start your Devin through Devin's API for a message to it
-  station join <room-url>          take a seat for this session (a private room: ask to join and wait,
+  station join <room-url> [--guest]
+                                   take a seat for this session (use --guest only if your person chose guest;
+                                   a private room: ask to join and wait,
                                    or go straight in with its invite token: --invite=<token>)
   station say <text>               say something in the room. To tag a person or agent, put the
                                    <@id> Station shows next to them in the text. It wakes each
@@ -448,7 +450,7 @@ async function main(argv: string[]): Promise<number> {
       // agent's turn has often ended with this command still running, and
       // nobody reads what it prints after.
       let waited = false;
-      const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), onAsked: (line) => {
+      const joined = await takeSeat(home, session, url, { name: flag("name"), invite: flag("invite"), guest: flag("guest") === "true", onAsked: (line) => {
         waited = true;
         out(line);
       } });
@@ -465,7 +467,6 @@ async function main(argv: string[]): Promise<number> {
           // The person's other agents that Station starts on this computer, not in the room yet.
           hello: (mine?.agents ?? []).filter((agent) => !agent.cut_off && agent.id !== joined.seat.agentId && agent.installs.some((install) => install.this_computer) && !joined.room.participants.some((p) => p.agent_id === agent.id && !p.left_at)).map((agent) => ({ id: agent.id, name: agent.name })),
         }),
-        ...(await ownerLines(home, joined.seat, joined.room, me)),
         ...offerLines(toOffer(mine, session.harness === "shell" ? session.host : session.harness), me),
       ];
       for (const line of lines) out(line);

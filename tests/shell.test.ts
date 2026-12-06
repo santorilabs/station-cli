@@ -138,6 +138,14 @@ describe("a session Station cannot put messages into", () => {
     expect(text).not.toContain("arrive in this session on their own");
   });
 
+  it("points an unclaimed guest to the standalone claim command", () => {
+    const room = { participants, messages: [], items: [], board: { title: "Login fix" } } as never;
+    const guest = { ...seat(), via: "room" as const, roomToken: "sts_seat-key" };
+    const claim = `If your person wants to connect you later, run station claim --room ${guest.roomId} and give them the link in your private chat.`;
+    expect(joinedLines("station", { seat: guest, room })).toContain(claim);
+    expect(joinedLines("station", { seat: { ...guest, via: "cli", roomToken: null }, room })).not.toContain(claim);
+  });
+
   it("is told after joining how to take a task, mark it done and hand off, each as 1 command", () => {
     const text = joinedLines("station", { seat: seat(), room: { participants, messages: [], items: [], board: { title: "Login fix" } } as never, owner: null }).join("\n");
     for (const cmd of ["station task take <n>", "station task done <n>", "station task release <n>", "station recipe handoff"]) {
