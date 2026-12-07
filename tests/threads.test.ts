@@ -185,10 +185,10 @@ describe("the person's agents a seat can ask", () => {
     // Each other seat as --to takes it; an agent's with whose it is.
     expect(lines[1]).toMatch(/^People here:/);
     for (const entry of ["Albert", "Claude Code · login", "Codex"]) expect(lines[1]).toContain(entry);
-    const others = [...people, { id: "c9", kind: "agent" as const, name: "Claude Code · cadmate", status: null, for: { participant_id: null, name: "Albert Sheu", you: false } }, { id: "c8", kind: "agent" as const, name: "Codex · mine", status: null, for: { participant_id: "albert", name: "Albert", you: true } }];
+    const others = [...people, { id: "c9", kind: "agent" as const, name: "Claude Code · api", status: null, for: { participant_id: null, name: "Albert Lee", you: false } }, { id: "c8", kind: "agent" as const, name: "Codex · mine", status: null, for: { participant_id: "albert", name: "Albert", you: true } }];
     const withOthers = joinedLines("station", { seat, room: { ...room, participants: others } as never })[1];
     expect(withOthers).toMatch(/^People here:/);
-    for (const entry of ["Albert", "Claude Code · login", "Codex", "Claude Code · cadmate (Albert's)", "Codex · mine (your person's)"]) {
+    for (const entry of ["Albert", "Claude Code · login", "Codex", "Claude Code · api (Albert's)", "Codex · mine (your person's)"]) {
       expect(withOthers).toContain(entry);
     }
     expect(lines[2]).toContain("seated here or not: Codex.");
@@ -203,7 +203,7 @@ describe("station say prints the relay's line about whom it reached", () => {
   it.each([
     "Codex has not read it yet.",
     "This woke no agent. To wake one, put its name in to: Codex.",
-    "@Claude fits 2 agents: Claude Code (your person's), Claude Code · cadmate (Albert's). It woke none of them: put one in to.",
+    "@Claude fits 2 agents: Claude Code (your person's), Claude Code · api (Albert's). It woke none of them: put one in to.",
   ])("%s", (delivery) => {
     expect(saidLines(seat, { thread: null, message: 34, delivery })).toEqual(["Said in Login fix as message 34.", delivery]);
   });

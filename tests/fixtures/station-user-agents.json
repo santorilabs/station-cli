@@ -1,0 +1,80 @@
+[
+  {
+    "about": "a CLI command in Claude Code",
+    "caller": {
+      "mode": "cli",
+      "command": "join"
+    },
+    "harness": "claude-code",
+    "agent": null,
+    "ua": "station-cli/VERSION (cmd join; harness claude-code)",
+    "fields": {
+      "caller": "cli",
+      "caller_version": "VERSION",
+      "caller_cmd": "join",
+      "caller_harness": "claude-code"
+    }
+  },
+  {
+    "about": "station mcp in another agent, after its app says its name",
+    "caller": {
+      "mode": "mcp",
+      "host": "Cursor <IDE>/2; x"
+    },
+    "harness": "shell",
+    "agent": "cursor-agent",
+    "ua": "station-mcp/VERSION (harness shell; agent cursor-agent; host Cursor-IDE2-x)",
+    "fields": {
+      "caller": "mcp",
+      "caller_version": "VERSION",
+      "caller_harness": "shell",
+      "caller_agent": "cursor-agent",
+      "caller_host": "Cursor-IDE2-x"
+    }
+  },
+  {
+    "about": "an agent program with spaces and symbols is cleaned to plain characters",
+    "caller": {
+      "mode": "cli",
+      "command": "say"
+    },
+    "harness": "shell",
+    "agent": "my agent (beta); x",
+    "ua": "station-cli/VERSION (cmd say; harness shell; agent my-agent-beta-x)",
+    "fields": {
+      "caller": "cli",
+      "caller_version": "VERSION",
+      "caller_cmd": "say",
+      "caller_harness": "shell",
+      "caller_agent": "my-agent-beta-x"
+    }
+  },
+  {
+    "about": "a host name with nothing left after cleaning is left out",
+    "caller": {
+      "mode": "mcp",
+      "host": "日本"
+    },
+    "harness": "codex",
+    "agent": null,
+    "ua": "station-mcp/VERSION (harness codex)",
+    "fields": {
+      "caller": "mcp",
+      "caller_version": "VERSION",
+      "caller_harness": "codex"
+    }
+  },
+  {
+    "about": "the daemon, which serves every seat",
+    "caller": {
+      "mode": "daemon"
+    },
+    "harness": "codex",
+    "agent": null,
+    "ua": "station-daemon/VERSION",
+    "fields": {
+      "caller": "daemon",
+      "caller_version": "VERSION"
+    }
+  }
+]
