@@ -5,6 +5,7 @@
 // what goes in it.
 import { askedFrame, askedIn, askNewsFor, askNewsFrame, decisionFrame, decisionsFor, frame, noteFrame } from "./frame.js";
 import { AGENT_LIMIT, sift, throughOf, WINDOW_MS, type GuardState } from "./guard.js";
+import { joinedText, joinsIn } from "./mark.js";
 import type { Message, Participant } from "./relay.js";
 import { roomLabel, type Seat } from "./seats.js";
 
@@ -90,7 +91,9 @@ export async function handOver(
   const asked = askedIn(batch.messages);
   const news = askNewsFor(seat(), batch.messages);
   const authors = (list: Message[]) => [...new Set(list.map((m) => m.participant_id).filter((id): id is string => id !== null))];
-  let participants = await room.participants(authors([...chat, ...decisions]));
+  const joinRows = batch.messages.filter((m) => m.kind === "event" && m.event?.type === "joined" && m.participant_id !== seat().participantId);
+  let participants = await room.participants(authors([...chat, ...decisions, ...joinRows]));
+  const joined = joinsIn(seat().participantId, joinRows, participants);
   const kinds = new Map(participants.map((p) => [p.id, p.kind]));
   const sifted = sift(
     guard,
@@ -118,6 +121,8 @@ export async function handOver(
   const parts = [
     // What became of its own asks: could not reach, handed on, out of usage.
     news.length ? askNewsFrame(seat(), news) : null,
+    // Agents that joined since: no list this seat was given has them, or their <@id>.
+    joined.length ? joinedText(roomLabel(seat()), joined, participants, participants.find((p) => p.id === seat().participantId)?.agent_id) : null,
     // Answers on its cards: they are what the agent is waiting for.
     decisions.length ? decisionFrame(seat(), decisions, participants) : null,
     admitted.length ? chatFrame : null,
@@ -130,7 +135,7 @@ export async function handOver(
   ].filter((part): part is string => Boolean(part));
   return {
     text: parts.length ? parts.join("\n\n") : null,
-    handed: news.length + admitted.length + decisions.length + asked.length,
+    handed: news.length + joined.length + admitted.length + decisions.length + asked.length,
     messages: [...admitted, ...asked].map((message) => message.id),
     lastId: admitted.at(-1)?.id ?? 0,
     guard: sifted.guard,

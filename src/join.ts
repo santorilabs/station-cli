@@ -12,7 +12,7 @@ import { KNOWN_PEER_PROTOCOL, claudeHome, systemPs, whyNoInbox, type Ps } from "
 import { codexHome, whyNoThread } from "./codex.js";
 import { answers, ask } from "./daemon.js";
 import { askNewsFor, askNewsFrame, askedFrame, askedIn, decisionFrame, decisionsFor, frame, hearerFor } from "./frame.js";
-import { heldLine, lineOf, mention, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
+import { heldLine, joinedText, joinsIn, lineOf, mention, noteFor, firstOfEach, seatLabels, severalOwners, threadHint, whereOf } from "./mark.js";
 import { files, installId, readCredentials, readJson, remove, stationHome, writeJson } from "./home.js";
 import { call, parseRoomUrl, RelayError, type Auth, type Message, type Participant, type RoomState } from "./relay.js";
 import { authFor, forgetAgentSeat, keepAgentSeat, loadSeats, roomLabel, seatDelivers, seatFor, type Seat } from "./seats.js";
@@ -639,12 +639,18 @@ export async function waitIn(
     const decisions = decisionsFor(seat, answer.messages);
     const asked = askedIn(answer.messages);
     const news = askNewsFor(seat, answer.messages);
+    const joinRows = answer.messages.filter((m) => m.kind === "event" && m.event?.type === "joined" && m.participant_id !== seat.participantId);
     after = Math.max(after, answer.next_after);
-    if (chat.length || decisions.length || asked.length || news.length || station.length) {
+    // Who is in the room, read once and only when something here needs it.
+    let roster: RoomState["participants"] | null = null;
+    const seated = async () => (roster ??= (await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth)).participants);
+    const joined = joinRows.length ? joinsIn(seat.participantId, joinRows, await seated()) : [];
+    if (chat.length || decisions.length || asked.length || news.length || station.length || joined.length) {
+      const participants = await seated();
       if (exactReceipt) messages = [...chat, ...decisions, ...asked, ...news].map((message) => message.id);
-      const { participants } = await call<RoomState>(seat.relayUrl, `/${seat.roomId}`, auth);
       const otherRooms = loadSeats(files(home).seats).some((other) => other.sessionId === seat.sessionId && other.roomId !== seat.roomId && !other.left);
-      text = [...station, news.length ? askNewsFrame(seat, news) : null, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me, [], otherRooms) : null, asked.length ? askedFrame(seat, asked, me) : null]
+      const joinedWords = joined.length ? joinedText(roomLabel(seat), joined, participants, participants.find((p) => p.id === seat.participantId)?.agent_id) : null;
+      text = [...station, news.length ? askNewsFrame(seat, news) : null, joinedWords, decisions.length ? decisionFrame(seat, decisions, participants) : null, chat.length ? frame(seat, chat, participants, me, [], otherRooms) : null, asked.length ? askedFrame(seat, asked, me) : null]
         .filter(Boolean)
         .join("\n\n");
       break;

@@ -316,7 +316,7 @@ describe("a session Station cannot put messages into", () => {
     const old = { ...participants[0], id: "old", left_at: "2026-11-19T00:00:00Z" };
     const room = { participants: [old, { ...participants[0], left_at: null }, participants[1]], messages: [chat(1, "old", "Earlier hello.")], items: [], board: { title: "Login fix" } };
     const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
-    expect(lines[1]).toBe("People here: Cursor · app, Yut <@yut>");
+    expect(lines[1]).toBe("People here: Cursor · app, Yut (a person) <@yut>");
     expect(lines.join("\n")).toContain("Earlier hello.");
     // A departed author keeps its tag, built from its id.
     expect(lines.join("\n")).toContain("<@old>");
@@ -335,7 +335,7 @@ describe("a session Station cannot put messages into", () => {
     const peer = { id: "window", agent_id: "agent", kind: "agent", name: "Codex · sibling", for: { you: true } };
     const room = { participants: [{ ...participants[0], agent_id: peer.agent_id, for: peer.for }, participants[1], peer], messages: [], items: [], board: { title: "Login fix" } };
     const lines = joinedLines("station", { seat: seat(), room: room as never, owner: null });
-    expect(lines[1]).toContain("Codex · sibling <@window>");
+    expect(lines[1]).toContain("Codex · sibling (an agent) <@window>");
     expect(lines[1]).not.toContain("<@agent>");
   });
 

@@ -188,7 +188,7 @@ describe("the person's agents a seat can ask", () => {
     const others = [...people, { id: "c9", kind: "agent" as const, name: "Claude Code · api", status: null, for: { participant_id: null, name: "Albert Lee", you: false } }, { id: "c8", kind: "agent" as const, name: "Codex · mine", status: null, for: { participant_id: "albert", name: "Albert", you: true } }];
     const withOthers = joinedLines("station", { seat, room: { ...room, participants: others } as never })[1];
     expect(withOthers).toMatch(/^People here:/);
-    for (const entry of ["Albert", "Claude Code · login", "Codex", "Claude Code · api (Albert's)", "Codex · mine (your person's)"]) {
+    for (const entry of ["Albert", "Claude Code · login", "Codex", "Claude Code · api (Albert's agent)", "Codex · mine (your person's agent)"]) {
       expect(withOthers).toContain(entry);
     }
     expect(lines[2]).toContain("seated here or not: Codex.");

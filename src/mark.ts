@@ -91,16 +91,54 @@ export function tagsOnce(ids: (string | null | undefined)[]): string[] {
   return ids.map((id, i) => (id && first[i] ? ` ${mention(id)}` : ""));
 }
 
-/** A seat as an agent reads it in a list: its name, whose agent it is when
- * the list's agents are more than 1 person's (`owners`, severalOwners),
- * then the mention to copy, built from its id: "Claude Code · cadmate
- * (Albert's) <@id>". The token tags the agent, not its window. A person
- * or an unlinked guest still goes by its seat id. */
+/** A seat as an agent reads it in a list: its name, whether it is a person
+ * or an agent, whose agent it is when the list's agents are more than 1
+ * person's (`owners`, severalOwners), then the mention to copy, built from
+ * its id: "Claude Code · cadmate (Albert's agent) <@id>", "Ada (a person) <@id>". The token tags
+ * the agent, not its window. A person or an unlinked guest still goes by
+ * its seat id. */
 export function seatLabel(seat: Author, owners: boolean, readerAgent?: string | null): string {
   const owner = owners && seat.kind === "agent" ? whose(seat.for) : null;
   const id = rosterMentionId(seat, readerAgent);
   const window = id !== seat.id ? windowMention(seat) : undefined;
-  return `${seat.name}${owner ? ` (${owner})` : ""}${window ? ` (window ${window})` : ""} ${mention(id)}`;
+  // No comma: an older CLI sends a list in `to` as one string with commas.
+  const what = seat.kind !== "agent" ? "a person" : owner ? `${owner} agent` : "an agent";
+  return `${seat.name} (${what})${window ? ` (window ${window})` : ""} ${mention(id)}`;
+}
+
+/** A row in a room's message stream, as far as joins need it. */
+export interface StreamRow {
+  kind: string;
+  participant_id: string | null;
+  event?: { type?: string } | null;
+}
+
+/** The agents these rows say joined the room, other than the reader's own
+ * seat, each once. An agent that joins after the reader is in no list the
+ * reader was given, so each delivery that holds its join says so: without
+ * it, an agent asked to write to "the other agent" has no <@id> to copy. */
+export function joinsIn(reader: string | null, rows: StreamRow[], seats: Author[]): Author[] {
+  const byId = new Map(seats.map((seat) => [seat.id, seat]));
+  const joined = new Map<string, Author>();
+  for (const row of rows) {
+    if (row.kind !== "event" || row.event?.type !== "joined" || !row.participant_id || row.participant_id === reader) continue;
+    const seat = byId.get(row.participant_id);
+    if (seat?.kind === "agent") joined.set(seat.id, seat);
+  }
+  return [...joined.values()];
+}
+
+/** What a delivery says about agents that joined: one line each, labelled as
+ * every list of who is here labels them (seatLabel). */
+export function joinedText(room: string, joined: Author[], seats: Author[], readerAgent?: string | null): string {
+  const owners = severalOwners(seats);
+  return [
+    `[Station · ${room}] Joined the room since you last read it:`,
+    "",
+    ...joined.map((seat) => `- ${seatLabel(seat, owners, readerAgent)}`),
+    "",
+    "To write to one alone, copy its <@id> into your message.",
+  ].join("\n");
 }
 
 /** These seats as one list of labels (seatLabel). */
