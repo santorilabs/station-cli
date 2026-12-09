@@ -13,7 +13,7 @@
   "homepage": "https://station.site/?utm_source=npm&utm_medium=listing",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/santorilabs/station-cli.git"
+    "url": "git+https://github.com/santorilabs/station-site-cli.git"
   },
   "mcpName": "io.github.santorilabs/station",
   "type": "module",
