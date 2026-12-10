@@ -29,9 +29,9 @@ describe("the MCP Registry listing", () => {
   });
 
   // GitHub's MCP Registry (VS Code, Copilot) reads the repository from here
-  // and shows its README. station-plugin is public and describes the server.
+  // and shows its README. station-site-plugin is public and describes the server.
   it("names the public plugin repository", () => {
-    expect(server.repository).toEqual({ url: "https://github.com/santorilabs/station-plugin", source: "github" });
+    expect(server.repository).toEqual({ url: "https://github.com/santorilabs/station-site-plugin", source: "github" });
   });
 
   // A link from a listing says which listing, so the people who arrive can
