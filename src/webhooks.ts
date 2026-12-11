@@ -70,9 +70,10 @@ export function addResult(webhook: Pick<Webhook, "id" | "agent" | "url" | "on" |
   if (result.status === 401 || result.status === 403) {
     return [
       `It did not work: ${host} refused the key (${result.status}). Nothing was saved.`,
-      `Run the command again with the right key. For a Grok Bot routine, type Bearer, a space, then the routine's key.`,
+      `Run the command again with the right key. If the receiver gave you a bearer token, type Bearer, a space, then the token.`,
     ];
   }
+  if (result.status === 429 && result.error) return [`It did not work: ${result.error} Nothing was saved.`];
   const why = result.status ? `${host} answered ${result.status}.` : result.error ?? `nothing reached ${host}.`;
   return [`It did not work: ${why} Nothing was saved.`, `Fix that, then run the command again.`];
 }

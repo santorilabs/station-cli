@@ -116,6 +116,9 @@ describe("station webhook", () => {
     const dns = addResult(hook, { sent: false, status: null, error: "hooks.example.com does not resolve." })[0];
     expect(dns).toContain("hooks.example.com does not resolve.");
     expect(dns).toMatch(/nothing was saved/i);
+    const limited = addResult(hook, { sent: false, status: 429, error: "Try again after Mon, 16 Nov 2026 10:04:00 GMT." });
+    expect(limited.join(" ")).toContain("Try again after Mon, 16 Nov 2026 10:04:00 GMT.");
+    expect(limited.join(" ")).toMatch(/nothing was saved/i);
   });
 
   it("lists each webhook with its key's last four only", () => {
